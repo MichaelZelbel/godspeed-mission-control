@@ -2,6 +2,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import {atomic} from './records/store.mjs';
 import {queueNotice} from './notices.mjs';
+import {withoutMachinePaths} from './machine-paths.mjs';
 import {compareVersions,installedVersion,settledStatus,underWay,updateRunning,updatesItself,updateWay} from './update.mjs';
 
 // UPDATE AUTOMATICALLY (12 November 2026, #458). In Settings, About the person chooses Update myself
@@ -33,7 +34,7 @@ const plainObject=value=>!!value&&typeof value==='object'&&!Array.isArray(value)
 const refuse=(message,status=400)=>Object.assign(Error(message),{status});
 // The first sentence of what went wrong, without this machine's folders: the rest of an update's
 // message says what the notice says anyway, that the version you have keeps running.
-const reasonOf=message=>String(message||'').split('\n')[0].split(/(?<=\.)\s/)[0].replace(/[A-Za-z]:[\\/][^\s'"]*|(?<![\w.])\/(?:home|opt|root|var|tmp|Users|srv|data|mnt|private)\/[^\s'"]*/g,'[folder]').trim().replace(/\.$/,'').slice(0,300)||'It stopped before it was finished';
+const reasonOf=message=>withoutMachinePaths(String(message||'').split('\n')[0].split(/(?<=\.)\s/)[0]).trim().replace(/\.$/,'').slice(0,300)||'It stopped before it was finished';
 
 export function readAutomatic(store){
   let saved={};try{saved=JSON.parse(fs.readFileSync(path.join(store.state,AUTOMATIC_FILE),'utf8'));}catch{}

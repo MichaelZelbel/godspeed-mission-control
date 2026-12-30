@@ -121,7 +121,7 @@ export function MorningBrief(){
       return 'Added '+r.calendar.label+(r.calendar.events!=null?': its address answered with a calendar of '+r.calendar.events+' events.':'.');});};
   const check=(source:Source)=>act('calendar:'+source.id,async()=>{const r=await brief({op:'calendar-check',id:source.id});setChecks(c=>({...c,[source.id]:r}));});
   const sendNow=()=>act('send',async()=>{const r=await brief({op:'send-now'});
-    return 'Your brief is being written now. It reads your sources first, so it takes a few minutes. Look for it '+(r.delivery==='telegram'?'in Telegram.':'in your notebook, in the folder From your routines.');});
+    return 'Your brief is being written now. It reads your sources first, so it takes a few minutes. Look for it '+(r.delivery==='telegram'?'in Telegram.':'on Home in your notebook.');});
   const connectGmail=()=>act('gmail',async()=>(await brief({op:'gmail-connect'})).words);
   const calendars=sources.filter(s=>s.kind==='calendar');
   const areaOf=(id:string|null)=>areas.find(a=>a.id===id);

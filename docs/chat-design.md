@@ -12,7 +12,7 @@ Desktop: header, scrollable transcript, current-note context strip, multiline fi
 
 Review changed: actual provider cancellation, accurate browser voice support, real attachment previews and errors, preservation of manual scrolling, and removal of unavailable web-reading claims.
 
-Current limits: ten files and 20 MB per turn; readable PDF text up to 100 pages and 60,000 characters; image files and text documents. Scanned PDFs must be provided as page images. Dictation and read-aloud depend on the browser's speech APIs. Model choices come from the configured Hermes profile. Context retrieval is bounded keyword matching, not an attached vector database. The current node is included explicitly.
+Current limits: ten files and 20 MB per turn; readable PDF text up to 100 pages and 60,000 characters; image files and text documents. Scanned PDFs must be provided as page images. Dictation is recorded in the browser and written down by the notebook (see below); read-aloud depends on the browser's speech API. Model choices come from the configured Hermes profile. Context retrieval is bounded keyword matching, not an attached vector database. The current node is included explicitly.
 
 Validation: live Windows and server greeting responses; uploaded text-document answer; live stop behavior and a cancellation persistence test; source tests for 1,300-record retrieval and hidden-record filtering. Screenshots inspected in the desktop app. Physical phone and microphone hardware remain unverified.
 

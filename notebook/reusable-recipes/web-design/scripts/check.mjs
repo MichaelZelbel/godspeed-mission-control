@@ -224,7 +224,7 @@ try {
       }
       const vm = document.querySelector("meta[name=viewport]")?.content || "";
       res.zoomDisabled = /user-scalable\s*=\s*(no|0)|maximum-scale\s*=\s*1(\.0*)?(\D|$)/i.test(vm);
-      res.h1 = [...document.querySelectorAll("h1")].map((h) => h.innerText.trim().slice(0, 80));
+      res.h1 = [...document.querySelectorAll("h1")].map((h) => (h.innerText ?? h.textContent).trim().slice(0, 80));
 
       // Contrast: composite background layers up the tree; images and gradients make it UNCHECKED.
       const parse = (c) => { const m = c.match(/rgba?\(([^)]+)\)/); if (!m) return null; const p = m[1].split(/[ ,/]+/).filter(Boolean).map(Number); return { r: p[0], g: p[1], b: p[2], a: p.length > 3 ? p[3] : 1 }; };
@@ -262,7 +262,7 @@ try {
         const need = large ? 3 : 4.5;
         const cr = ratio(fg, bg);
         if (cr < need) {
-          const snippet = el.innerText.trim().replace(/\s+/g, " ").slice(0, 40);
+          const snippet = (el.innerText ?? el.textContent).trim().replace(/\s+/g, " ").slice(0, 40);
           const key = `${snippet}|${cr.toFixed(2)}`;
           if (!seen.has(key)) { seen.add(key); res.lowContrast.push(`${cr.toFixed(2)}:1 (need ${need}) "${snippet}"`); }
         }

@@ -84,7 +84,8 @@ export default function Control(){
   const action=async(route:string,body:any)=>{try{setError('');await call(route,body);qc.invalidateQueries();}catch(e:any){setError(e.message);}};
   // A press that works or fails says so beside its own button (ActionButton.tsx); `action` above still
   // shows its error at the top of the page, for the few controls that have no room of their own.
-  const send=async(route:string,body:any)=>{await call(route,body);qc.invalidateQueries();};
+  // What Run now said about a routine ("This routine is paused...") is over once another button worked.
+  const send=async(route:string,body:any)=>{await call(route,body);setRunRefusal(null);qc.invalidateQueries();};
   const connectorAction=useAction(),driveAction=useAction(),pairAction=useAction(),setupAction=useAction(),routineAction=useAction();
   // A link to one section of Settings (#connect-ai from the sidebar's "Connect AI") opens that
   // section and scrolls to it. Until 18 October 2026 that link opened the top of Settings.

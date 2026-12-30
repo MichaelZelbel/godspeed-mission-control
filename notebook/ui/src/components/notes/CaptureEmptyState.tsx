@@ -75,7 +75,7 @@ export function CaptureEmptyState({ onCreateNote, variant = "full", className }:
   const telegramDescription =
     telegramData && !telegramData.available && telegramData.managed !== "environment"
       ? telegramData.reason === "switched-off" ? telegramSwitchedOff : telegramUnavailable
-      : undefined;
+      : telegram.isLoading ? "Looking whether Telegram is connected..." : undefined;
 
   return (
     <div className={cn("w-full", compact ? "p-4" : "p-6", className)}>
