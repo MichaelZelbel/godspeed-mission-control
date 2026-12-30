@@ -7,6 +7,7 @@ import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/re
 import "@testing-library/jest-dom/vitest";
 import { MemoryRouter } from "react-router-dom";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { WAIT } from "@/test/wait-limits";
 
 const sent: any[] = [];
 let hash = "hash-one";
@@ -30,18 +31,18 @@ afterEach(() => { cleanup(); sent.length = 0; hash = "hash-one"; refuse = false;
 
 it("names the version of the goal it is showing when it pauses it", async () => {
   render(<QueryClientProvider client={new QueryClient()}><MemoryRouter><Goals /></MemoryRouter></QueryClientProvider>);
-  fireEvent.click(await screen.findByRole("button", { name: "Pause" }));
-  await waitFor(() => expect(sent.length).toBe(1));
+  fireEvent.click(await screen.findByRole("button", { name: "Pause" }, WAIT));
+  await waitFor(() => expect(sent.length).toBe(1), WAIT);
   expect(sent[0].body).toMatchObject({ type: "goal-change", id: "g1", status: "paused", expected: "hash-one" });
 });
 
 it("says a refusal, shows the goal as it is now, and the next try names the new version", async () => {
   refuse = true;
   render(<QueryClientProvider client={new QueryClient()}><MemoryRouter><Goals /></MemoryRouter></QueryClientProvider>);
-  fireEvent.click(await screen.findByRole("button", { name: "Pause" }));
-  expect(await screen.findByRole("alert")).toHaveTextContent("This record changed");
-  await waitFor(() => expect(overviewReads).toBeGreaterThan(1));
-  fireEvent.click(await screen.findByRole("button", { name: "Pause" }));
-  await waitFor(() => expect(sent.length).toBe(2));
+  fireEvent.click(await screen.findByRole("button", { name: "Pause" }, WAIT));
+  expect(await screen.findByRole("alert", undefined, WAIT)).toHaveTextContent("This record changed");
+  await waitFor(() => expect(overviewReads).toBeGreaterThan(1), WAIT);
+  fireEvent.click(await screen.findByRole("button", { name: "Pause" }, WAIT));
+  await waitFor(() => expect(sent.length).toBe(2), WAIT);
   expect(sent[1].body).toMatchObject({ expected: "hash-two" });
 });

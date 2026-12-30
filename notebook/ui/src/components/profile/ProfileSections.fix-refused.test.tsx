@@ -6,6 +6,7 @@ import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/re
 import "@testing-library/jest-dom/vitest";
 import { TooltipProvider } from "@/components/ui/tooltip";
 import { MemoryRouter } from "react-router-dom";
+import { WAIT } from "@/test/wait-limits";
 import { ProfileSections } from "./ProfileSections";
 
 vi.mock("@/contexts/AuthContext", () => ({ useAuth: () => ({ user: { id: "owner" }, loading: false }) }));
@@ -40,10 +41,10 @@ async function openFix(fix: (fact: unknown, value: string) => Promise<unknown>) 
       />
     </TooltipProvider></MemoryRouter>,
   );
-  const trigger = await screen.findByRole("button", { name: "Edit entry" });
+  const trigger = await screen.findByRole("button", { name: "Edit entry" }, WAIT);
   fireEvent.keyDown(trigger, { key: "Enter" });
-  fireEvent.click(await screen.findByText("Fix a mistake"));
-  const box = await screen.findByPlaceholderText("Your answer...");
+  fireEvent.click(await screen.findByText("Fix a mistake", undefined, WAIT));
+  const box = await screen.findByPlaceholderText("Your answer...", undefined, WAIT);
   fireEvent.change(box, { target: { value: "31 February 1990" } });
   fireEvent.click(screen.getByRole("button", { name: "Save" }));
   return box;

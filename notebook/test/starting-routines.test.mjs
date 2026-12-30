@@ -325,6 +325,10 @@ cases=[
  ("Nothing today, because the playbook research runs first. nothing","# Decision\\n## For you today\\nnothing today, because the playbook research runs first\\n",""),
  ("Is your race still on 19 April? nothing","# Decision\\n## For you today\\nOne question: is the race still on 19 April?\\n","Is your race still on 19 April?"),
  ("[SILENT]","",""),
+ ("Card: ship-list-2026-12-21 One reply can cover both questions, and nothing is applied before you answer.","# Decision\\n## For you today\\nCard: ship-list-2026-12-21\\n\\nOne reply can cover both questions, and nothing is applied before you answer.\\n","One reply can cover both questions, and nothing is applied before you answer."),
+ ("I wrote it down.","# Decision\\n## For you today\\nship-list-2026-10-09: 1. bio 2. price\\n","1. bio 2. price"),
+ ("I wrote it down.","# Decision\\n## For you today\\nCard: ship-list-2026-12-21\\n",""),
+ ("I wrote it down.","# Decision\\n## For you today\\nCard: buy the fictional birthday card.\\n","Card: buy the fictional birthday card."),
 ]
 for answer,decision,want in cases:
   got=for_you(answer,decision)

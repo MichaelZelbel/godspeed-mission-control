@@ -36,7 +36,7 @@ Repairs, and nothing new to learn. If you come from 2.0.3, what stands under 2.0
 
 - The chat answers from the first message on with the AI you connected in **Settings**. When you connect another AI, your older conversations go on with the new one and keep their messages. A small AI that does not answer Godspeed's own side question about coaching talks no longer stops every message.
 - The notebook is ready sooner after a start, because it reads only the files that changed. The first start after this update still reads everything once. When a folder cannot be opened for a moment, its notes stay in view.
-- What a research watch finds now reaches your morning brief, with its link. A brief with news always ends with the list of its sources.
+- What a research watch finds now reaches your morning brief, with its link. A brief with news always ends with the list of its sources. The morning message about the choice of the day no longer begins with the number of an internal card.
 - **Settings** no longer says that your saved AI connection could not be read while Godspeed is only restarting. A new AI is saved for the notebook and the assistant together, or for neither.
 - The assistant finds your notebook again if its settings still named the old hosted one. When its own update fails, it is started again and the next night tries once more. Add-ons you switched off no longer hold an update up.
 - If you installed an early version, you can connect your private copy after the update. Before, two lines that Godspeed had added itself were in the way.

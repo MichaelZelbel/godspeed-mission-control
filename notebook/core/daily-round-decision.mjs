@@ -22,8 +22,11 @@ const oneLine=text=>String(text||'').split(/\s+/).filter(Boolean).join(' ');
 // "nothing today, because ..." (the recipe's words for a day with nothing for the person).
 const NOTHING=/^\W*(?:for you today\W*)?nothing\b/i;
 // The card's id ("ship-list-2026-12-05"), which is for the programs: the record writes it on a line
-// of its own or before a colon, and the person never needs to read it.
-const ID_LINE=/^\W*([A-Za-z]\w*(?:-\w+){2,})\W*$/,ID_HEAD=/^\(?([A-Za-z]\w*(?:-\w+){2,})\)?\s*:\s*/;
+// of its own or before a colon, and the person never needs to read it. A round can also name it
+// ("Card: ship-list-2026-12-21"), which the brief gave out as "Next: Card: ship-list-2026-12-21 ..."
+// (nightly of 21 December 2026).
+const ID_LINE=/^\W*(?:(?:ship[- ]?list\s+)?(?:card|id)\s*:\W*)?([A-Za-z]\w*(?:-\w+){2,})\W*$/i,ID_HEAD=/^\(?([A-Za-z]\w*(?:-\w+){2,})\)?\s*:\s*/;
+const ID_NAMED=/^\W*(?:ship[- ]?list\s+)?(?:card|id)\s*:\W*(?=[A-Za-z][\w-]*\d)([A-Za-z]\w*(?:-\w+){2,})(?=\W)[\s`'"*_)\].,:;]*/i;
 // The card the recipe asks for has WHAT, IF IGNORED, NEXT and LINK on lines of their own. What
 // happens if it is ignored is the card's, not the step's; the rest is read in the order written.
 const IGNORED=/^\s*IF IGNORED\s*:/i,LABEL=/^\s*(?:WHAT|NEXT|LINK)\s*:\s*/i;
@@ -44,7 +47,7 @@ export function roundDecision(root,day){
  // recipe's weekly numbers): those still need them today.
  if(lines.length&&NOTHING.test(lines[0]))lines=lines.slice(1);
  let line=oneLine(lines.filter(l=>!IGNORED.test(l)).map(l=>l.replace(LABEL,'')).join(' '));
- const head=ID_HEAD.exec(line);if(head){card??=head[1];line=line.slice(head[0].length);}
+ const head=ID_NAMED.exec(line)||ID_HEAD.exec(line);if(head){card??=head[1];line=line.slice(head[0].length);}
  const links=[...new Set([...line.matchAll(LINKS)].map(m=>m[0].replace(/[.,;:!?]+$/,'')))];
  return {id:'next-action-'+day,day,source:'routines/next-action/'+day+'/decision.md',file:true,state:'selected',card,for_you:forYou,nothing:!line,line,links};
 }
