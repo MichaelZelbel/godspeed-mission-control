@@ -813,12 +813,17 @@ export async function createService({ root, mediaRoot, host = '127.0.0.1', port 
         // provider's raw words no longer travel to the browser for it to be worded (#861).
         try{await chosen({kind:'connection-test',contract:'Reply with Connected.',timeout_ms:CONNECTION_TEST_BUDGET.ms});}catch(error){throw connectionTestError(error);}
         const kept=guarded(chosen);
-        atomic(providerPath,JSON.stringify(config));fs.chmodSync(providerPath,0o600);
+        // BOTH OR NEITHER: the assistant's profile and the notebook's own file are written together
+        // before anything switches, and a failure in either leaves both as they were.
+        const save=()=>{atomic(providerPath,JSON.stringify(config));fs.chmodSync(providerPath,0o600);};
+        if(routines){
+          try{connectRoutineAI({...routineAI,config,commit:save});}
+          catch(error){console.error('Godspeed Mission Control: the new AI could not be saved:',error);throw Object.assign(new Error('Your AI answered, but it could not be saved for the assistant and the notebook together. Nothing was changed: both keep the AI they had. Try again, and if it keeps failing, look at the notebook\'s log.'));}
+        }else save();
         // The test just above answered, so the new AI starts ready, and the next reader checks it again in five seconds (#590, #764).
         provider=trackAIHealth(kept,{initial:'ready'});domains.provider=provider;scheduler.executor=jobExecutor(provider,query);lastChatCheckAt=Date.now();savedConfig=config;
         ensureSpendGuard();
         if(!routines)return send(res,200,{connected:true,provider:providerView(config),routines:routineAI?{available:true,...routineAIStatus(routineAI)}:{available:false}});
-        connectRoutineAI({...routineAI,config});
         return send(res,200,{connected:true,provider:providerView(config),routines:{available:true,...await checkRoutineAI({...routineAI,executable:descriptor.executable,cwd:store.root,sourceRoot:descriptor.sourceRoot})}});
       }
       // Removing the AI connected above (#779): what it wrote into Hermes for the routines and the chat

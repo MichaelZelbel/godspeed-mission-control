@@ -13,6 +13,7 @@ import {isVerifiedDevelopment,publicationTime,publicationFreshSince} from './bri
 import {calendarAgenda} from './brief-calendar.mjs';
 import {markTold,saveStoryMemory} from './world-stories.mjs';
 import {missesForBrief,missLine,missOpening,markMissesTold} from './brief-misses.mjs';
+import {findingsForBrief,findingLine,markFindingsTold} from './brief-watch-findings.mjs';
 import {briefInstruction,writerItem,worldView,boundView,writerRecords,withoutStoreFields,notebookRecords,readDraft,rejectedDraft,rewriteRoom,rewriteAdditions,writerCall,givenLinks,draftRefusals,cutDraft,triageOf,suggestedReplies,assemble,citedIds,checkContext,readAnswer,callLimit,CLAIM_SCOPE,NEWS_VALUE,WRITER_OUTPUT_TOKENS,CHECK_OUTPUT_TOKENS,CHECK_ANSWER_TOKENS} from './brief-writing.mjs';
 import {saveSentBrief,forgetSentBrief,reasonKind,sentBrief,sentAsNotes,pruneSentBriefs,digest,errorDigest,sentenceDigest,changesDigest,verdictDigest,fallbackRepairId} from './brief-sent.mjs';
 import {closingFor,closingBody,closingErrors,applyClosing,withoutProgramLines} from './brief-closing.mjs';
@@ -422,6 +423,8 @@ async function runBriefing(job,{store,query,provider,now,notices,promiseRoot=sto
  // The stories the weekly count found the brief missed (brief-misses.mjs, ticket 13): one line each, written by the
  // program in the brief's language, after the date lines. A line that breaks a writing rule stays out, untold.
  let misses=[];try{misses=missesForBrief(promiseRoot,now,{store}).map(miss=>({key:miss.key,week:miss.week,line:lineOk(missLine(miss,language))})).filter(miss=>miss.line);}catch(error){console.error('The missed stories could not be read: '+String(error?.message||error).split('\n')[0].slice(0,300));}
+ // What the research watches found (brief-watch-findings.mjs): at most two lines the program writes, told once, urgent first. A line that breaks a writing rule stays out, untold.
+ let watchLines=[];try{watchLines=findingsForBrief(promiseRoot,{today}).map(f=>({...f,line:lineOk(findingLine({...f,text:f.text.replace(/[\u2013\u2014]/g,'-')},language))})).filter(f=>f.line);}catch(error){console.error('The research watches\' findings could not be read: '+String(error?.message||error).split('\n')[0].slice(0,300));}
  // The writer's view, once the program's own lines are set. Collected text reaches the writer only as items: the collection's own record, the watch findings and
  // the pages they came from stay with the program. The one fixed instruction is the writer's only method: the
  // morning-note recipe is neither read nor watched for the brief (ticket 14).
@@ -450,7 +453,7 @@ async function runBriefing(job,{store,query,provider,now,notices,promiseRoot=sto
   if(opening)add(opening);
   const contribution=context.contribution;
   if(contribution&&([contribution.id,contribution.note_id,...contribution.source_ids].some(id=>id!=null&&rejectedIds.has(String(id)))))context.contribution=null;
-  const required=[context.done_line,context.cycle_heads_up,context.charm_line,...context.due_lines].filter(Boolean);
+  const required=[context.done_line,context.cycle_heads_up,context.charm_line,...context.due_lines,...watchLines.map(f=>f.line)].filter(Boolean);
   add(agenda.line);
   // A goal line states only the record's own title, which no refused draft sentence can make unsupported, so a rejected id never drops it (#1105).
   const goals=goalsWorkedFirst(excluded);
@@ -493,7 +496,7 @@ async function runBriefing(job,{store,query,provider,now,notices,promiseRoot=sto
  // doubt; it states nothing else from the sources. null when every wording breaks a rule.
  const honestNote=unidentified=>{
   if(unidentified)context.contribution=null;
-  const c=context.contribution,own=[agenda.line,context.done_line,context.cycle_heads_up,context.charm_line,...context.due_lines,...(c?[c.content,c.link]:[])].filter(Boolean);
+  const c=context.contribution,own=[agenda.line,context.done_line,context.cycle_heads_up,context.charm_line,...context.due_lines,...watchLines.map(f=>f.line),...(c?[c.content,c.link]:[])].filter(Boolean);
   // A malformed review cannot safely tell us which drafted claims to retain. A current goal and a
   // live deadline still support an imperative, not a claim: open the dated obligation and choose
   // its first step. This leaves every refused sentence out while the person still gets somewhere
@@ -516,7 +519,7 @@ async function runBriefing(job,{store,query,provider,now,notices,promiseRoot=sto
  // (programLinesIn below): until 13 December 2026 this sentence named due_lines, which no check was given.
  const newsTiming=' Use published_at and freshness for the date of the coverage and found_at for discovery. The program prints a release\'s verified event_at beside its citation. That timestamp is authoritative. Leave the date and weekday out of the writer\'s prose about when that release happened. For other developments, require the cited text to show that the event happened within the freshness window starting at '+context.news_pool.fresh_since+' before accepting a claim that it is recent. The program labels reporting by the date of the coverage. Reject any line that claims a new event on the strength of the coverage date. Reject advice that assumes an older or undated event just happened. If the event is supported and the newness alone is wrong, mark that as wording so the supported fact can be repaired.'+NEWS_VALUE;
  const programNote=' program_lines lists the lines of the draft the program wrote itself from the owner\'s own records, each with what it is written from: they are not the writer\'s claims, so never fail the draft because of one of them and never return a finding for one; judge the rest of the note. world gives each of the owner\'s areas as the program read it today: a world line that calls an area quiet is supported when world says that area is quiet. The citation\'s dated background label was supplied by the program; fail the writer claim if it contradicts that label.'+newsTiming;
- const doneNote=(context.done_line?' The line "'+context.done_line+'" is written by the program from the work records whose recorded check passed (work); never fail the draft because of that line.':'')+(context.due_lines.length?' The date lines in program_lines are written by the program from the deadline reminders said today; never fail the draft because of them.':'')+(context.next_line?' The line "'+context.next_line+'" is written by the program from the first choice of today’s daily round (current_decision); never fail the draft because of that line.':'')+(misses.length?' The lines that begin with "'+missOpening(language)+'" are written by the program from the weekly count of missed stories; never fail the draft because of them.':'')
+ const doneNote=(context.done_line?' The line "'+context.done_line+'" is written by the program from the work records whose recorded check passed (work); never fail the draft because of that line.':'')+(context.due_lines.length?' The date lines in program_lines are written by the program from the deadline reminders said today; never fail the draft because of them.':'')+(context.next_line?' The line "'+context.next_line+'" is written by the program from the first choice of today’s daily round (current_decision); never fail the draft because of that line.':'')+(misses.length?' The lines that begin with "'+missOpening(language)+'" are written by the program from the weekly count of missed stories; never fail the draft because of them.':'')+(watchLines.length?' The lines in program_lines that name the owner\'s research watch are written by the program from that watch\'s findings file; they tell what others wrote, so never fail the draft because of them.':'')
   // The language and the weekdays are the program's (brief-language.mjs): a model that judged a weekday itself
   // refused a correct one on a real install, and its rewrite was refused for the opposite reason.
   +' The note is written in '+languageName+', chosen by the program: never fail it for being in '+languageName+', nor for a name, title or quoted words copied from the sources. calendar gives each date with its weekday, worked out by the program and correct: judge weekdays only by calendar, never by your own reckoning, and never fail a sentence whose weekday matches calendar.';
@@ -562,10 +565,10 @@ async function runBriefing(job,{store,query,provider,now,notices,promiseRoot=sto
   const c=context.contribution,from={
    done:'the work records whose recorded check passed (work)',cycle:'the cycle tracker the owner switched on',charm:'the owner\'s own Charm Challenge count',
    round:'today\'s daily round (current_decision)',goal:'the title of a goal the owner saved (goals)',due:'a deadline reminder said today (deadlines)',
-   miss:'the weekly count of missed stories',contribution:'the checked contribution, reviewed before (contribution)',
+   miss:'the weekly count of missed stories',watch:'the findings file of a research watch the owner keeps (watch), which holds text others wrote',contribution:'the checked contribution, reviewed before (contribution)',
    more:'the program\'s count of what this brief leaves out, which the owner may ask for',hint:'the program\'s hint under the options',agenda:'the upcoming timed entries on the connected calendars, shown in the owner\'s time zone'};
   return [[agenda.line,from.agenda],[context.done_line,from.done],[context.cycle_heads_up,from.cycle],[context.charm_line,from.charm],[context.next_line,from.round],[decisionNext(),from.round],[goalNext(),from.goal],
-   ...context.due_lines.map(line=>[line,from.due]),...misses.map(miss=>[miss.line,from.miss]),
+   ...context.due_lines.map(line=>[line,from.due]),...misses.map(miss=>[miss.line,from.miss]),...watchLines.map(f=>[f.line,from.watch]),
    ...(c?[...c.content.split(/\r?\n/).map(line=>[line,from.contribution]),[c.link,from.contribution]]:[]),
    ...String(text).split(/\r?\n/).map(line=>line.trim()).filter(line=>moreLine.test(line)).map(line=>[line,from.more]),[shapeLabels.reply,from.hint]];
  };
@@ -671,7 +674,7 @@ async function runBriefing(job,{store,query,provider,now,notices,promiseRoot=sto
  // The writer's own lines: a "Next:" line the program put there is not the writer's, and no verb
  // request is ever about it.
  const ownNext=text=>String(text||'').split(/\r?\n/).filter(l=>![decisionNext(),goalNext()].includes(l.trim())).join('\n');
- const requiredLines=()=>[agenda.line,context.done_line,context.cycle_heads_up,context.charm_line,...context.due_lines,...misses.map(m=>m.line)].filter(Boolean);
+ const requiredLines=()=>[agenda.line,context.done_line,context.cycle_heads_up,context.charm_line,...context.due_lines,...misses.map(m=>m.line),...watchLines.map(f=>f.line)].filter(Boolean);
  const protectedLines=()=>{const c=context.contribution;return [...requiredLines(),...(c?[...c.content.split(/\r?\n/),c.link]:[])];};
  const restoreRequired=text=>{const c=context.contribution,missing=[...requiredLines().filter(line=>!text.split(/\r?\n/).some(l=>l.trim()===line)),...(c&&!text.includes(c.content)?[c.content]:[]),...(c&&!text.includes(c.link)?[c.link]:[])];return {text:missing.length?text.trimEnd()+'\n\n'+missing.join('\n\n'):text,missing};};
  // The writer's own lines: not a line the program must carry, nor the "Next:" line or the rendering (the Sources list,
@@ -758,7 +761,7 @@ async function runBriefing(job,{store,query,provider,now,notices,promiseRoot=sto
   // The checked contribution and its link are the program's lines too: a post draft may hold a web address,
   // which no writer line may, and it is put in word for word, citing its record for the checks.
   const c=context.contribution,contributionLines=c?[{text:c.content,cites:[String(c.id)]},c.link]:[];
-  const full=assemble(parsed,{before:[agenda.line,context.done_line],after:[context.cycle_heads_up,context.charm_line,next,...context.due_lines,...misses.map(m=>m.line),...contributionLines],replies,replyLine,noise:triage.noise,leftOut:bounded.left_out});
+  const full=assemble(parsed,{before:[agenda.line,context.done_line],after:[context.cycle_heads_up,context.charm_line,next,...context.due_lines,...misses.map(m=>m.line),...watchLines.map(f=>f.line),...contributionLines],replies,replyLine,noise:triage.noise,leftOut:bounded.left_out});
   const out=renderBrief(full,{items:renderItems,labels:shapeLabels,limit});
   const lines=out.text.split('\n'),at=lines.indexOf(shapeLabels.sources+':'),said=replies.map(replyLine),more=shapeLabels.more.replace('{n}',String(full.more+out.dropped));
   const exempt=lines.filter((line,i)=>(at>=0&&i>=at)||line===shapeLabels.reply||line===more||said.some(start=>line.startsWith(start)));
@@ -1035,6 +1038,8 @@ async function runBriefing(job,{store,query,provider,now,notices,promiseRoot=sto
  if(world&&toldStories.length)try{saveStoryMemory(store.root,markTold(world.memory,toldStories,today));}catch(error){console.error('The brief\'s told stories could not be kept: '+String(error?.message||error).split('\n')[0].slice(0,300));}
  const toldMisses=misses.filter(miss=>sentLines.some(line=>line.trim()===miss.line));
  if(toldMisses.length)try{markMissesTold(store.root,toldMisses,today);}catch(error){console.error('The brief\'s missed stories could not be marked as told: '+String(error?.message||error).split('\n')[0].slice(0,300));}
+ const toldWatch=watchLines.filter(f=>sentLines.some(line=>line.trim()===f.line));
+ if(toldWatch.length)try{markFindingsTold(promiseRoot,toldWatch,today);}catch(error){console.error('The research watches\' told findings could not be kept: '+String(error?.message||error).split('\n')[0].slice(0,300));}
  // The reminder files this note carries are marked, so the 08:00 reminders do not say them again. A
  // mark that cannot be written leaves them to say it twice, never to lose it.
  const carried=remindersCarried(query,today,draft);

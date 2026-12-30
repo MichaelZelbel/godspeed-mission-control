@@ -10,6 +10,7 @@ import {NativeScheduler} from '../core/native-scheduler.mjs';
 import {nativeAgent} from '../core/native-agent.mjs';
 import {readNotices} from '../core/notices.mjs';
 import {GODSPEED_PLUGINS} from '../core/godspeed-plugins.mjs';
+import {connectRoutineAI,routineAIStatus} from '../core/routine-ai.mjs';
 import {createService} from '../server/main.mjs';
 
 const at='2026-11-06T04:15:00Z',old=new Date(Date.parse(at)-8*24*60*60*1000).toISOString(),recent=new Date(Date.parse(at)-3*24*60*60*1000).toISOString();
@@ -278,6 +279,35 @@ test('a locked run history defers the update before the gateway stops',async t=>
   db.exec('BEGIN EXCLUSIVE');
   assertDeferred(await f.updater.runNow(),f.calls,unreadableWait);
  }finally{db.close();}
+});
+
+test('a rollback keeps the AI saved in Settings while the update ran',async t=>{
+ const f=fixture(t,{breaks:'cron list'}),home=f.updater.descriptor.home,state=f.store.state,configFile=path.join(home,'config.yaml');
+ const choose=model=>({url:'https://openrouter.ai/api/v1/chat/completions',key:'sk-or-test-key-1234567890',model});
+ const save=config=>{connectRoutineAI({home,state,config});fs.writeFileSync(path.join(state,'provider.json'),JSON.stringify(config));};
+ save(choose('old-model'));
+ const command=f.updater.command.bind(f.updater);let backedUp='';
+ f.updater.command=async(executable,args,options)=>{
+  if(args[0]==='backup')backedUp=fs.readFileSync(configFile,'utf8');
+  // Settings saves another model while the update is running, after the backup was made.
+  if(args[0]==='update'&&args[1]==='--no-backup')save(choose('new-model'));
+  // Hermes' own import puts the whole backed up home back, config.yaml included.
+  if(args[0]==='import'){fs.writeFileSync(configFile,backedUp);return {code:0,stdout:'',stderr:''};}
+  return command(executable,args,options);
+ };
+ assert.equal((await f.updater.runNow()).result,'rolled-back');
+ assert.equal(routineAIStatus({home,state}).model,'new-model');
+ assert.equal(JSON.parse(fs.readFileSync(path.join(state,'provider.json'),'utf8')).model,'new-model');
+});
+
+test('a rollback goes on to the end when the AI saved in Settings cannot be read',async t=>{
+ const f=fixture(t,{breaks:'cron list'}),home=f.updater.descriptor.home,state=f.store.state;
+ connectRoutineAI({home,state,config:{url:'https://openrouter.ai/api/v1/chat/completions',key:'sk-or-test-key-1234567890',model:'old-model'}});
+ fs.writeFileSync(path.join(state,'provider.json'),'{"url":"https://openr');
+ const said=[],real=console.error;console.error=(...a)=>said.push(a.join(' '));
+ try{assert.equal((await f.updater.runNow()).result,'rolled-back');}finally{console.error=real;}
+ assert.ok(f.calls.some(call=>call.join(' ').endsWith('gateway restart')),'the assistant was not started again');
+ assert.ok(said.some(line=>/AI chosen in Settings could not be put back/.test(line)));
 });
 
 test('a second rollback of the same version preserves the edited repair and bell identity',async t=>{
@@ -607,6 +637,21 @@ test('a refused repair write leaves no partial attention records and preserves t
 
 test('a plugin the installer keeps disabled is not required after an update',async t=>{
  const f=fixture(t),command=f.updater.command.bind(f.updater);let checked=false;fs.writeFileSync(path.join(f.updater.descriptor.home,'config.yaml'),'plugins:\n  disabled: ["godspeed-coach"]\n');f.updater.command=async(executable,args,options)=>args[0]==='plugins'&&args[2].endsWith('godspeed-coach')?(checked=true,{code:1,stdout:'',stderr:'disabled plugin'}):command(executable,args,options);assert.equal((await f.updater.runNow()).result,'updated');assert.equal(checked,false);
+});
+
+test('a plugin switched off in any valid YAML form is not checked after an update',t=>{
+ const f=fixture(t),file=path.join(f.updater.descriptor.home,'config.yaml');
+ const without=text=>{fs.writeFileSync(file,text);return f.updater.plugins();};
+ const others=GODSPEED_PLUGINS.filter(name=>name!=='godspeed-coach');
+ for(const text of [
+  'plugins:\n  disabled:\n    - godspeed-coach # off\n',
+  '"plugins":\n  "disabled": ["godspeed-coach"]\n',
+  'plugins:\n  disabled: [\n    "godspeed-coach",\n    other\n  ]\n',
+  "plugins:\n  disabled:\n  - 'godspeed-coach'\n",
+  'plugins:\n  disabled: \'["godspeed-coach"]\'\n',
+ ])assert.deepEqual(without(text),others,text);
+ // A file nobody can read as YAML says nothing about what is switched off: every plugin is checked.
+ assert.deepEqual(without('plugins: [\n  disabled: {\n'),GODSPEED_PLUGINS);
 });
 
 test('a newer major release and a mismatched Hermes preview never mutate the checkout',async t=>{

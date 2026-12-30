@@ -11,6 +11,7 @@ export function installationClient({ onState, onError, onReady, base = endpoint 
       const data = await response.json();
       if (!response.ok) { if (response.status === 401) { clearInterval(poll); sessionStorage.removeItem(storage); job = null; onState('idle'); } throw Error(data.error); }
       onState(data.state, job.checkout);
+      if (data.notice) onError(data.notice);
       if (data.url) { clearInterval(poll); sessionStorage.removeItem(storage); onReady(data.url); }
     } catch (error) { onError(error.message || 'Connection interrupted. We will try again.'); }
   }

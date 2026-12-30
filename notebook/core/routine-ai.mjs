@@ -60,9 +60,19 @@ export const writeRecord=(state,record)=>atomic(path.join(state,RECORD),JSON.str
 
 // Writes the endpoint into Hermes' own home: the model section of config.yaml and the key in .env
 // (or, for a custom address, in config.yaml, which is private to this account).
-export function connectRoutineAI({home,state,config,now=new Date()}){
+// BOTH OR NEITHER: `commit` is the caller's own write that must go with this one (Settings saves the
+// notebook's copy of the connection in it). When anything here or in `commit` fails, the three files
+// this writes are put back as they were, so the notebook and the assistant never use different AIs.
+export function connectRoutineAI({home,state,config,now=new Date(),commit}){
  const want=hermesSettingsFor(config),configFile=path.join(home,'config.yaml'),envFile=path.join(home,'.env');
  return withHermesConfigLock(configFile,()=>{
+  const files=[configFile,envFile,path.join(state,RECORD)].map(file=>{try{return [file,fs.readFileSync(file)];}catch(error){if(error.code==='ENOENT')return [file,null];throw error;}});
+  try{return connectUnderLock();}
+  catch(error){
+   for(const [file,data] of files){try{if(data===null)fs.rmSync(file,{force:true});else fs.writeFileSync(file,data,{mode:0o600});}catch{}}
+   throw error;
+  }
+  function connectUnderLock(){
   // "model: some-name" on one line (Hermes reads it as the default model) becomes a section first,
   // since the keys below go under it.
   let text=read(configFile).replace(/\r\n/g,'\n').replace(/^model:[ \t]*(?!\{\}|#|$)[^\n]*$/m,'model:');
@@ -75,7 +85,9 @@ export function connectRoutineAI({home,state,config,now=new Date()}){
   if(want.env){let env=read(envFile);for(const [name,value] of Object.entries(want.env))env=setEnvValue(env,name,value);writePrivate(envFile,env);}
   const record={...readRecord(state),connected:{provider:want.provider,model:want.model,base_url:want.base_url,at:now.toISOString()}};
   delete record.check;writeRecord(state,record);
+  if(commit)commit();
   return routineAIStatus({home,state});
+  }
  });
 }
 

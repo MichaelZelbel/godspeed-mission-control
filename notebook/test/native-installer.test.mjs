@@ -825,3 +825,17 @@ test('only root is asked who owns the folder, so the owner and every other accou
  const none=asRootInto(folder+'/not-there');
  assert.equal(none.status,1);assert.match(none.err,/The original Godspeed installation did not finish\./);
 });
+
+// A stopped installation starts the notebook that ran before and says so only when it answers.
+test('a stopped installation says the old notebook runs again only when it answers',options,()=>{
+ const trace=scratch('undo-stop')+'/trace';
+ const run=(status,{stopped='system',switched='',answers})=>{fs.rmSync(trace,{force:true});const r=sh('node=/usr/bin/node; state=/home/reader/.godspeed; SERVICE=godspeed; as_root(){ echo "$*" >> "$TRACE"; }; answers(){ return '+answers+'; }; stopped='+stopped+'; switched='+switched+'; undo_stop '+status,{TRACE:trace});return {...r,out:fs.existsSync(trace)?fs.readFileSync(trace,'utf8'):''};};
+ const up=run(1,{answers:0});
+ assert.match(up.out,/systemctl start godspeed/);
+ assert.match(up.err,/The notebook that ran before is running again\./);
+ const down=run(1,{answers:1});
+ assert.match(down.out,/systemctl start godspeed/);
+ assert.doesNotMatch(down.err,/is running again/);
+ assert.match(down.err,/did not answer/);assert.match(down.err,/Start it by hand: '\/usr\/bin\/node' '\/home\/reader\/\.godspeed\/start\.mjs'/);
+ for(const quiet of [run(0,{answers:1}),run(1,{stopped:'',answers:1}),run(1,{switched:'yes',answers:1})]){assert.equal(quiet.out,'');assert.equal(quiet.err,'');}
+});
