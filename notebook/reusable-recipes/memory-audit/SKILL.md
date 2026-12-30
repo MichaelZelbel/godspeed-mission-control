@@ -22,7 +22,7 @@ godspeed record list entities
 godspeed memory search <words>
 ```
 
-These commands run with GODSPEED_WORKSPACE set to the chosen installation. Never infer the workspace from the shell's current directory. When invoking the bundled CLI directly, use its actual installed Node and notebook/bin/godspeed.mjs. A command absent from this installation is an implementation gap, not permission to use another personal installation.
+These commands run with GODSPEED_WORKSPACE set to the chosen installation. Never infer the workspace from the shell's current directory. When invoking the bundled CLI directly, use `godspeed-notebook` (the command sets GODSPEED_WORKSPACE to this installation when it is not set). It works from any folder and picks this installation's own Node and version by itself; it sits in the assistant's `bin` folder, and if the shell does not find it by name, run `"$HERMES_HOME/bin/godspeed-notebook"` instead. A command absent from this installation is an implementation gap, not permission to use another personal installation.
 
 ## First: cheap structured checks
 
