@@ -1844,6 +1844,8 @@ function ItemSheet({
   const { user } = useAuth();
   const userId = user?.id;
   const [values, setValues] = useState<FormValues>({});
+  const latestValues = useRef<FormValues>({});
+  latestValues.current = values;
   const [initialValues, setInitialValues] = useState("");
   const [errors, setErrors] = useState<FormErrors>({});
   const [isSaving, setIsSaving] = useState(false);
@@ -1959,7 +1961,8 @@ function ItemSheet({
       // of this item that follows is not mistaken for someone else's edit.
       const signature = JSON.stringify(initialFormValues(fields, savedItem));
       filledFrom.current = { key: savedItem.id, signature };
-      setValues(JSON.parse(signature) as FormValues);
+      // Words typed while this save was on its way stay in the form to be saved next.
+      if (JSON.stringify(latestValues.current) === JSON.stringify(values)) setValues(JSON.parse(signature) as FormValues);
       setInitialValues(signature);
     }
     toast.success(isCreate ? "Item created" : "Item saved");

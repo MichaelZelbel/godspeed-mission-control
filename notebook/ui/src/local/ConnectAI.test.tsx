@@ -225,6 +225,49 @@ describe("the saved main AI in Settings", () => {
     expect(screen.queryByRole("button", { name: "Test and connect" })).toBeNull();
   });
 
+  // Every update restarts the notebook. Settings left open then said the saved connection could not be
+  // read and offered to delete it, although the file was healthy (seen in #1288, repeated 30 December 2026).
+  it.each([
+    ["no answer at all", () => { throw new TypeError("Failed to fetch"); }],
+    ["a proxy's page", () => new Response("<html>Bad gateway</html>", { status: 502 })],
+    ["a notebook that is still starting", () => new Response(JSON.stringify({ error: "Starting" }), { status: 503 })],
+    ["a sign-in that ran out", () => new Response(JSON.stringify({ error: "Sign in first" }), { status: 401 })],
+  ])("does not call a healthy connection unreadable during a restart: %s", async (_name, away) => {
+    vi.useFakeTimers();
+    try {
+      let restarting = false;
+      serve({ ...supportingRoutes, provider: () => [200, { configured: true, url: "https://ai.example.test/v1", model: "fictional/model", key: true }] });
+      const answer = globalThis.fetch;
+      vi.stubGlobal("fetch", vi.fn(async (url: string, init?: RequestInit) => restarting ? away() : answer(url, init)));
+      settings();
+      await vi.waitFor(() => expect(screen.getByLabelText("Model, written the way your service writes it")).toHaveValue("fictional/model"), WAIT);
+      fireEvent.change(screen.getByLabelText("Model, written the way your service writes it"), { target: { value: "edited/model" } });
+      restarting = true;
+      await act(async () => { await vi.advanceTimersByTimeAsync(5000); });
+      await vi.waitFor(() => expect(screen.getByText(/The notebook does not answer just now/)).toBeInTheDocument(), WAIT);
+      expect(screen.queryByText(/could not be read/)).toBeNull();
+      expect(screen.getByLabelText("Model, written the way your service writes it")).toHaveValue("edited/model");
+      restarting = false;
+      await act(async () => { await vi.advanceTimersByTimeAsync(5000); });
+      await vi.waitFor(() => expect(screen.queryByText(/The notebook does not answer just now/)).toBeNull(), WAIT);
+    } finally { vi.useRealTimers(); }
+  });
+
+  it("asks to try again when Settings is opened while the notebook restarts, and offers no removal", async () => {
+    let restarting = true;
+    serve({ ...supportingRoutes, provider: () => [200, { configured: true, url: "https://ai.example.test/v1", model: "fictional/model", key: true }] });
+    const answer = globalThis.fetch;
+    vi.stubGlobal("fetch", vi.fn(async (url: string, init?: RequestInit) => { if (restarting && String(url) === "/api/provider") throw new TypeError("Failed to fetch"); return answer(url, init); }));
+    settings();
+    expect(await screen.findByText(/The notebook does not answer just now, so the AI you connected cannot be shown/, undefined, WAIT)).toBeInTheDocument();
+    expect(screen.queryByText(/saved AI connection could not be read/)).toBeNull();
+    expect(screen.queryByRole("button", { name: "Remove this AI connection" })).toBeNull();
+    expect(screen.queryByRole("button", { name: "Test and connect" })).toBeNull();
+    restarting = false;
+    window.dispatchEvent(new Event("visibilitychange"));
+    expect(await screen.findByLabelText("Model, written the way your service writes it", undefined, WAIT)).toHaveValue("fictional/model");
+  });
+
   // An open page follows a saved connection damaged and repaired on disk (#826): the unreadable
   // notice and the form replace each other within one status refresh, with no reload, and while the
   // saved connection stays the same the form keeps what the person is typing.
@@ -392,6 +435,14 @@ describe("Backup AI in Settings", () => {
     expect(await screen.findByText("No backup AI is connected.", undefined, WAIT)).toBeInTheDocument();
     expect(screen.getByText(/The backup is removed/)).toBeInTheDocument();
     expect(calls.some(c => c.route === "backup-ai/remove")).toBe(true);
+  });
+
+  it("does not say a backup is removed while the notebook still has it", async () => {
+    serve({ "backup-ai": () => [200, connected], "backup-ai/remove": () => [200, { ...connected, removed: true }] });
+    show();
+    fireEvent.click(await screen.findByRole("button", { name: "Remove the backup" }, WAIT));
+    expect(await screen.findByText("The backup is still connected. Try again in a moment.", undefined, WAIT)).toBeInTheDocument();
+    expect(screen.queryByText(/The backup is removed/)).toBeNull();
   });
 
   it("shows the server's refusal, such as the main AI given again", async () => {

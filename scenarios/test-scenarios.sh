@@ -1665,6 +1665,24 @@ printf 'RUNNING OUT  File the VAT return: 29 days left\n' >"$M/list-changed/owne
 refuses "an update after which due list says something else" reminders-move-keeps-everything "$M/list-changed" \
   "due list does not print the same bytes"
 
+# The version before the move said one day too few for a reminder past its last day (#1543): one more
+# day after the update is that repair, any other number is a changed reminder.
+past() { # <folder> <days before> <days after>
+  local pass
+  for pass in owned folder; do
+    printf 'RUNNING OUT  Pay the quarterly rates: the last day was 2026-11-22, %s days ago.\n' "$2" >"$1/$pass-list-before.txt"
+    printf 'RUNNING OUT  Pay the quarterly rates: the last day was 2026-11-22, %s days ago.\n' "$3" | tee "$1/$pass-list-after.txt" >"$1/$pass-list-second.txt"
+  done
+}
+copy "$M/good" "$M/days-put-right"
+past "$M/days-put-right" 34 35
+passes "an update that counts the days since a last day right" reminders-move-keeps-everything "$M/days-put-right" \
+  "a second start changed nothing"
+copy "$M/good" "$M/days-wrong"
+past "$M/days-wrong" 34 36
+refuses "an update after which a last day is further away than it is" reminders-move-keeps-everything "$M/days-wrong" \
+  "due list does not print the same bytes"
+
 copy "$M/good" "$M/today-changed"
 printf 'Nothing needs saying today.\n' >"$M/today-changed/owned-today-after.txt"
 refuses "an update after which due today says something else" reminders-move-keeps-everything "$M/today-changed" \
@@ -3217,6 +3235,49 @@ else
   OUT=$("${PWSH:-pwsh}" -NoProfile -File "$ROOT/scenarios/$WN.ps1" 2>&1 >/dev/null)
   case $OUT in *usage*) ok "$WN prints its usage on the error stream" ;; *) bad "$WN printed no usage ($OUT)" ;; esac
   if grep -qF "candidate/2.0.0-beta.10" "$ROOT/scenarios/$WN.ps1"; then ok "$WN starts from candidate/2.0.0-beta.10"; else bad "$WN does not name candidate/2.0.0-beta.10"; fi
+fi
+
+# =========================================== a run from a checkout leaves the developer's machine alone (issue #1209)
+# Two sentinels stand in for what a developer already has: a workspace at ~/godspeed-v2 and a Git
+# settings file. A run with GODSPEED_SCENARIO_PRODUCT set does its work (the install from the
+# checkout, the stand-in repository, a Git identity) and both must be byte for byte the same after.
+section local-run-isolation
+ISO_HOME=$TMP/iso-home
+mkdir -p "$ISO_HOME/godspeed-v2/observations"
+printf 'my own notes\n' >"$ISO_HOME/godspeed-v2/observations/mine.md"
+printf '[user]\n\tname = A Developer\n\temail = dev@example.org\n' >"$ISO_HOME/.gitconfig"
+iso_sum() { (cd "$ISO_HOME" && find . -type f | sort | xargs cksum; ls -A) | cksum; }
+ISO_BEFORE=$(iso_sum)
+ISO_OUT=$(env -u GIT_CONFIG_GLOBAL -u GIT_CONFIG_NOSYSTEM -u GODSPEED_SCENARIO_ROOT HOME="$ISO_HOME" GODSPEED_SCENARIO_PRODUCT="$ROOT" \
+  GODSPEED_SCENARIO_WORK="$TMP/iso-work" SCENARIO=iso-test bash -c '
+  . "$1/scenarios/scenario-lib.sh"; scenario_arguments local; install_paths
+  stand_in_github "$2/iso-repos"
+  local_install_into "$ROOT" 47998 "$2/iso-trace.log"
+  printf "%s|%s|%s\n" "$ROOT" "$GIT_CONFIG_GLOBAL" "$GIT_CONFIG_NOSYSTEM"' _ "$ROOT" "$TMP" 2>&1 | tail -1)
+ISO_ROOT=${ISO_OUT%%|*}
+if [ "$(iso_sum)" = "$ISO_BEFORE" ]; then
+  ok "a run from a checkout leaves the developer's workspace and Git settings byte for byte the same"
+else
+  bad "a run from a checkout changed the developer's workspace or Git settings ($ISO_OUT)"
+fi
+case $ISO_ROOT in
+  "$TMP/iso-work/iso-test-root-"*) [ -f "$ISO_ROOT/.godspeed/integrated-runtime/version" ] &&
+    ok "without GODSPEED_SCENARIO_ROOT a run from a checkout installs into a fresh folder under its work folder" ||
+    bad "the fresh folder $ISO_ROOT holds no install ($ISO_OUT)" ;;
+  *) bad "a run from a checkout would use $ISO_ROOT instead of a fresh folder under its work folder" ;;
+esac
+case $ISO_OUT in
+  *"|$TMP/iso-work/iso-test-gitconfig|1") ok "a run from a checkout reads Git settings of its own and no system settings" ;;
+  *) bad "a run from a checkout did not give Git its own settings ($ISO_OUT)" ;;
+esac
+mkdir -p "$TMP/iso-full"
+printf 'keep\n' >"$TMP/iso-full/file"
+if env -u GIT_CONFIG_GLOBAL HOME="$ISO_HOME" GODSPEED_SCENARIO_PRODUCT="$ROOT" GODSPEED_SCENARIO_ROOT="$TMP/iso-full" \
+  GODSPEED_SCENARIO_WORK="$TMP/iso-work2" SCENARIO=iso-test bash -c '. "$1/scenarios/scenario-lib.sh"; scenario_arguments local' _ "$ROOT" >/dev/null 2>&1; then
+  bad "a run from a checkout accepted an explicit root that already holds things"
+else
+  [ "$(cat "$TMP/iso-full/file")" = keep ] && ok "a run from a checkout refuses an explicit root that already exists and is not empty" ||
+    bad "the refused root was changed"
 fi
 
 # =========================================== the stand-in for the private GitHub repository (issue #125)

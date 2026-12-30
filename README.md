@@ -222,7 +222,7 @@ Clear add-on conversations.
 Add-ons inside the notebook.
 
 - **An add-on with pages gets its own entry in the notebook's menu.**
-- **Every field on those pages has Godspeed's help, the way a note has.**
+- **Every field on those pages has Godspeed's help, the way a note has, except a field whose text lives in a hidden note.** Such a field is private: Godspeed does not read it or draft for it, and it can only be edited by hand.
 - **Godspeed leads you through a page.**
 - **Pictures and slow work run smoothly on those pages:** upload, see and keep pictures, and buttons that take minutes show their progress and keep their result after a reload.
 - **The new pages work the way items 1 to 3 promise** (added 2026-11-29 by Mission Control as a bug item inside the approved scope): the factory's checks found six faults in them on main, among them a guided walk that sometimes writes no draft and a phone menu that stays over the page; they are fixed before the release reaches Michael's server.

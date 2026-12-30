@@ -725,7 +725,7 @@ async function runBriefing(job,{store,query,provider,now,notices,promiseRoot=sto
    const cut=cutRefused(applied.text,voice,protectedLines());changes.push(...cut.cut.map(c=>({action:'cut-rule',sentence:c.sentence,refusals:c.refusals})));
    const program=cutProgramRefusals(restoreRequired(cut.text).text);changes.push(...program.cut.map(sentence=>({action:'cut-program',sentence})));
    const next=restoreNext(program.text);
-   const restored=rendered?givenLinks(next,rendered.links,shapeLabels.sources,rendered.prefixes,timingLabels(rendered)).text:next;
+   const restored=rendered?givenLinks(next,rendered.links,shapeLabels.sources,rendered.prefixes,timingLabels(rendered),{reply:shapeLabels.reply}).text:next;
    const errors=codeGate(restored);
    if(errors.length)throw Error('The repaired note fails its checks: '+errors.join('; '));
    if(!ownLinesOf(program.text).length)throw Error('Nothing of the note is left after repair');
@@ -896,7 +896,7 @@ async function runBriefing(job,{store,query,provider,now,notices,promiseRoot=sto
  // Count only sources still cited in the body after the checks and cuts. A good action can
  // coexist with lost news. The same one repair can recover one different, useful story.
  const linksStillGiven=(text,render=rendered)=>render
-  ?givenLinks(text,render.links,shapeLabels.sources,render.prefixes,timingLabels(render))
+  ?givenLinks(text,render.links,shapeLabels.sources,render.prefixes,timingLabels(render),{reply:shapeLabels.reply})
   :{text,links:[]};
  const checkThin=text=>thinCheck(text,{...context,world_items:worldPart.items,verified_development_ids:rendered?.verifiedDevelopments,
   cited_news_links:linksStillGiven(text).links.map(link=>link.url)});

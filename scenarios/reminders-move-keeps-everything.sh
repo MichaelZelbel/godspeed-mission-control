@@ -98,6 +98,13 @@ files_now() { # <root> <file>
   done <"$3"
   sort -o "$out" "$out"
 }
+# What the version before the move said, with its count of the days since the last day put right.
+days_since_put_right() { # <file>
+  "$NODE" -e '
+    const text=require("fs").readFileSync(process.argv[1],"utf8");
+    process.stdout.write(text.replace(/(: the last day was \d{4}-\d\d-\d\d, )(\d+)( days ago\.)/g,(_,said,days,ago)=>said+(Number(days)+1)+ago));
+  ' "$1"
+}
 reads_into() { # <root> <pass> <when>
   local root=$1 pass=$2 when=$3 what
   for what in $READS; do
@@ -207,7 +214,7 @@ act() {
 
 # ----------------------------------------------------------------------------------- the judging
 check() { # <evidence folder>
-  local folder=$1 pass what missing archive_folders line sha path second left code stays
+  local folder=$1 pass what expected missing archive_folders line sha path second left code stays
   [ -d "$folder" ] || fail "there is nothing at $folder, so this scenario kept no evidence of a move"
   need_node
 
@@ -246,8 +253,12 @@ check() { # <evidence folder>
       fail "the version the $pass pass started from kept no file in due/ for:$missing, so it was not a version before the move and there was nothing to move"
 
     # THE THREE, BYTE FOR BYTE: before the update and after it, and again after a second start.
+    # One number is put right first: the version before the move said one day too few for a reminder
+    # past its last day ("34 days ago" for 35), which was repaired on 13 December 2026 (#1543).
     for what in $READS; do
-      cmp -s "$folder/$pass-$what-before.txt" "$folder/$pass-$what-after.txt" ||
+      expected=$(days_since_put_right "$folder/$pass-$what-before.txt" && printf .) ||
+        fail "what due $what said before the update could not be read ($pass)"
+      [ "$expected" = "$(cat "$folder/$pass-$what-after.txt"; printf .)" ] ||
         fail "due $what does not print the same bytes after the update as before it ($pass): $(diff "$folder/$pass-$what-before.txt" "$folder/$pass-$what-after.txt" | tr '\n' ' ' | cut -c1-240)"
     done
     for what in $READS; do
