@@ -98,17 +98,24 @@ export function disconnectRoutineAI({home,state,config}){
  });
 }
 
+// The AI a Hermes home thinks with, as its own files name it: provider, model, address and the key
+// that provider reads (undefined when the provider signs in another way).
+const KEY_NAMES={openrouter:'OPENROUTER_API_KEY','openai-api':'OPENAI_API_KEY',anthropic:'ANTHROPIC_API_KEY',gemini:'GEMINI_API_KEY'};
+export function homeAI(home){
+ const config=read(path.join(home,'config.yaml')),env=read(path.join(home,'.env')),value=(...at)=>unquote(readConfigValue(config,at)||'');
+ const provider=value('model','provider'),name=KEY_NAMES[provider];
+ const key=name?envValue(env,name)||(name==='GEMINI_API_KEY'?envValue(env,'GOOGLE_API_KEY'):''):provider==='custom'?value('model','api_key'):undefined;
+ return {provider,model:value('model','default')||value('model','model'),base_url:value('model','base_url'),key};
+}
+
 // What the routines think with, read from Hermes' own home, and the last check of it.
 //   source: settings (this form connected it), hermes (a sign-in of Hermes' own) or none
 //   key: true when the key the provider reads is there, false when it is missing, null when the
 //        provider signs in another way (an app sign-in Hermes keeps in auth.json)
 export function routineAIStatus({home,state}){
- const config=read(path.join(home,'config.yaml')),env=read(path.join(home,'.env'));
- const provider=unquote(readConfigValue(config,['model','provider'])||''),model=unquote(readConfigValue(config,['model','default'])||readConfigValue(config,['model','model'])||'');
- const base_url=unquote(readConfigValue(config,['model','base_url'])||'');
+ const {provider,model,base_url,key:held}=homeAI(home);
  const record=readRecord(state),ours=record.connected&&record.connected.provider===provider&&record.connected.model===model;
- const keyName={openrouter:'OPENROUTER_API_KEY','openai-api':'OPENAI_API_KEY',anthropic:'ANTHROPIC_API_KEY',gemini:'GEMINI_API_KEY'}[provider];
- const key=keyName?!!(envValue(env,keyName)||(keyName==='GEMINI_API_KEY'&&envValue(env,'GOOGLE_API_KEY'))):provider==='custom'?!!unquote(readConfigValue(config,['model','api_key'])||''):null;
+ const key=held===undefined?null:!!held;
  const named=!!model&&!!provider&&provider!=='auto';
  return {provider:provider||null,model:model||null,base_url:base_url||null,source:!named?'none':ours?'settings':'hermes',key,check:record.check||null};
 }

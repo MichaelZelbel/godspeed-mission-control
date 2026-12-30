@@ -510,7 +510,7 @@ export class Domains {
       const talkDaysBefore=start?coachTalkDays(this.store,start):null;
       // The Charm Challenge's slip judgement runs while the assistant works (core/charm-judgement.mjs).
       const judged=startCharmJudgement(this,input);
-      const ask=message=>this.nativeAgent({...input,message,nativeFiles,recentExchange,discordSource,page_context:input[IDENTITY_PAGE],step_context:input.step_context,coach_talk_start:start});
+      const ask=message=>this.nativeAgent({...input,message,nativeFiles,recentExchange,recentMessages:()=>recentConversationExcerpt(this.query,input.conversation_id),discordSource,page_context:input[IDENTITY_PAGE],step_context:input.step_context,coach_talk_start:start});
       let result=await ask(input.message).catch(error=>{judged.drop();throw error;});
       let problem=start&&coachTalkRecordProblem(this.store,start,result.reply,{requireShown:start.continuing});
       // A record with the wrong opening, or none for the start's day, is corrected to the prepared one,

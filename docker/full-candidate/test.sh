@@ -79,6 +79,9 @@ docker exec -u hermes "$name" node /opt/godspeed/kit/docker/full-candidate/test-
 # chain the notebook writes is the one Hermes reads, and godspeed-model, Hermes' chat and the
 # Settings check go to the backup only when the main AI fails, and never without one.
 docker exec -u hermes "$name" node /opt/godspeed/kit/docker/full-candidate/test-backup-ai.mjs | tee "$evidence/backup-ai.log"
+# The first chat message after an AI is connected by address and key, and the chat after another one is
+# connected, through the running notebook and this image's own Hermes (test-chat-ai.mjs, #1696).
+docker exec -u hermes "$name" node /opt/godspeed/kit/docker/full-candidate/test-chat-ai.mjs | tee "$evidence/chat-ai.log"
 # The add-on may run on the Linux host while Godspeed runs in its existing
 # container. Exercise that exact boundary against another local fake request.
 docker exec -d -u hermes "$name" node /opt/godspeed/kit/docker/full-candidate/test-addon-model.mjs --serve
