@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 // My Profile's nickname box, its + button and the Filter fields box are named
 // by what they are for, not only by placeholder or icon (#776). The names come
-// from screen-reader-only labels tied to each box, so the page looks the same.
+// from labels tied to each box. The nickname box shows its label on screen (a placeholder is gone once typing starts); the filter box keeps its screen-reader-only one.
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
@@ -40,7 +40,9 @@ describe("My Profile's boxes", () => {
     expect(screen.getByRole("textbox", { name: "Add a nickname" })).toBe(box);
     const label = (box as HTMLInputElement).labels![0];
     expect(label).toHaveTextContent(/^Add a nickname$/);
-    expect(label).toHaveClass("sr-only");
+    // The label is on the page for everyone, so the box keeps its name on screen while typing.
+    expect(label).not.toHaveClass("sr-only");
+    expect(label).toBeVisible();
     clickLabel(label);
     expect(document.activeElement).toBe(box);
 

@@ -131,6 +131,10 @@ const LABEL_CANONICAL: Record<string, string> = {
   stepsister: "stepsister",
   "step sister": "stepsister",
   stepsibling: "stepsibling",
+  "step sibling": "stepsibling",
+  "step-sibling": "stepsibling",
+  "step-brother": "stepbrother",
+  "step-sister": "stepsister",
   // In-laws
   "father-in-law": "father-in-law",
   "father in law": "father-in-law",

@@ -495,7 +495,7 @@ export class AddonChat {
     const question=guided?this.read(this.walkQuestions,input.walk_question,scope):null;
     if(input.walk_question!==undefined&&(!question||question.field!==field||question.revision!==revision||
        !equal(question.visibility,state.visibility))){
-      return {reply:'That question expired. Use Draft to start again.',walkQuestionClosed:true};
+      return {reply:'That question expired. Press Stop, then Lead me through, to start again.',walkQuestionClosed:true};
     }
     const finish=data=>{
       if(question&&(data.proposal||data.walkQuestion||data.walkQuestionClosed))this.walkQuestions.delete(input.walk_question);
@@ -633,7 +633,7 @@ export class AddonChat {
         if(guided){
           if(!reason&&typeof answer.follow_up==='string'&&answer.follow_up.trim())return reply(askFact(answer.follow_up.trim()));
           const discussion=!draft&&answer.edit_intent===null;
-          return reply({reply:reason?.message||(!discussion||question?'I could not prepare a draft for this field. Try answering again or choose Draft.':answer.reply)});
+          return reply({reply:reason?.message||(!discussion||question?'I could not prepare a draft for this field. Try answering again, or press Stop and then Lead me through to start again.':answer.reply)});
         }
         const targets=draft?[]:editTargets({message,field,continuing},state,usableDraft);
         const waiting=field&&targets.length===1&&targets[0]===field?field:undefined;
