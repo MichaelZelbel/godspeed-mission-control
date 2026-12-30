@@ -119,11 +119,11 @@ export interface FactActions {
   /** Resolves once the fact is saved; rejects with the reason when it was not. */
   add: (input: AddFactInput) => Promise<unknown>;
   /** "It changed": the new value from `validFrom`; the old one becomes history. */
-  changed: (fact: ProfileFact, value: string, validFrom: string) => void;
+  changed: (fact: ProfileFact, value: string, validFrom: string) => Promise<unknown> | void;
   /** "Fix a mistake": the value is corrected in place. */
-  fix: (fact: ProfileFact, value: string) => void;
+  fix: (fact: ProfileFact, value: string) => Promise<unknown> | void;
   /** "Fix the date": the value starts on another day; the value it replaced ends that day. */
-  redate: (fact: ProfileFact, validFrom: string) => void;
+  redate: (fact: ProfileFact, validFrom: string) => Promise<unknown> | void;
   /** "Still true" on a history row: the value is current again. */
   reopen: (fact: ProfileFact) => void;
   /** "No longer true": the value ends and stays as history. */
@@ -855,9 +855,9 @@ export function useFacts(subject: FactSubject | null) {
 
   const actions: FactActions = {
     add: (input) => addFact.mutateAsync(input),
-    changed: (fact, value, validFrom) => changeFact.mutate({ fact, value, validFrom }),
-    fix: (fact, value) => fixFact.mutate({ fact, value }),
-    redate: (fact, validFrom) => redateFact.mutate({ fact, validFrom }),
+    changed: (fact, value, validFrom) => changeFact.mutateAsync({ fact, value, validFrom }),
+    fix: (fact, value) => fixFact.mutateAsync({ fact, value }),
+    redate: (fact, validFrom) => redateFact.mutateAsync({ fact, validFrom }),
     reopen: (fact) => reopenFact.mutate(fact),
     end: (fact, date) => endFact.mutate({ fact, date }),
     retract: (fact) => retract.mutate(fact),

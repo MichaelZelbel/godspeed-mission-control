@@ -81,5 +81,7 @@ test('the Goals page answers through the server, in the record runtime too',asyn
   const r=await fetch(base+'/api/goals/overview'),data=await r.json();
   assert.equal(r.status,200,JSON.stringify(data));
   assert.equal(data.goals.length,1);assert.equal(data.goals[0].lead.kind,'total');assert.equal(data.ai.available,false);
+  // The page names this version when it changes the goal, so a change made elsewhere is refused.
+  assert.equal(data.goals[0]._hash,service.store.get('goals',data.goals[0].id)._hash);assert.match(data.goals[0]._hash,/^[0-9a-f]{64}$/);
  }finally{await service.close();}
 });
