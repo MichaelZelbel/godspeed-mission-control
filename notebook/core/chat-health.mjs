@@ -27,9 +27,23 @@ export const CHAT_HEALTH_WORDS={
  down:'Your Telegram chat is not answering right now. Godspeed will tell you here when it answers again. Until then, messages you send it may get no answer; restarting the server usually brings it back.',
  up:'Your Telegram chat answers again. If you sent something while it was down, send it again if you still need an answer.',
  'not-ours':'Your Telegram chat runs on a copy of Hermes that belongs to another account on this server, so Godspeed cannot keep it up to date or repair it when something else changes it. Ask whoever set up the server to install Hermes for your assistant\'s own account.',
+ 'no-notebook':'Your assistant cannot reach your notebook, so it answers without it and may say it has nothing stored when your notebook has the answer. Updating Godspeed connects it again; if it does not, open Settings and check the assistant.',
  'parts-behind':'Hermes on this server was updated, but the parts it needs were not, so your chat may stop answering. Whoever owns that Hermes copy should run: hermes update',
 };
-const BELL_TITLES={down:'Your Telegram chat is not answering','not-ours':'Your Telegram chat runs on a Hermes copy Godspeed does not own','parts-behind':'Hermes on this server is missing parts it needs'};
+const BELL_TITLES={'no-notebook':'Your assistant has no notebook tools',down:'Your Telegram chat is not answering','not-ours':'Your Telegram chat runs on a Hermes copy Godspeed does not own','parts-behind':'Hermes on this server is missing parts it needs'};
+
+// The notebook entry of an assistant that can reach no notebook (#1571): the retired hosted one, whose
+// key nobody has any more. wire-assistant.mjs replaces exactly this entry and leaves any other address,
+// which the owner chose themselves (the notebook of another computer, for example).
+export const retiredNotebook=(entry,url='')=>/^https?:\/\/([^/:@]+\.)?menerio\.com(?=[:/]|$)/i.test(url)||/MENERIO_API_KEY/.test(entry||'');
+// Whether the assistant's configuration gives it no notebook tools at all: no `notebook` entry, or the
+// retired one. The chat then answers quietly without the notebook. Read from the file, not from a log.
+export function notebookToolMissing(home){
+ let text;try{text=fs.readFileSync(path.join(home,'config.yaml'),'utf8');}catch{return false;}
+ if(!/^[ \t]+["']?notebook["']?[ \t]*:/m.test(text))return true;
+ const entry=text.match(/^  notebook:[ \t]*\r?\n(?:[ \t]{4,}[^\n]*(?:\r?\n|$))*/m)?.[0];
+ return Boolean(entry)&&retiredNotebook(entry,entry.match(/^[ \t]+url:[ \t]*["']?([^\s"'#]+)/m)?.[1]);
+}
 
 export function readChatHealth(store){
  try{const value=JSON.parse(fs.readFileSync(path.join(store.state,CHAT_HEALTH_FILE),'utf8'));return value&&typeof value==='object'&&!Array.isArray(value)?value:null;}catch{return null;}
@@ -98,6 +112,7 @@ export class ChatHealth{
   const source=this.descriptor?.sourceRoot||hermesPython({executable:this.descriptor?.executable,home:this.home()}).source;
   if(foreignCheckout(source,this.getuid))problems.push('not-ours');
   if(attempts.some(t=>t.stderr.includes(PARTS_BEHIND)))problems.push('parts-behind');
+  if(notebookToolMissing(this.home()))problems.push('no-notebook');
   return {answered:answered(attempts.at(-1)),problems};
  }
  // One message to the owner's own private chat with their bot, without the gateway. Nothing about

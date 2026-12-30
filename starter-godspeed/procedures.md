@@ -247,9 +247,9 @@ Last checked: 2026-10-04, source regressions check required source selection, bo
 
 Does: collects selected obligations, watch observations and health records, reads the complete morning note method, checks the written note, and allows one correction before delivery. A rehearsal uses a retained separate copy, including file date evidence for native obligation checks.
 Rhythm: not started by your first goal; switch it on in the chat ("Switch on my morning brief") or under Settings > Routines. It opens with the daily round's line for today and carries your dates.
-Lands: checked notes and check receipts; rehearsal copies remain in the installation's private runtime folder.
+Lands: on Home in the notebook, and in Telegram when that is connected. The brief as sent stays on this computer for 30 days and is no note; check receipts and rehearsal copies remain in the installation's private runtime folder.
 Lives: the notebook scheduler in the selected installation.
-May: collect enabled sources, save a checked notebook note and mark included watch findings shown. Rehearsals may change their own copies and send nothing.
+May: collect enabled sources, keep the checked brief on this computer and mark included watch findings shown. Rehearsals may change their own copies and send nothing.
 Off-switch: pause Morning brief or Brief rehearsal in routine controls.
 Last checked: 2026-10-04, source regressions check one rewrite, retained failed checks and rehearsal isolation. Complete collector, final cut and delivery acceptance remains unfinished.
 

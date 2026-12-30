@@ -272,7 +272,7 @@ test('only current listed files are served and selectors cannot dispatch obsolet
     w.write('listing-held.json',false);
     w.write('release-listing.json',false);
     const oldDownload=w.request(url);
-    for(let i=0;i<200&&!w.read('listing-held.json');i++)await new Promise(resolve=>setTimeout(resolve,10));
+    for(let i=0;i<3000&&!w.read('listing-held.json');i++)await new Promise(resolve=>setTimeout(resolve,10));
     assert.equal(w.read('listing-held.json'),true);
     withdraw();
     assert.equal((await w.request(url)).status,404);

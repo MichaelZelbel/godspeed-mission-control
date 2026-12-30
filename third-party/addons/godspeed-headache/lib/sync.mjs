@@ -24,6 +24,10 @@
 //   folder that does not exist is skipped.
 // - A rebase in progress is never touched; a sync aborts only a rebase that HEAD's reflog shows it
 //   started itself.
+// - The notebook's rows (notebook/Collections/Headaches/...) are committed too, but only the exact
+//   files a save wrote or removed, listed in its work item, never a folder. Where the notebook
+//   syncs this folder itself (.godspeed/sync-config.json is there, the switch its server's sync
+//   timer reads) its sync takes them, and nothing is added here.
 // - git_sync works per repository in effect: one push sends every local commit on the branch, so an
 //   add-on set to commit only is pushed along with the next push of an add-on set to auto.
 import { spawn, spawnSync } from "node:child_process";
@@ -38,6 +42,7 @@ const FOLDER = "routines/headache";
 export const commitHeadache = (mcDir, message, mode, options) => commitFolder(mcDir, FOLDER, message, mode, options);
 
 const FOLDERS = ["routines/journal", "coach", "routines/headache"]; // the only folders a sync ever commits
+const ROWS = "notebook"; // an item of this kind names the exact notebook files a save wrote, never a folder
 const LOCK = "godspeed-addons-sync.lock";
 const ITEMS = "godspeed-addons-sync";
 const RETRY = "godspeed-addons-sync.retry"; // says which background sync stays to try again
@@ -129,6 +134,9 @@ function addItem(mcDir, item) {
   }
 }
 
+// A notebook file a row item may name: under notebook/, relative, no ".." and no pathspec magic.
+const isRowPath = (p) => typeof p === "string" && p.startsWith("notebook/") && !p.includes("\\") && !/[*?[\]:\0]/.test(p) && !p.split("/").some((part) => part === ".." || part === "." || part === "") && !p.endsWith("/");
+
 // The items waiting, oldest first. One that names any other folder, or no valid mode, is not ours
 // and is left alone.
 function items(dir) {
@@ -137,9 +145,14 @@ function items(dir) {
   return names.flatMap((name) => {
     const file = path.join(dir, name);
     try {
-      const { folder, mode, message } = JSON.parse(fs.readFileSync(file, "utf8"));
-      if (!FOLDERS.includes(folder) || !["auto", "commit"].includes(mode)) return [];
-      return [{ name, file, folder, mode, message: String(message || `${folder}: entries`) }];
+      const { folder, mode, message, paths } = JSON.parse(fs.readFileSync(file, "utf8"));
+      if (!["auto", "commit"].includes(mode)) return [];
+      if (folder === ROWS) {
+        if (!Array.isArray(paths) || !paths.length || !paths.every(isRowPath)) return [];
+        return [{ name, file, folder, mode, paths, message: String(message || "notebook: rows") }];
+      }
+      if (!FOLDERS.includes(folder)) return [];
+      return [{ name, file, folder, mode, paths: [folder], message: String(message || `${folder}: entries`) }];
     } catch { return []; }
   });
 }
@@ -212,8 +225,8 @@ function giveBack(lock) {
 
 // Commits of a folder this computer made that its upstream does not have yet, from a push that
 // failed earlier. None when the branch has no upstream.
-function unpushed(git, folder) {
-  const r = git(["rev-list", "--count", "@{u}..HEAD", "--", folder]);
+function unpushed(git, scope) {
+  const r = git(["--literal-pathspecs", "rev-list", "--count", "@{u}..HEAD", "--", ...scope]);
   return r.status === 0 && Number(r.stdout.trim()) > 0;
 }
 
@@ -227,14 +240,26 @@ function push(mcDir, git, o) {
   return "push-failed";
 }
 
-function round(mcDir, git, { folder, message, mode }, o) {
-  if (!FOLDERS.includes(folder) || !fs.existsSync(path.join(mcDir, folder))) return "nothing";
+// The paths a commit holds. A folder item holds its folder; a row item holds exactly the files named
+// that exist or that git tracks (a removed row), so a path git never heard of is not an error. A row
+// the person keeps out of git (.gitignore) is left out: git refuses it, and the sync would try for ever.
+function scopeOf(mcDir, git, { folder, paths }) {
+  if (folder !== ROWS) return fs.existsSync(path.join(mcDir, folder)) ? [folder] : [];
+  return paths.filter((p) => (fs.existsSync(path.join(mcDir, p)) || git(["--literal-pathspecs", "ls-files", "--error-unmatch", "--", p]).status === 0) && git(["check-ignore", "-q", "--", p]).status !== 0);
+}
+
+function round(mcDir, git, item, o) {
+  const { folder, message, mode } = item;
+  if (folder !== ROWS && !FOLDERS.includes(folder)) return "nothing";
+  const scope = scopeOf(mcDir, git, item);
+  if (!scope.length) return "nothing";
   if (!rebaseOver(mcDir, o.rebaseWaitMs)) return "busy";
-  if (tries(() => git(["add", "--", folder]), o.pauses).status !== 0) return "commit-failed";
-  const staged = git(["diff", "--cached", "--quiet", "--", folder]).status === 1;
-  if (staged && tries(() => git(["commit", "-m", message, "--", folder]), o.pauses).status !== 0) return "commit-failed";
+  const lit = "--literal-pathspecs";
+  if (tries(() => git([lit, "add", "-A", "--", ...scope]), o.pauses).status !== 0) return "commit-failed";
+  const staged = git([lit, "diff", "--cached", "--quiet", "--", ...scope]).status === 1;
+  if (staged && tries(() => git([lit, "commit", "-m", message, "--", ...scope]), o.pauses).status !== 0) return "commit-failed";
   if (mode === "commit" || !git(["remote"]).stdout.trim()) return staged ? "committed" : "nothing";
-  if (!staged && !unpushed(git, folder)) return "nothing";
+  if (!staged && !unpushed(git, scope)) return "nothing";
   return push(mcDir, git, o);
 }
 
@@ -334,6 +359,15 @@ function retryWhileWaiting(mcDir, o) {
 export function syncInBackground(mcDir, message, mode) {
   if (mode === "off" || !fs.existsSync(path.join(mcDir, ".git"))) return;
   addItem(mcDir, { folder: FOLDER, mode, message });
+  spawn(process.execPath, [BIN, "_sync", "--godspeed", path.resolve(mcDir)], { cwd: os.homedir(), detached: true, stdio: "ignore", windowsHide: true }).unref();
+}
+
+// After a save in the notebook: the files it wrote (takeWritten) as a work item of their own, then
+// the same background sync. Nothing when the notebook syncs this folder itself.
+export const notebookSyncsHere = (mcDir) => fs.existsSync(path.join(mcDir, ".godspeed", "sync-config.json"));
+export function syncRowsInBackground(mcDir, paths, message, mode) {
+  if (mode === "off" || !paths.length || !fs.existsSync(path.join(mcDir, ".git")) || notebookSyncsHere(mcDir)) return;
+  if (!addItem(mcDir, { folder: ROWS, mode, message, paths })) return;
   spawn(process.execPath, [BIN, "_sync", "--godspeed", path.resolve(mcDir)], { cwd: os.homedir(), detached: true, stdio: "ignore", windowsHide: true }).unref();
 }
 

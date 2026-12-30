@@ -8,7 +8,7 @@ everything in one batch, confirm once, stop polishing.
 ## 1. Serve it and run the check script
 
 ```bash
-# static folder (output defaults to a lab/check folder beside it)
+# static folder (output defaults to lab/check-<name of the folder> beside it)
 node <skill>/scripts/check.mjs --serve ./dist
 # or a running dev server or a live URL
 node <skill>/scripts/check.mjs --url http://localhost:5173 --out lab/check
@@ -131,5 +131,5 @@ Fixed after review: hero headline wrapped to 4 lines at 360 (stepped size down);
   card grid had an empty cell (reshaped to 2 columns); focus ring invisible on accent button.
 Declined: reviewer asked for testimonials; there are none real.
 Not verified: real iPhone; Safari; the live URL (not deployed yet).
-Shots: lab/check/desktop-full.png, lab/check/phone390-full.png, ...
+Shots: desktop-full.png, phone390-full.png, ... in the output folder
 ```

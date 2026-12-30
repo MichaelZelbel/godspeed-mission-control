@@ -187,8 +187,13 @@ function atomic(file, text) {
 }
 // What this writer changed, for every notebook that watches the folder (the notebook's
 // store.mjs journal): one line per file, "<writer>\t<path under notebook/>".
+const written = new Set();
+// The files this process wrote or removed in the notebook since it last asked, as paths from the
+// mission control folder: what the add-on's own sync commits, and nothing else.
+export function takeWritten() { const out = [...written].map((name) => NOTEBOOK + "/" + name); written.clear(); return out; }
 function journal(mcDir, names) {
   if (!names.length) return;
+  for (const name of names) written.add(name);
   const file = path.join(mcDir, ".godspeed", "changes.log");
   let fresh = true; try { fresh = fs.statSync(file).size >= 4 * 1024 * 1024; } catch {}
   if (fresh) fs.writeFileSync(file, "#" + randomUUID() + "\n");
