@@ -30,6 +30,22 @@ Version 2 is the current edition. The install lines on this page install the cur
 
 Godspeed carries the Workouts add-on. With Hevy Pro, open **Settings** > **Workouts from Hevy**, make a Hevy developer key, and connect it there. The key stays in the add-on's private state; Settings shows the imported-row count and last run, and the one hourly **Workouts from Hevy** routine appears under **Settings** > **Routines**. When taking over a standalone add-on schedule, Godspeed first proves the carried routine can import; if setup fails, Settings names the safe reason and retry time while the existing schedule stays in place. If retiring that schedule fails after the proof, the carried routine keeps running and Settings reports the removal retry. Disconnect stops that routine while keeping the tracker and its rows.
 
+## New in 2.0.9
+
+Repairs, and nothing new to learn. If you come from 2.0.3, what stands under 2.0.8, 2.0.5 and 2.0.4 below is new for you too.
+
+- The chat answers from the first message on with the AI you connected in **Settings**. When you connect another AI, your older conversations go on with the new one and keep their messages.
+- The notebook is ready sooner after a start, because it reads only the files that changed. The first start after this update still reads everything once. When a folder cannot be opened for a moment, its notes stay in view.
+- What a research watch finds now reaches your morning brief, with its link. A brief with news always ends with the list of its sources.
+- **Settings** no longer says that your saved AI connection could not be read while Godspeed is only restarting. A new AI is saved for the notebook and the assistant together, or for neither.
+- The assistant finds your notebook again if its settings still named the old hosted one. When its own update fails, it is started again and the next night tries once more. Add-ons you switched off no longer hold an update up.
+- If you installed an early version, you can connect your private copy after the update. Before, two lines that Godspeed had added itself were in the way.
+- Told to add an add-on, the assistant finds the program for it on a fresh install too: there is one command now, `godspeed-notebook`.
+- An add-on you added by its address shows in the menu, in the search and in **Settings**. The fields of an add-on keep what you typed, also when you close the tab at once.
+- A moment you add on a person's page belongs to that person. A date made only of spaces no longer wipes a real one.
+- A coaching talk that needs research is prepared, and a headache you tell one computer reaches the others.
+- The install page on Hostinger starts even when one saved installation is damaged.
+
 ## New in 2.0.8
 
 - Godspeed can save the attachments of a mail from a mailbox connected with an app password, the way a new user connects one.
