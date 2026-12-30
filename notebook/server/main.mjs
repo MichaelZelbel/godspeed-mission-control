@@ -65,6 +65,7 @@ import {stickerStatus,saveStickers} from '../core/sticker-settings.mjs';
 import {telegramInHermes} from '../core/starting-routines.mjs';
 import {goalOverview} from '../core/goal-overview.mjs';
 import {nativeAgent} from '../core/native-agent.mjs';
+import {CHAT_BRAIN_FILE} from '../core/chat-brain.mjs';
 import {chatAvailability} from '../core/chat-availability.mjs';
 import {NativeScheduler,hermesJobs} from '../core/native-scheduler.mjs';
 import {WorkoutsAddon} from '../core/workouts.mjs';
@@ -282,7 +283,7 @@ export async function createService({ root, mediaRoot, host = '127.0.0.1', port 
   let workouts=null;
   const automaticUpdate=new AutomaticUpdate({store,lifecycle,start:()=>startUpdate({root:store.root})});
   domains.assistantProblem=assistantMissing?assistantProblem:null;
-  if(originalRuntime&&!assistantMissing){domains.nativeAgent=nativeAgent({...descriptor,cwd:store.root,providerFile:providerPath,keptFile:path.join(store.state,KEPT_FILE),lifecycle});const scenarioReleaseUrl=process.env.GODSPEED_SCENARIO_HERMES_UPDATE_RELEASES_URL;const updater=new HermesUpdate({store,descriptor,ask:askDirectly,lifecycle,releaseUrl:isScenarioHermesReleaseUrl(scenarioReleaseUrl)?scenarioReleaseUrl:undefined});scheduler.updater=updater;scheduler.chatHealth=new ChatHealth({store,descriptor,lifecycle});domains.hermesUpdate=updater;domains.nativeScheduler=scheduler;query.nativeHermesHome=descriptor.home;}
+  if(originalRuntime&&!assistantMissing){domains.nativeAgent=nativeAgent({...descriptor,cwd:store.root,providerFile:providerPath,keptFile:path.join(store.state,KEPT_FILE),brainFile:path.join(store.state,CHAT_BRAIN_FILE),lifecycle});const scenarioReleaseUrl=process.env.GODSPEED_SCENARIO_HERMES_UPDATE_RELEASES_URL;const updater=new HermesUpdate({store,descriptor,ask:askDirectly,lifecycle,releaseUrl:isScenarioHermesReleaseUrl(scenarioReleaseUrl)?scenarioReleaseUrl:undefined});scheduler.updater=updater;scheduler.chatHealth=new ChatHealth({store,descriptor,lifecycle});domains.hermesUpdate=updater;domains.nativeScheduler=scheduler;query.nativeHermesHome=descriptor.home;}
   // The original runtime's chats ask Hermes directly (native-agent.mjs), not through the health
   // tracked provider, so their outcome settles the same one state here: an answering chat is the
   // AI's newest word, and a failed one too, unless the person stopped it (#806).

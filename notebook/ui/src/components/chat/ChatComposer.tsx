@@ -12,19 +12,28 @@ export default function ChatComposer(p:Props){
   draft.current=p.value;
   const [uploading,setUploading]=useState(false),[listening,setListening]=useState(false),[transcribing,setTranscribing]=useState(false),[speaking,setSpeaking]=useState(false),[dragging,setDragging]=useState(false);
   const [options,setOptions]=useState<{current:string;label?:string;connected?:boolean;usable?:boolean;availability?:ChatAvailability;models:Array<{id:string;efforts:string[]}>}>({current:'',models:[]});
+  // `p.model` is what the person picked for this chat, and empty while they picked nothing: then the
+  // message names no model and the connected AI answers (#1696). A reading of the choices, every five
+  // seconds, never picks for them; it only drops a pick that can no longer be asked for.
+  const picked=useRef({model:'',effort:''});picked.current={model:p.model,effort:p.effort};
+  const received=(data:typeof options)=>{
+    setOptions(data);const {model,effort}=picked.current,known=data.usable!==false&&data.models.find(m=>m.id===(model||data.current));
+    if(!known&&(model||data.usable===false))p.onModel('');
+    if(effort&&!(known&&known.efforts.includes(effort)))p.onEffort('');
+  };
   const [modelError,setModelError]=useState(''),[modelAttempt,setModelAttempt]=useState(0);
   const canRecord=!!navigator.mediaDevices?.getUserMedia&&typeof MediaRecorder!=='undefined';
   useEffect(()=>{if(p.textOnly)return;let alive=true,request:AbortController|undefined,timer:number|undefined,failures=0;
     // A failed read is retried on the shared pace; while the shared read is itself retrying, this one waits for it (#1124).
     const wait=()=>{window.clearTimeout(timer);timer=window.setTimeout(()=>{if(failures&&sharedReadRetrying())wait();else refresh();},failures?retryDelay(failures):5000);};
     const refresh=()=>{window.clearTimeout(timer);request?.abort();const currentRequest=request=new AbortController();setModelError('');
-      loadChatOptions({signal:currentRequest.signal}).then(data=>{failures=0;if(alive){setOptions(data);p.onModel(data.usable===false?'':data.current);if(data.usable===false)p.onEffort('');}}).catch(e=>{if(currentRequest.signal.aborted)return;failures++;if(alive)setModelError(e.message||'Model choices could not be loaded. Try again.');}).finally(()=>{if(alive&&!currentRequest.signal.aborted)wait();});};
+      loadChatOptions({signal:currentRequest.signal}).then(data=>{failures=0;if(alive)received(data);}).catch(e=>{if(currentRequest.signal.aborted)return;failures++;if(alive)setModelError(e.message||'Model choices could not be loaded. Try again.');}).finally(()=>{if(alive&&!currentRequest.signal.aborted)wait();});};
     refresh();window.addEventListener(CHAT_AVAILABILITY_CHANGED,refresh);
     return()=>{alive=false;window.clearTimeout(timer);window.removeEventListener(CHAT_AVAILABILITY_CHANGED,refresh);request?.abort();};
   },[modelAttempt,p.textOnly]);
-  useEffect(()=>listenForChatOptions(data=>{setOptions(data);p.onModel(data.usable===false?'':data.current);if(data.usable===false)p.onEffort('');}),[p.onModel,p.onEffort]);
+  useEffect(()=>listenForChatOptions(received),[p.onModel,p.onEffort]);
   useEffect(()=>{mounted.current=true;return()=>{mounted.current=false;clearTimeout(recordingTimer.current);audioRequest.current?.abort();if(recorder.current?.state==='recording')recorder.current.stop();recorder.current?.stream.getTracks().forEach(t=>t.stop());window.speechSynthesis?.cancel();};},[]);
-  const noAI=options.connected===false,unusable=options.usable===false,efforts=noAI||unusable?[]:options.models.find(m=>m.id===p.model)?.efforts||[];
+  const noAI=options.connected===false,unusable=options.usable===false,shown=p.model||options.current,efforts=noAI||unusable?[]:options.models.find(m=>m.id===shown)?.efforts||[];
   // The disabled picker can still name the model when the saved connection is readable (#808).
   const unusableModel=options.availability==='unreadable'?'Connection unreadable'
     :noAI?'No AI connected':options.current||options.label||'Connected model';
@@ -79,7 +88,7 @@ export default function ChatComposer(p:Props){
       <Button variant="ghost" size="icon" className="h-11 w-11 shrink-0" data-chat-attachment aria-label="Add files" title="Add images, PDFs, or text files" disabled={p.busy||uploading} onClick={()=>picker.current?.click()}>{uploading?<Loader2 className="h-5 w-5 animate-spin"/>:<Plus className="h-5 w-5"/>}</Button>
       </>}
       {!p.textOnly&&<>
-      <select aria-label="Model" title={unusable?unusableModel:p.model} data-chat-model className="h-11 flex-1 basis-0 rounded-md bg-transparent text-xs px-1 min-w-0 max-w-40 focus-visible:outline focus-visible:outline-primary" disabled={p.busy||noAI||unusable||!options.models.length} value={unusable?'':p.model} onChange={e=>{p.onModel(e.target.value);p.onEffort('');}}>{unusable?<option value="">{unusableModel}</option>:!options.models.length&&<option value="">{modelError?'Model choices unavailable':'Loading models...'}</option>}{!unusable&&options.models.map(m=><option key={m.id} value={m.id}>{noAI?'No AI connected':m.id||options.label||'Connected model'}</option>)}</select>
+      <select aria-label="Model" title={unusable?unusableModel:shown} data-chat-model className="h-11 flex-1 basis-0 rounded-md bg-transparent text-xs px-1 min-w-0 max-w-40 focus-visible:outline focus-visible:outline-primary" disabled={p.busy||noAI||unusable||!options.models.length} value={unusable?'':shown} onChange={e=>{p.onModel(e.target.value===options.current?'':e.target.value);p.onEffort('');}}>{unusable?<option value="">{unusableModel}</option>:!options.models.length&&<option value="">{modelError?'Model choices unavailable':'Loading models...'}</option>}{!unusable&&options.models.map(m=><option key={m.id} value={m.id}>{noAI?'No AI connected':m.id||options.label||'Connected model'}</option>)}</select>
       <select aria-label="Reasoning effort" title={p.effort||'Automatic effort'} data-chat-effort className="h-11 flex-1 basis-0 min-w-0 rounded-md bg-transparent text-xs px-1 max-w-24" value={unusable?'':p.effort} disabled={p.busy||unusable||!efforts.length} onChange={e=>p.onEffort(e.target.value)}><option value="">Auto</option>{efforts.map(e=><option key={e} value={e}>{e==='none'?'None':e[0].toUpperCase()+e.slice(1)}</option>)}</select>
       </>}
       <div className="flex shrink-0 items-center ml-auto" data-chat-actions>

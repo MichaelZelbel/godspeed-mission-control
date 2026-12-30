@@ -2,6 +2,7 @@
 import {afterEach,beforeEach,expect,it,vi} from 'vitest';
 import {act,cleanup,fireEvent,render,screen,waitFor} from '@testing-library/react';
 import {readFileSync} from 'node:fs';
+import {useState} from 'react';
 import {join} from 'node:path';
 import '@testing-library/jest-dom/vitest';
 import ChatComposer from './ChatComposer';
@@ -35,7 +36,7 @@ it('refreshes an already-open composer when an AI is connected',async()=>{
  vi.stubGlobal('fetch',vi.fn(async()=>new Response(JSON.stringify(connected?{connected:true,usable:true,current:'fictional-model',models:[{id:'fictional-model',efforts:['high']}]}:{connected:false,usable:false,current:'No AI connected',models:[{id:'',efforts:[]}]}),{headers:{'Content-Type':'application/json'}})));
  const props=show();await vi.waitFor(()=>expect(screen.getByRole('combobox',{name:'Model'})).toHaveDisplayValue('No AI connected'), WAIT);
  connected=true;await act(()=>vi.advanceTimersByTimeAsync(5000));
- expect(screen.getByRole('combobox',{name:'Model'})).toHaveDisplayValue('fictional-model');expect(props.onModel).toHaveBeenLastCalledWith('fictional-model');
+ expect(screen.getByRole('combobox',{name:'Model'})).toHaveDisplayValue('fictional-model');expect(props.onModel).not.toHaveBeenCalledWith('fictional-model');
 });
 
 it('keeps an open chat notice and picker on the same state after reconnection',async()=>{
@@ -109,9 +110,36 @@ it('a connected AI without a model list still shows the connected model',async()
 it('a connected AI keeps its model and effort choices',async()=>{
  answer({current:'fictional-model',models:[{id:'fictional-model',efforts:['low','high']},{id:'other-model',efforts:[]}]});
  const props=show();
- await waitFor(()=>expect(props.onModel).toHaveBeenCalledWith('fictional-model'), WAIT);
+ await waitFor(()=>expect(screen.getByRole('combobox',{name:'Model'})).toHaveDisplayValue('fictional-model'), WAIT);
  expect(screen.getByRole('option',{name:'fictional-model'})).toBeInTheDocument();expect(screen.getByRole('option',{name:'other-model'})).toBeInTheDocument();
  expect(screen.getByRole('combobox',{name:'Model'})).toBeEnabled();
+});
+
+// #1696: every message named the connected model as if the person had picked it, which a fresh server
+// could not answer, and the reading every five seconds put a model they did pick back to the connected one.
+it('names no model while the person picked none, and keeps their pick through later readings',async()=>{
+ vi.useFakeTimers();
+ answer({current:'fictional-model',models:[{id:'fictional-model',efforts:['low']},{id:'other-model',efforts:['high']}]});
+ let sent={model:'',effort:''};
+ function Chat(){
+  const [model,setModel]=useState(''),[effort,setEffort]=useState('');sent={model,effort};
+  return <ChatComposer value="Hello" onChange={()=>{}} onSend={()=>{}} onStop={()=>{}} busy={false} files={[]} onFiles={()=>{}} model={model} effort={effort} onModel={setModel} onEffort={setEffort} reply="" onError={()=>{}}/>;
+ }
+ render(<Chat/>);
+ const model=screen.getByRole('combobox',{name:'Model'}),effort=screen.getByRole('combobox',{name:'Reasoning effort'});
+ await vi.waitFor(()=>expect(model).toHaveDisplayValue('fictional-model'), WAIT);
+ await act(()=>vi.advanceTimersByTimeAsync(11000));
+ expect(sent).toEqual({model:'',effort:''});
+ fireEvent.change(model,{target:{value:'other-model'}});fireEvent.change(effort,{target:{value:'high'}});
+ await act(()=>vi.advanceTimersByTimeAsync(11000));
+ expect(model).toHaveDisplayValue('other-model');expect(sent).toEqual({model:'other-model',effort:'high'});
+ // Back to the connected one is no pick again.
+ fireEvent.change(model,{target:{value:'fictional-model'}});expect(sent).toEqual({model:'',effort:''});
+ // A pick the connected AI no longer offers is dropped, its effort too.
+ fireEvent.change(model,{target:{value:'other-model'}});fireEvent.change(effort,{target:{value:'high'}});
+ answer({current:'new-model',models:[{id:'new-model',efforts:['low']}]});
+ await act(()=>vi.advanceTimersByTimeAsync(6000));
+ expect(model).toHaveDisplayValue('new-model');expect(sent).toEqual({model:'',effort:''});
 });
 
 it('clears an already selected model when the connected AI is unusable',async()=>{
@@ -131,7 +159,8 @@ it('refreshes an already-open chat when AI availability changes',async()=>{
  const props=show();
  await waitFor(()=>expect(screen.getByRole('combobox',{name:'Model'})).toHaveDisplayValue('No AI connected'), WAIT);
  available=true;await act(async()=>{await vi.advanceTimersByTimeAsync(5000);});
- await waitFor(()=>expect(props.onModel).toHaveBeenLastCalledWith('fictional-model'), WAIT);
+ await waitFor(()=>expect(screen.getByRole('combobox',{name:'Model'})).toHaveDisplayValue('fictional-model'), WAIT);
+ expect(props.onModel).not.toHaveBeenCalledWith('fictional-model');
  expect(screen.getByRole('combobox',{name:'Model'})).toBeEnabled();
 });
 
