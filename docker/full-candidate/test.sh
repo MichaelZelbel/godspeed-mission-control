@@ -9,8 +9,8 @@ evidence="$PWD/docker/full-candidate/evidence"
 mkdir -p "$evidence"
 cleanup() {
   docker logs "$name" > "$evidence/container.log" 2>&1 || true
-  docker rm -f "$name" "$name-https" >/dev/null 2>&1 || true
-  docker volume rm "$volume" >/dev/null 2>&1 || true
+  docker rm -f "$name" "$name-https" "$name-chat" >/dev/null 2>&1 || true
+  docker volume rm "$volume" "$volume-chat" >/dev/null 2>&1 || true
   docker network rm "$network" >/dev/null 2>&1 || true
 }
 trap cleanup EXIT
@@ -79,9 +79,6 @@ docker exec -u hermes "$name" node /opt/godspeed/kit/docker/full-candidate/test-
 # chain the notebook writes is the one Hermes reads, and godspeed-model, Hermes' chat and the
 # Settings check go to the backup only when the main AI fails, and never without one.
 docker exec -u hermes "$name" node /opt/godspeed/kit/docker/full-candidate/test-backup-ai.mjs | tee "$evidence/backup-ai.log"
-# The first chat message after an AI is connected by address and key, and the chat after another one is
-# connected, through the running notebook and this image's own Hermes (test-chat-ai.mjs, #1696).
-docker exec -u hermes "$name" node /opt/godspeed/kit/docker/full-candidate/test-chat-ai.mjs | tee "$evidence/chat-ai.log"
 # The add-on may run on the Linux host while Godspeed runs in its existing
 # container. Exercise that exact boundary against another local fake request.
 docker exec -d -u hermes "$name" node /opt/godspeed/kit/docker/full-candidate/test-addon-model.mjs --serve
@@ -150,4 +147,15 @@ restarted_at=$(docker inspect -f '{{.State.StartedAt}}' "$name")
 node docker/full-candidate/test-browser.cjs "$name" "$evidence" resumed
 docker logs "$name" > "$evidence/container.log" 2>&1
 node docker/full-candidate/verify-restart-timing.mjs "$evidence/container.log" "$evidence/restart-timing.jsonl" "$restarted_at"
+# The chat of a stranger's fresh server, one of its own because it connects AIs as Settings does: the
+# first message after one is connected by address and key, and older conversations after another one
+# is (test-chat-ai.mjs, #1696), against this image's own Hermes.
+docker volume create "$volume-chat" >/dev/null
+docker run -d --name "$name-chat" --memory=3g --cpus=2 --mount "type=volume,src=$volume-chat,dst=/opt/data/full-candidate" \
+  -e "GODSPEED_ACCESS_TOKEN=$GODSPEED_VERIFY_SETUP_CODE" "$image" >/dev/null
+for attempt in $(seq 1 90); do
+  if docker exec "$name-chat" node -e "fetch('http://127.0.0.1:47832/health').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))" >/dev/null 2>&1; then break; fi
+  sleep 2
+done
+docker exec -u hermes "$name-chat" node /opt/godspeed/kit/docker/full-candidate/test-chat-ai.mjs | tee "$evidence/chat-ai.log" || { docker logs --tail 40 "$name-chat"; exit 1; }
 du -sm "$evidence" > "$evidence/evidence-size.txt"

@@ -28,10 +28,12 @@ function hermes(home){
    const said=String(data),flag=name=>{const at=args.indexOf(name);return at<0?'':args[at+1];},title=flag('--continue');
    calls.push({said:said.split('\n')[0],whole:said,args,env:options.env});
    const end=(text,code=0,error='')=>{child.stdout.write(JSON.stringify({type:'result',text,...(error?{error}:{})})+'\n');if(error)child.stderr.write(error+'\n');child.emit('close',code);};
-   if(flag('--provider')==='openai-api')return end('',1,"No usable credentials found for provider 'openai-api'. Set OPENAI_API_KEY.");
+   if(state.refuse)return end('',1,'HTTP 401: Incorrect API key provided');
+  if(flag('--provider')==='openai-api')return end('',1,"No usable credentials found for provider 'openai-api'. Set OPENAI_API_KEY.");
    if(!db.prepare('SELECT 1 FROM sessions WHERE title=?').get(title)){const now=configured();db.prepare('INSERT INTO sessions(title,model,address,key,effort,model_config) VALUES(?,?,?,?,?,?)').run(title,flag('--model')||now.model,now.address,now.key,flag('--reasoning'),JSON.stringify({gateway_runtime:{provider:'custom',base_url:now.address}}));}
    const command=/^\/(model|reasoning) (.+)$/.exec(said);
    if(command){
+    if(state.confirms)return end('This conversation is long. Confirm the change first.');
     if(state.failCommands)return end('',1,'the gateway is restarting');
     const now=configured(),value=command[2]==='reset'?'':command[2];
     if(command[1]==='model')db.prepare('UPDATE sessions SET model=? WHERE title=?').run(value||now.model,title);
@@ -39,7 +41,8 @@ function hermes(home){
     return end('switched');
    }
    const row=db.prepare('SELECT * FROM sessions WHERE title=?').get(title);
-   if(row.stuck||state.unreachable)return end('',1,row.stuck?"No usable credentials found for provider 'openai-api'. Set OPENAI_API_KEY.":'the service does not answer');
+   if(state.works)child.stdout.write(JSON.stringify({type:'tool_use',name:'terminal'})+'\n');
+   if(row.stuck||state.unreachable)return end('',1,row.stuck?row.stuck===2?"This chat can't use the API key it was started with any more.\n\nDetails: launch_credentials_unavailable (model.api_key: changed)":"No usable credentials found for provider 'openai-api'. Set OPENAI_API_KEY.":'the service does not answer');
    end([row.model,row.address,row.key,row.effort].join(' ').trim());
   }));
   return child;
@@ -128,6 +131,32 @@ test('a conversation that holds a key of its own is begun anew once, with the me
  assert.equal(await ask(agent,{recentMessages}),'model/a https://one.example/v1 key-one');s.connect('model/b');
  assert.equal(await ask(agent,{recentMessages}),'model/b https://one.example/v1 key-one');
  assert.deepEqual(s.calls.slice(2).map(c=>c.said),['Hello','/model reset','Hello']);assert.deepEqual(titles(s.calls.slice(1)),['-2']);
+});
+
+test('a conversation whose key is gone after a restart of the assistant is begun anew, unless work was done',async t=>{
+ const s=setup(t);s.connect('model/a');const agent=s.agent();await ask(agent,{recentMessages});s.db.exec('UPDATE sessions SET stuck=2');
+ // The assistant had begun to work for this message: asked again it could do the work twice.
+ s.state.works=true;await assert.rejects(ask(agent,{recentMessages}));assert.equal(s.calls.length,2);
+ s.state.works=false;assert.equal(await ask(agent,{recentMessages}),'model/a https://one.example/v1 key-one');
+ assert.equal(s.calls.length,4);assert.deepEqual(titles(s.calls.slice(-1)),['-2']);assert.match(s.calls.at(-1).whole,/Fiction/);
+});
+
+test('a refused key is said as it is in a conversation this version knows, and tried anew once in one from before',async t=>{
+ const s=setup(t);s.connect('model/a');const agent=s.agent();await ask(agent,{recentMessages});s.state.refuse=true;
+ await assert.rejects(ask(agent,{recentMessages}),/key|sign-in/);assert.equal(s.calls.length,2);
+ fs.rmSync(s.brainFile);await assert.rejects(ask(s.agent(),{recentMessages}),/key|sign-in/);assert.equal(s.calls.length,4);
+});
+
+test('a model change the assistant politely refuses is made in a new conversation, never recorded as done',async t=>{
+ const s=setup(t);s.connect('model/a');const agent=s.agent();await ask(agent,{recentMessages});s.state.confirms=true;
+ assert.equal(await ask(agent,{recentMessages,model:'model/other'}),'model/other https://one.example/v1 key-one');
+ assert.deepEqual(s.calls.map(c=>c.said),['Hello','/model model/other','Hello']);assert.deepEqual(titles(s.calls),['','-2']);assert.match(s.calls[2].whole,/Fiction/);
+});
+
+test('a new key of a named service keeps the conversation, whose key the assistant reads itself',async t=>{
+ const s=setup(t);s.connect('model/a','https://openrouter.ai/api/v1','key-one');const agent=s.agent();await ask(agent,{recentMessages});
+ s.connect('model/a','https://openrouter.ai/api/v1','key-two');assert.match(fs.readFileSync(path.join(s.home,'.env'),'utf8'),/key-two/);await ask(agent,{recentMessages});
+ assert.deepEqual(s.calls.map(c=>c.said),['Hello','Hello']);assert.deepEqual(titles(s.calls),['']);
 });
 
 test('an AI that does not answer is said as it is, and no conversation is begun anew for it',async t=>{

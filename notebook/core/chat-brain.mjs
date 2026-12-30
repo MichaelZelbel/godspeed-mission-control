@@ -6,6 +6,9 @@
 // to the old one, with the old key, in every conversation they already had, while Settings said
 // "Connected"; and a model picked under the chat was ignored from the second message on.
 //
+// That holds for an AI connected by address and key. The key of a named service (OpenRouter, OpenAI and
+// the like) stands in the assistant's own .env, and its conversations take a new one by themselves.
+//
 // Another model of the same connection is said with Hermes' own `/model` and `/reasoning`, which keep
 // what was said; each costs a start of the assistant (about 3.5 seconds). `/model` cannot take a
 // conversation to another address or key: for an AI connected by address it changes the model's name
@@ -24,7 +27,7 @@ import {homeAI} from './routine-ai.mjs';
 
 export const CHAT_BRAIN_FILE='chat-ai.json';
 const MOST_KEPT=500;
-const connection=({provider,base_url,key})=>createHash('sha256').update(JSON.stringify([provider,base_url,key])).digest('hex').slice(0,24);
+const connection=({provider,base_url,key})=>createHash('sha256').update(JSON.stringify([provider,base_url,...(provider==='custom'?[key]:[])])).digest('hex').slice(0,24);
 
 // The newest conversation the assistant has under this name or one begun after it (name-2, name-3 ...):
 // its number, and the provider, address and model its last answer came from where Hermes says so.
@@ -46,6 +49,8 @@ export function keptConversation(home,name){
  }catch{return {part:1,model:'',provider:'',address:''};}finally{try{db?.close();}catch{}}
 }
 
+const modelOf=(home,title)=>{let db;try{db=new DatabaseSync(path.join(home,'state.db'),{readOnly:true});return db.prepare('SELECT model FROM sessions WHERE title=?').get(title)?.model||'';}catch{return '';}finally{try{db?.close();}catch{}}};
+
 // Whether a conversation from before this record points somewhere else than the home does now. Only
 // for the providers Settings writes, whose names Hermes repeats as they are; of any other (an app
 // sign-in, a provider of the person's own) nothing is concluded.
@@ -60,19 +65,22 @@ export function chatBrain({home,file}){
  return {
   // How this message is asked: in the assistant's conversation `title`, with `flags` when the message
   // makes it. `begins` says that it goes on from an earlier one, so it needs the messages kept of it.
-  // `commands` come first when only the model or the effort changed. `fresh` is the conversation to
-  // begin instead when one from before this record is refused for its key.
+  // `commands` come first when only the model or the effort changed, and `stayed` says afterwards
+  // whether the assistant left the model as it was: it refuses politely (a very long conversation wants
+  // a confirmation first), so its answer is no proof. `fresh` is the conversation to begin instead then,
+  // or when this one cannot use its key any more; `known` whether this record had it.
   plan(name,{model='',effort=''}={}){
    const ai=homeAI(home),last=read()[name],kept=last?null:keptConversation(home,name),part=last?.part||kept?.part||1;
    const title=n=>n>1?name+'-'+n:name,told=n=>({ai:connection(ai),model:model||ai.model,effort,...(n>1?{part:n}:{})});
    const flags=[...(model?['--model',model]:[]),...(effort?['--reasoning',effort]:[])];
-   if(!last&&!kept)return {title:name,now:told(1),flags,commands:[]};
-   const anew=()=>{const next=Math.max(part,last?keptConversation(home,name)?.part||1:part)+1;return {title:title(next),now:told(next),flags,commands:[],begins:true};};
+   if(!last&&!kept)return {title:name,now:told(1),flags,commands:[],known:true};
+   const anew=()=>{const next=Math.max(part,last?keptConversation(home,name)?.part||1:part)+1;return {title:title(next),now:told(next),flags,commands:[],known:true,begins:true};};
    if(last?last.ai!==connection(ai):elsewhere(kept,ai))return anew();
    const now=told(part),commands=[];
    if(last?last.model!==now.model:now.model&&kept.model!==now.model)commands.push('/model '+(model||'reset'));
    if(last?last.effort!==effort:effort)commands.push('/reasoning '+(effort||'reset'));
-   return {title:title(part),now,flags:[],commands,...(last?{}:{fresh:anew,...(part>1?{begins:true}:{})})};
+   const stayed=()=>{const model=modelOf(home,title(part));return !!model&&model!==now.model&&model===(last||kept).model;};
+   return {title:title(part),now,flags:[],commands,stayed,fresh:anew,known:!!last,...(!last&&part>1?{begins:true}:{})};
   },
   // Called once the conversation answered with it, so a failed switch is tried again next time.
   told(name,now){

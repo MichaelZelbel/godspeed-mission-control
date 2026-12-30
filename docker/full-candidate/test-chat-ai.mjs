@@ -1,19 +1,15 @@
-// The notebook's chat against the real Hermes (30 December 2026, #1696). Runs inside the fresh test
-// container (test.sh), beside its running notebook, whose inner port on this machine needs no
-// sign-in. The only model endpoints are two local fakes; no production credential is involved. It
-// proves that an AI connected by address and key answers the first message whether or not the page
-// names its model, and that a conversation goes on with the AI connected now, with that AI's own key,
-// after Settings connects another one.
-import fs from 'node:fs';
-import path from 'node:path';
+// The notebook's chat against the real Hermes (30 December 2026, #1696). Runs inside a fresh server
+// container of its own (test.sh), beside its running notebook, whose inner port on this machine needs
+// no sign-in. It connects AIs as Settings does and puts nothing back, so only where none is connected.
+// The only model endpoints are two local fakes; no production credential is involved. It proves that
+// an AI connected by address and key answers the first message whether or not the page names its
+// model, and that a conversation goes on with the AI connected now, with that AI's own key, after
+// Settings connects another one.
 import http from 'node:http';
 import {randomUUID} from 'node:crypto';
 import assert from 'node:assert/strict';
 
-const root=process.env.GODSPEED_WORKSPACE,home=process.env.HERMES_HOME,state=path.join(root,'.godspeed');
-const base=process.env.GODSPEED_TEST_NOTEBOOK||'http://127.0.0.1:47832';
-const keep=(folder,names)=>Object.fromEntries(names.map(n=>[path.join(folder,n),fs.existsSync(path.join(folder,n))?fs.readFileSync(path.join(folder,n)):null]));
-const kept={...keep(home,['config.yaml','.env','auth.json']),...keep(state,['routine-ai.json','backup-ai.json','chat-ai.json'])};
+const base='http://127.0.0.1:47832';
 // An AI that answers only its own key, with its own name; a request for a stream (Hermes' chat asks
 // for one) gets server-sent events.
 function serve(model,key){
@@ -30,7 +26,7 @@ function serve(model,key){
  return new Promise(resolve=>server.listen(0,'127.0.0.1',()=>resolve({server,seen,model,key,url:'http://127.0.0.1:'+server.address().port+'/v1'})));
 }
 const post=async(where,body)=>{const response=await fetch(base+where,{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify(body),signal:AbortSignal.timeout(240000)});return {status:response.status,body:await response.json()};};
-assert.equal((await (await fetch(base+'/api/provider')).json()).configured,false,'an AI is connected here already; this test only runs where none is');
+assert.equal((await (await fetch(base+'/api/provider')).json()).configured,false,'an AI is connected here already: this test is for a server made for it');
 const connect=async ai=>{const saved=await post('/api/provider',{url:ai.url,key:ai.key,model:ai.model});assert.equal(saved.status,200,JSON.stringify(saved.body));};
 const say=async(conversation,more={})=>(await post('/api/functions/conversation-chat',{message:'A wholly invented message.',conversation_id:conversation,request_id:randomUUID(),...more})).body;
 const first=await serve('fictional/first','fictional-first-key'),second=await serve('fictional/second','fictional-second-key');
@@ -49,8 +45,5 @@ try{
  assert.ok(second.seen.some(s=>/Hello from fictional\/first\./.test(JSON.stringify(s.messages||[]))),'the conversation lost what was said before');
  console.log('After another AI is connected, older conversations go on with it and keep what was said.');
 }finally{
- // The notebook forgets the fakes as a person would make it, then every file is as it was.
- await post('/api/provider/remove',{}).catch(()=>{});
- for(const [file,bytes] of Object.entries(kept)){if(bytes===null)fs.rmSync(file,{force:true});else fs.writeFileSync(file,bytes);}
  await Promise.all([first,second].map(s=>new Promise(resolve=>{s.server.close(resolve);s.server.closeAllConnections();})));
 }
