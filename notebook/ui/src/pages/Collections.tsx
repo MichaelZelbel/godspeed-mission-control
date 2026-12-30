@@ -34,7 +34,11 @@ type Collection = Database["public"]["Tables"]["collections"]["Row"];
 type CollectionWithCount = Collection & { itemCount: number | null };
 
 const iconMap: Record<string, LucideIcon> = { LayoutGrid, Sparkles };
-const emojiOptions = ["📚", "🏠", "💼", "🎯", "🍳", "✏️", "🎨", "💡", "🔧", "🌱"];
+// Each choice has a name a person can read or hear: a system without an emoji font draws an empty box.
+const emojiOptions = [
+  { emoji: "📚", name: "Books" }, { emoji: "🏠", name: "Home" }, { emoji: "💼", name: "Work" }, { emoji: "🎯", name: "Target" }, { emoji: "🍳", name: "Cooking" },
+  { emoji: "✏️", name: "Pencil" }, { emoji: "🎨", name: "Art" }, { emoji: "💡", name: "Idea" }, { emoji: "🔧", name: "Tool" }, { emoji: "🌱", name: "Plant" },
+];
 const collectionFormSchema = z.object({
   name: collectionNameSchema.max(60, "Name must be 60 characters or fewer"),
   icon: z.string().trim().refine((value) => !value || (/^\p{Emoji}/u.test(value) && Array.from(value.replace(/\uFE0F/g, "")).length === 1), "Use a single emoji"),
@@ -257,9 +261,9 @@ export function NewCollectionDialog({ open, onOpenChange }: { open: boolean; onO
           <div className="space-y-2">
             <Label htmlFor="collection-icon">Icon</Label>
             <div className="flex flex-wrap gap-2">
-              {emojiOptions.map((emoji) => (
-                <button key={emoji} type="button" className={cn("flex h-9 w-9 items-center justify-center rounded-md border text-lg transition-colors hover:bg-accent", values.icon === emoji && "border-primary bg-primary/10")} onClick={() => updateValue("icon", emoji)}>
-                  {emoji}
+              {emojiOptions.map(({ emoji, name }) => (
+                <button key={emoji} type="button" title={name} aria-label={`${name} icon`} aria-pressed={values.icon === emoji} className={cn("flex h-9 w-9 items-center justify-center rounded-md border text-lg transition-colors hover:bg-accent", values.icon === emoji && "border-primary bg-primary/10")} onClick={() => updateValue("icon", emoji)}>
+                  <span aria-hidden="true">{emoji}</span>
                 </button>
               ))}
             </div>

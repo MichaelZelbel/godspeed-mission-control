@@ -63,7 +63,7 @@ it.each([503, 404])("preserves a draft through an unconfirmed detail %s", async 
   unavailable = true;
   fireEvent.focus(window);
   expect(await screen.findByText("That page is not there.", undefined, WAIT)).toBeVisible();
-  expect(await screen.findByText("This could not be saved. Your draft is still here.", undefined, WAIT)).toBeVisible();
+  expect(await screen.findByText("That page is not there. Your draft is still here.", undefined, WAIT)).toBeVisible();
   expect(screen.getByLabelText("About you")).toHaveValue("An unsaved draft.");
 
   unavailable = false;
@@ -96,7 +96,7 @@ it.each([
   status = 503;
   fireEvent.focus(window);
   expect(await screen.findByText("Page unavailable.", undefined, WAIT)).toBeVisible();
-  expect(await screen.findByText("This could not be saved. Your draft is still here.", undefined, WAIT)).toBeVisible();
+  expect(await screen.findByText("Binding changed. Your draft is still here.", undefined, WAIT)).toBeVisible();
 
   status = 200;
   current = { ...page, title: "Partial recovery", parts: [] };
@@ -114,7 +114,7 @@ it.each([
   if (navigate) fireEvent.click(screen.getByRole("link", { name: "Open Profile" }));
   const restored = await screen.findByRole("textbox", { name: "About you" }, WAIT);
   expect(restored).toHaveValue("My pending draft");
-  expect(screen.getByText("This could not be saved. Your draft is still here.")).toBeVisible();
+  expect(screen.getByText("Binding changed. Your draft is still here.")).toBeVisible();
   fireEvent.blur(restored);
   expect(await screen.findByText("Binding changed.", undefined, WAIT)).toBeVisible();
   const save = { page: "profile", part: "about", value: "My pending draft", base: "Old words.", binding };

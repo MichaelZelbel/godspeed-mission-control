@@ -237,4 +237,23 @@ describe("An add-on's page", () => {
     expect(screen.getByText("More").closest("details")).toHaveTextContent("This is the end.");
     expect(calls.filter((c) => c.url.endsWith("/action")).at(-1)?.body.input).toEqual({ answer: "Monday" });
   });
+
+  it("says an add-on that was never added is not added and where to add it", async () => {
+    stub((c) => ({ data: c.url === "/api/addons" ? { addons: [] } : page }));
+    show();
+    expect(await screen.findByText("This add-on is not added to your notebook. Add it in Settings, under Add-ons.", undefined, WAIT)).toBeVisible();
+    expect(screen.getByRole("link", { name: "Open Settings, Add-ons" })).toHaveAttribute("href", "/dashboard/settings#add-ons");
+    expect(screen.queryByText("This add-on is no longer available.")).toBeNull();
+  });
+
+  it("shows the server's reason when saving a field finds nothing, and keeps the draft", async () => {
+    const reason = "The note this page keeps its text in is not there.";
+    stub((c) => c.url.endsWith("/field") ? { status: 404, data: { error: reason } } : { data: page });
+    show();
+    const box = await screen.findByLabelText("About you", undefined, WAIT);
+    fireEvent.change(box, { target: { value: "My draft." } });
+    fireEvent.blur(box);
+    expect(await screen.findByText(reason + " Your draft is still here.", undefined, WAIT)).toBeVisible();
+    expect(box).toHaveValue("My draft.");
+  });
 });

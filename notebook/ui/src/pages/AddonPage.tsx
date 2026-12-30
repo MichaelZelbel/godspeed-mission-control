@@ -66,6 +66,9 @@ function AddonPageContent({ id, pageId }: { id: string; pageId?: string }) {
   const menu = catalog?.menus?.find((m) => m.id === id);
   const first = menu?.pages[0]?.id;
   const removed = catalog !== null && !catalog.installed.includes(id);
+  // An add-on this page showed and that then went is "no longer available"; one that was never added says where to add it.
+  const wasInstalled = useRef(false);
+  if ((catalog !== null && catalog.installed.includes(id)) || page !== null) wasInstalled.current = true;
   const revision = menu?.revision;
   const refresh = useCallback(() => {
     window.dispatchEvent(new Event(ADDONS_CHANGED));
@@ -150,7 +153,8 @@ function AddonPageContent({ id, pageId }: { id: string; pageId?: string }) {
     save: async (part, value, base, binding, indices) => {
       const r = await send(`${toApi(id)}/field`, { page: pageId, part, value, base, binding, indices });
       if (r.status === 409 && r.data.state === "conflict") return { state: "conflict", current: r.data.current, base: r.data.base };
-      if (r.status === 404) throw new Error("This could not be saved. Your draft is still here.");
+      // The server says why (the note is gone, the page is gone); the draft stays either way.
+      if (r.status === 404) throw new Error(r.data?.error ? `${r.data.error} Your draft is still here.` : "This could not be saved. Your draft is still here.");
       if (!r.ok) throw new Error(r.data.error || "This could not be saved.");
       refresh();
       return { state: "saved", value: r.data.value, base: r.data.base, warning: r.data.changed === false ? r.data.message : undefined };
@@ -243,7 +247,10 @@ function AddonPageContent({ id, pageId }: { id: string; pageId?: string }) {
 
   if (removed || (!pageId && catalog?.menus && !menu)) return (
     <div className="mx-auto max-w-3xl space-y-2 p-4 sm:p-6">
-      <p role="status">This add-on is no longer available.</p>
+      <p role="status">{removed && !wasInstalled.current
+        ? "This add-on is not added to your notebook. Add it in Settings, under Add-ons."
+        : "This add-on is no longer available."}</p>
+      {removed && !wasInstalled.current && <Link className="underline" to="/dashboard/settings#add-ons">Open Settings, Add-ons</Link>}
       {help.saveFeedback}
       <Link className="underline" to="/dashboard">Back to the notebook</Link>
     </div>
