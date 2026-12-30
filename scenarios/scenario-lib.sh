@@ -87,8 +87,28 @@ scenario_arguments() {
       [ $# -eq 1 ] || usage 2
       STAGE_REF=$1
       EVIDENCE=${GODSPEED_SCENARIO_WORK:-${RUNNER_TEMP:-/tmp}}/$SCENARIO
+      [ -z "${GODSPEED_SCENARIO_PRODUCT:-}" ] || isolate_local_run
       ;;
   esac
+}
+
+# A RUN FROM A CHECKOUT IS A RUN ON A DEVELOPER'S OWN MACHINE (issue #1209). It must never touch the
+# workspace or the Git settings they already have. Without GODSPEED_SCENARIO_ROOT it works in a fresh
+# folder under its work folder, not in ~/godspeed-v2; an explicit root that already holds things is
+# refused; and Git reads a settings file of this run's own (and no system settings), so the stand-in
+# repository's address and the fixture's name never reach the developer's Git. Done before the first
+# git command, and inherited by every program the scenario starts.
+isolate_local_run() {
+  local work=${GODSPEED_SCENARIO_WORK:-${RUNNER_TEMP:-/tmp}}
+  mkdir -p "$work" || fail "the work folder $work could not be made"
+  if [ -z "${GODSPEED_SCENARIO_ROOT:-}" ]; then
+    GODSPEED_SCENARIO_ROOT=$(mktemp -d "$work/$SCENARIO-root-XXXXXX") || fail "a fresh folder for this run could not be made in $work"
+  elif [ -e "$GODSPEED_SCENARIO_ROOT" ] && [ -n "$(ls -A "$GODSPEED_SCENARIO_ROOT" 2>/dev/null)" ]; then
+    fail "GODSPEED_SCENARIO_ROOT=$GODSPEED_SCENARIO_ROOT already exists and is not empty, so a run from a checkout will not work in it"
+  fi
+  GIT_CONFIG_GLOBAL=$work/$SCENARIO-gitconfig
+  : >"$GIT_CONFIG_GLOBAL" || fail "this run's own Git settings file ($GIT_CONFIG_GLOBAL) could not be made"
+  export GODSPEED_SCENARIO_ROOT GIT_CONFIG_GLOBAL GIT_CONFIG_NOSYSTEM=1
 }
 
 # A full product commit is useful for a maintained manual scenario before a candidate tag exists.

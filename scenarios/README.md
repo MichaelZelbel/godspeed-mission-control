@@ -105,7 +105,10 @@ The scenario fixtures are loopback-only and contain only made-up people, workout
 `GODSPEED_SCENARIO_PRODUCT=<a checkout> GODSPEED_SCENARIO_MODES=folder bash scenarios/reminder-closed-elsewhere.sh local`
 runs the folder half of `reminder-closed-elsewhere` against a checkout instead of the install line: the
 installation steps are done by `local_install_into` in `scenario-lib.sh`. The workflow never sets
-either variable. A sync round that has to end
+either variable. A run from a checkout never touches the machine it runs on: without
+`GODSPEED_SCENARIO_ROOT` it works in a fresh folder under its work folder (not `~/godspeed-v2`), it refuses a
+root that already exists and is not empty, and Git reads a settings file of the run's own with no system
+settings (`isolate_local_run`). A sync round that has to end
 synced (`sync_round`) is asked again until `GODSPEED_SCENARIO_ROUND_DEADLINE` seconds (180) have passed.
 
 ## How one is run
