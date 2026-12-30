@@ -73,7 +73,21 @@ Update candidates/<simple-option-name>.md with supported claims, source dates an
 
 Create results/YYYY-MM-DDTHH-MM-SSZ.md with a unique suffix if needed, named from the clock (`date -u +%Y-%m-%dT%H-%M-%SZ` in the terminal), never from memory. Include Question, Coverage, Findings, Recommendation, Gaps and Next check. This file records every attempted run, including quiet and failed runs.
 
-Maintain findings.md as a list of records. Each needs id, priority (urgent/useful/background), state (open/resolved), first_seen, last_checked, source and plain text. Give each distinct source-and-claim combination a stable id; search existing records before assigning a new id. The same unchanged claim keeps its id and only updates last_checked. A URL alone is not the id: that page can contain a later different claim. Link a changed claim to the older finding rather than overwriting history.
+Maintain findings.md as a list of records. Each needs id, priority (urgent/useful/background), state (open/resolved), first_seen, last_checked, source and plain text.
+
+Write each record in this form, one `key: value` line each, a blank line between records, so the morning brief can read it:
+
+```
+- id: garden-free-plan-ends
+  priority: urgent
+  state: open
+  first_seen: 2026-12-01
+  last_checked: 2026-12-08
+  source: https://example.com/pricing
+  text: Example Garden ends its free plan on 1 February.
+```
+
+Put one address in source, plain text in text, and an open failed-check finding in the same form with `id: failed-check-<source name>`. Give each distinct source-and-claim combination a stable id; search existing records before assigning a new id. The same unchanged claim keeps its id and only updates last_checked. A URL alone is not the id: that page can contain a later different claim. Link a changed claim to the older finding rather than overwriting history.
 
 Keep an open failed-check finding for each unread required source. Repeated failures update that finding rather than creating copies. Resolve it only after that source is successfully checked. Urgent findings stay open until the user resolves them or later evidence establishes why they no longer apply; record that reason. Never expire an unread finding silently.
 
@@ -86,6 +100,6 @@ Return a short run summary: watches checked, changed findings, unread required s
 
 ## Delivery and stopping
 
-This skill writes files only. The morning brief reads findings; there is no separate notification queue. Do not claim a finding was delivered merely because it was saved or printed.
+This skill writes files only. The morning brief reads findings: the open urgent and useful ones of every active watch that are new or changed since a brief told them, at most two, urgent first, and every open failed-check finding; there is no separate notification queue. Do not claim a finding was delivered merely because it was saved or printed.
 
 To pause one subject, change its requirements status to paused and preserve its files. The common daily schedule is paused separately in Hermes. Pausing stops future starts; check and stop any current run separately when necessary.
