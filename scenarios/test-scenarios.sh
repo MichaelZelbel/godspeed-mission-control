@@ -1665,6 +1665,24 @@ printf 'RUNNING OUT  File the VAT return: 29 days left\n' >"$M/list-changed/owne
 refuses "an update after which due list says something else" reminders-move-keeps-everything "$M/list-changed" \
   "due list does not print the same bytes"
 
+# The version before the move said one day too few for a reminder past its last day (#1543): one more
+# day after the update is that repair, any other number is a changed reminder.
+past() { # <folder> <days before> <days after>
+  local pass
+  for pass in owned folder; do
+    printf 'RUNNING OUT  Pay the quarterly rates: the last day was 2026-11-22, %s days ago.\n' "$2" >"$1/$pass-list-before.txt"
+    printf 'RUNNING OUT  Pay the quarterly rates: the last day was 2026-11-22, %s days ago.\n' "$3" | tee "$1/$pass-list-after.txt" >"$1/$pass-list-second.txt"
+  done
+}
+copy "$M/good" "$M/days-put-right"
+past "$M/days-put-right" 34 35
+passes "an update that counts the days since a last day right" reminders-move-keeps-everything "$M/days-put-right" \
+  "a second start changed nothing"
+copy "$M/good" "$M/days-wrong"
+past "$M/days-wrong" 34 36
+refuses "an update after which a last day is further away than it is" reminders-move-keeps-everything "$M/days-wrong" \
+  "due list does not print the same bytes"
+
 copy "$M/good" "$M/today-changed"
 printf 'Nothing needs saying today.\n' >"$M/today-changed/owned-today-after.txt"
 refuses "an update after which due today says something else" reminders-move-keeps-everything "$M/today-changed" \

@@ -106,6 +106,29 @@ test('a mission control whose .gitignore lacks NOTEBOOK.md and assistant-state/ 
   assert.equal(again.said, undefined);
 });
 
+test('an ignore file an update added lines to, not committed, does not stop the join, and those lines stay uncommitted', async t => {
+  const w = world(t), a = newMissionControl(w), file = path.join(a, '.gitignore');
+  const committed = git(a, 'show', 'HEAD:.gitignore');
+  fs.appendFileSync(file, '# from the update\n/dev/new-room/\n');
+  const store = new Store(a, { device: 'computer-a' });
+  const joined = await useFolderRepository(store, ['notebook']);
+  assert.match(joined.said, /NOTEBOOK\.md and assistant-state\/ to \.gitignore and committed it/);
+  assert.equal(git(a, 'show', 'HEAD:.gitignore'), committed + '\n/NOTEBOOK.md\n/assistant-state/', 'only the two lines are committed');
+  assert.match(fs.readFileSync(file, 'utf8'), /\/dev\/new-room\/\n\/NOTEBOOK\.md\n\/assistant-state\/\n$/);
+  assert.equal(git(a, 'diff', '--name-only'), '.gitignore', 'what the update added is still the owner\'s to commit');
+  assert.equal(round(store).state, 'synced');
+  assert.doesNotMatch(git(w.copy, 'show', 'main:.gitignore'), /new-room/);
+});
+
+test('an ignore file with a staged change is left alone and the join says what to add', async t => {
+  const w = world(t), a = newMissionControl(w), file = path.join(a, '.gitignore');
+  fs.appendFileSync(file, '/half-finished/\n');
+  git(a, 'add', '.gitignore');
+  const before = { text: fs.readFileSync(file, 'utf8'), head: git(a, 'rev-parse', 'HEAD') };
+  await assert.rejects(useFolderRepository(new Store(a, { device: 'computer-a' }), ['notebook']), /Add these to the ignore file of the repository first: NOTEBOOK\.md, assistant-state\//);
+  assert.deepEqual({ text: fs.readFileSync(file, 'utf8'), head: git(a, 'rev-parse', 'HEAD') }, before);
+});
+
 test('a mission control that ignores them another way is accepted unchanged', async t => {
   const w = world(t), a = newMissionControl(w);
   fs.appendFileSync(path.join(a, '.git', 'info', 'exclude'), '\nNOTEBOOK.md\nassistant-state/\n');
