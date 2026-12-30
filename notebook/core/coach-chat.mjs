@@ -6,13 +6,27 @@ import {openTalk,readTalk,setOpening,setShown,talkDates} from '../../third-party
 import {localParts,now} from '../../third-party/addons/godspeed-coach/lib/clock.mjs';
 import {loadSettings} from '../../third-party/addons/godspeed-coach/lib/settings.mjs';
 
+const UNCLEAR='The assistant could not determine whether this starts a coaching talk. Try again.';
 export function resolvedCoachArea(reply,root){
-  let value;try{value=JSON.parse(String(reply).trim().replace(/^```(?:json)?\s*/,'').replace(/\s*```$/,''));}catch{throw Error('The assistant could not determine whether this starts a coaching talk. Try again.');}
-  if(!value||typeof value!=='object'||Array.isArray(value)||Object.keys(value).length!==1||!Object.hasOwn(value,'area'))throw Error('The assistant could not determine whether this starts a coaching talk. Try again.');
+  const text=String(reply).trim().replace(/^```(?:json)?\s*/,'').replace(/\s*```$/,'');
+  // An AI that puts a sentence around its answer has still answered.
+  let value;try{value=JSON.parse(text);}catch{const inside=text.match(/\{[^{}]*\}/g);try{value=inside?.length===1?JSON.parse(inside[0]):undefined;}catch{}}
+  if(!value||typeof value!=='object'||Array.isArray(value)||Object.keys(value).length!==1||!Object.hasOwn(value,'area'))throw Error(UNCLEAR);
   if(value.area===null)return null;
-  if(typeof value.area!=='string')throw Error('The assistant could not determine whether this starts a coaching talk. Try again.');
-  const area=findArea(root,value.area);if(!area)throw Error('The assistant could not determine whether this starts a coaching talk. Try again.');
+  if(typeof value.area!=='string')throw Error(UNCLEAR);
+  const area=findArea(root,value.area);if(!area)throw Error(UNCLEAR);
   return area;
+}
+
+// Whether a message could be meant to start a talk at all: it names a talk, a coach or one of the
+// areas. Asked only when the AI gave no clear answer to that question. Then a message about a talk is
+// held back, so no talk goes on without its record, and every other message gets its ordinary answer.
+// Until 30 December 2026 every message was held back, so a person with a small AI that never answers
+// in the asked form had no chat at all once a first goal had made a coaching area.
+const letters=text=>String(text||'').normalize('NFKC').toLowerCase();
+export function mayStartCoachTalk(message,root){
+  const said=letters(message);
+  return /\b(?:talk|coach|check-?in|session)|gespräch|sitzung/iu.test(said)||listAreas(root).filter(canStartTalk).some(area=>[area.slug,area.slug.replaceAll('-',' '),area.title].some(name=>name&&said.includes(letters(name))));
 }
 
 export const hasCoachAreas=root=>listAreas(root).some(canStartTalk);

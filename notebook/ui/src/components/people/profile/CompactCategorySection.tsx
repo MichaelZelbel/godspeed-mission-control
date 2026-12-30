@@ -538,10 +538,12 @@ function SlotRow({
             initial={{ label: slot.label, value: editing.fact.value, valid_from: editing.fact.valid_from }}
             defaultSince={actions.today?.()}
             categorySlug={slot.categorySlug}
-            onSave={(data) => {
-              if (editing.mode === "changed") actions.changed(editing.fact, data.value, data.valid_from!);
-              else if (editing.mode === "date") actions.redate(editing.fact, data.valid_from!);
-              else actions.fix(editing.fact, data.value);
+            // The form stays open until the server has the change: a refused value (a day that is
+            // not on the calendar) is shown in the form with what the person typed still in it.
+            onSave={async (data) => {
+              if (editing.mode === "changed") await actions.changed(editing.fact, data.value, data.valid_from!);
+              else if (editing.mode === "date") await actions.redate(editing.fact, data.valid_from!);
+              else await actions.fix(editing.fact, data.value);
               setEditing(null);
             }}
             onCancel={() => setEditing(null)}

@@ -144,6 +144,9 @@ test('a round whose line is one action keeps it as the round wrote it, in place 
 test('the round\'s card read as written: its id left out, a card in fields, and a question after "nothing today"',async t=>{
  for(const [name,forYou,line,link] of [
   ['an id on a line of its own','ship-list-2026-12-08\nOne fictional change is ready: tighten the fictional pricing page. Reply yes to apply it: https://fictional.invalid/one.html','One fictional change is ready: tighten the fictional pricing page. Reply yes to apply it: https://fictional.invalid/one.html','https://fictional.invalid/one.html'],
+  // The nightly of 21 December 2026, word for word: the brief said "Next: Card: ship-list-2026-12-21 One reply ...".
+  ['an id with its name in front','Card: ship-list-2026-12-21\n\nOne reply can cover both fictional questions, and nothing is applied before you answer.','One reply can cover both fictional questions, and nothing is applied before you answer.',null],
+  ['the same on one line','Ship list card: `ship-list-2026-12-21`. Send the fictional household numbers.','Send the fictional household numbers.',null],
   ['the recipe\'s fields','ship-list-2026-12-08\nWHAT: 2 fictional changes are ready: 1. A. 2. B.\nIF IGNORED: Nothing changes.\nNEXT: Reply ship all, or the numbers you want.\nLINK: https://fictional.invalid/two.html','2 fictional changes are ready: 1. A. 2. B. Reply ship all, or the numbers you want. https://fictional.invalid/two.html','https://fictional.invalid/two.html'],
   ['a question only the person can answer','nothing today, because every fictional move is the runner\'s own.\nWhat was your fictional newsletter revenue this week?','What was your fictional newsletter revenue this week?',null],
  ]){

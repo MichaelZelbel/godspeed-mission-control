@@ -324,6 +324,11 @@ NOTHING = re.compile(r"^\W*(?:for you today\W*)?nothing\b", re.I)
 # The recipe ends its answer with the card's id ("ship-list-2026-10-09") or the word nothing, which
 # are for the programs; the person gets the sentence.
 CARD_ID = re.compile(r"\s+(?:\(?(?=[A-Za-z][\w-]*\d)[A-Za-z]\w*(?:-\w+){2,}\)?|nothing)\W*$", re.I)
+# The same id in front of the sentence, named or with a colon ("Card: ship-list-2026-12-21 One reply
+# ...", which went to the chat like that on 21 December 2026; "ship-list-2026-10-09: 1. bio 2. price").
+CARD_LEAD = re.compile(
+    r"^\W*(?:(?:ship[- ]?list\s+)?(?:card|id)\s*:\W*(?=[A-Za-z][\w-]*\d)[A-Za-z]\w*(?:-\w+){2,}(?!\w)[\s`'\"*_)\].,:;]*"
+    r"|(?=[A-Za-z][\w-]*\d)[A-Za-z]\w*(?:-\w+){2,}\)?\s*:\s*)", re.I)
 
 
 MARKER = re.compile(r"^\W*for you today\W*", re.I)
@@ -356,6 +361,7 @@ def for_you(answer, decision):
         line = one_line(paragraphs[-1])
     else:
         line = one_line(strip_trailers(record))
+    line = CARD_LEAD.sub("", line, count=1).strip()
     if not line or silent(line) or NOTHING.search(line):
         return ""
     return CARD_ID.sub("", line).strip()
