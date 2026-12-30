@@ -11,11 +11,11 @@ that is already there updates it, and that asks nothing.
 
 ## Run it
 
-With GODSPEED_WORKSPACE set to this installation, run its bundled CLI with the Node it was installed with:
+Run the notebook's own command, `godspeed-notebook`. It works from any folder and picks this installation's own Node and version by itself; it sits in the assistant's `bin` folder, and if the shell does not find it by name, run `"$HERMES_HOME/bin/godspeed-notebook"` instead.
 
-    node notebook/bin/godspeed.mjs addon add <name>
+    godspeed-notebook addon add <name>
 
-`<name>` is what the add-on is called in the list (`node notebook/bin/godspeed.mjs addon list` prints
+`<name>` is what the add-on is called in the list (`godspeed-notebook addon list` prints
 it: `wingman`, `video`) or its GitHub repository as `owner/name`. Resolve the person's words to
 that yourself. Each line the command prints is JSON with a `state` and a `message`.
 
@@ -31,7 +31,7 @@ The notebook's own chat has no shell. There, say: open Settings, find Add-ons, a
 
 ## Removing one
 
-When they ask to remove an add-on, run `node notebook/bin/godspeed.mjs addon remove <name>` with no flag first. It prints `ask` and
+When they ask to remove an add-on, run `godspeed-notebook addon remove <name>` with no flag first. It prints `ask` and
 changes nothing. Ask the person once, in the words of the `message`: keep what it made, or delete it too, keep first. Then run the
 same command again with `--keep`, or with `--delete` only when they plainly say delete. Anything unclear means keep.
 
