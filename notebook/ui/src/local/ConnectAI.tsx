@@ -1,4 +1,4 @@
-import {localRequest} from '@/lib/local-request';
+import {localRequest,NotebookError} from '@/lib/local-request';
 import {useEffect,useId,useRef,useState} from 'react';
 import {useQuery,useQueryClient} from '@tanstack/react-query';
 import {useRefillWhileClean} from '@/hooks/useRefillWhileClean';
@@ -32,6 +32,10 @@ function providerResponse(value:unknown):SavedProvider{
   throw new Error(AI_CONNECTION_UNREADABLE_STATUS);
 }
 const savedProvider=async()=>providerResponse(await call('provider'));
+// The saved file is damaged only when the notebook says so. A notebook that does not answer (it restarts
+// after an update, the network is away, the sign-in ran out) says nothing about the file: until 30 December
+// 2026 Settings then called a healthy connection unreadable and offered to delete it.
+const fileUnreadable=(error:unknown)=>error instanceof Error&&(error.message===AI_CONNECTION_UNREADABLE_STATUS||(error instanceof NotebookError&&error.status===500));
 // THE CHOICES, the same for the main AI and the backup (22 October 2026, discussion #20): a key of
 // OpenRouter, OpenAI or another OpenAI-compatible service, and, where Hermes runs the routines, a
 // ChatGPT plan signed in right here (PlanSignIn, core/plan-signin.mjs), as the one-line server's
@@ -116,14 +120,15 @@ export function ConnectAI(){
   // The saved file is read again while this page is open (#826): a connection damaged or repaired
   // on disk reaches it within one status refresh, the same five seconds the chat reads keep.
   const saved=useQuery({queryKey:['provider'],queryFn:savedProvider,refetchInterval:5000,refetchIntervalInBackground:true});
+  const damaged=saved.isError&&fileUnreadable(saved.error);
   const [service,setService]=useState('openrouter'),[address,setAddress]=useState(''),[model,setModel]=useState(''),[key,setKey]=useState('');
   const [routines,setRoutines]=useState<boolean|null>(null),[busy,setBusy]=useState(false),[checking,setChecking]=useState(false),[error,setError]=useState(''),[done,setDone]=useState('');
   const data=status.data,useForRoutines=routines??(data?.source!=='hermes');
   useEffect(()=>{
-    if(!saved.isError)return;
+    if(!damaged)return;
     setDone('');
     setError('');
-  },[saved.isError]);
+  },[damaged]);
   // The form is filled from the saved connection, and filled again only when that connection itself
   // changes on disk (a repair or a replacement while the page is open, #826). While it stays the
   // same, text the person is editing is never dropped.
@@ -166,7 +171,7 @@ export function ConnectAI(){
     <AlertDialogContent>
       <AlertDialogHeader>
         <AlertDialogTitle>Remove your AI connection?</AlertDialogTitle>
-        <AlertDialogDescription>{saved.error
+        <AlertDialogDescription>{damaged
           // #825: the damaged file is deleted too, and no copy is kept; say so before the person confirms.
           ?'The saved connection file can\'t be read, so Godspeed deletes it. No copy of it is kept. The notebook, the chat and the routines that used it have no AI until you connect one again.'
           :'Godspeed forgets its key and stops using this AI. The notebook, the chat and the routines that used it have no AI until you connect one again.'}</AlertDialogDescription>
@@ -182,9 +187,9 @@ export function ConnectAI(){
     {/* #945: while the saved file cannot be read (the refetch fails), react-query keeps the last
     good data, so "configured" alone would keep saying a connected AI answers the chat while the
     notice below says the file cannot be read. The two must agree. */}
-    {status.isLoading?<p role="status">Reading which AI your routines use…</p>:status.isError?<LoadProblem what="Which AI your routines use" query={status}/>:<RoutineAIState status={data} checking={checking} onCheck={check} connected={!saved.error&&!!saved.data?.configured}/>}
+    {status.isLoading?<p role="status">Reading which AI your routines use…</p>:status.isError?<LoadProblem what="Which AI your routines use" query={status}/>:<RoutineAIState status={data} checking={checking} onCheck={check} connected={!damaged&&!!saved.data?.configured}/>}
     {modelListUnavailable(modelList)&&<p role="status" data-chat-ai-state="models-unavailable">{MODEL_LIST_UNAVAILABLE} {MODEL_LIST_RETRY}</p>}
-    {saved.error?<div className="space-y-3"><p role="alert" className="text-red-500">{AI_CONNECTION_UNREADABLE_STATUS} The form is unavailable so it cannot be overwritten. Remove it to connect one again.</p>{removeControl}{error&&<p role="alert" className="text-red-500">{error}</p>}</div>:saved.isLoading?<p role="status">Reading your saved AI connection…</p>:<form className="space-y-3" onSubmit={submit}>
+    {damaged?<div className="space-y-3"><p role="alert" className="text-red-500">{AI_CONNECTION_UNREADABLE_STATUS} The form is unavailable so it cannot be overwritten. Remove it to connect one again.</p>{removeControl}{error&&<p role="alert" className="text-red-500">{error}</p>}</div>:saved.isLoading?<p role="status">Reading your saved AI connection…</p>:saved.isError&&!saved.data?<p role="status">The notebook does not answer just now, so the AI you connected cannot be shown. This page looks again by itself every few seconds.</p>:<form className="space-y-3" onSubmit={submit}>
       <p>Connect the AI account you pay for. The key stays on this device and never goes into your notes.</p>
       <div><label className="block" htmlFor={id+'service'}>Your AI service</label>
         <select id={id+'service'} className="block border bg-background rounded p-2 min-h-11" value={service} onChange={e=>setService(e.target.value)}>{servicesFor(!!data?.available).map(s=><option key={s.id} value={s.id}>{s.name}</option>)}</select></div>
@@ -197,6 +202,7 @@ export function ConnectAI(){
         <Input id={id+'key'} required={!canRetainKey} type="password" autoComplete="off" spellCheck={false} value={key} onChange={e=>setKey(e.target.value)}/></div>
       {data?.available&&<div className="flex gap-2 items-start"><input id={id+'routines'} type="checkbox" className="mt-1" checked={useForRoutines} onChange={e=>setRoutines(e.target.checked)}/><label htmlFor={id+'routines'}>Use it for the daily routines and the chat too{data.source==='hermes'?'. Unticked, they keep the account you signed in to in Hermes.':'.'}</label></div>}
       <Button className="min-h-11" disabled={busy}>{busy?<><Loader2 className="h-4 w-4 animate-spin mr-2" aria-hidden="true"/>Testing…</>:'Test and connect'}</Button></>}
+      {saved.isError&&<p role="status">The notebook does not answer just now. This page looks again by itself every few seconds.</p>}
       {saved.data?.configured&&removeControl}
       {done&&<p role="status">{done}</p>}
       {error&&<p role="alert" className="text-red-500">{error}</p>}
@@ -236,7 +242,7 @@ export function BackupAI(){
       qc.invalidateQueries({queryKey:['routine-ai']});
     }catch(err:any){setError(err.message);}finally{setBusy(false);}};
   const remove=async()=>{setRemoving(true);setError('');setDone('');
-    try{qc.setQueryData(['backup-ai'],await call('backup-ai/remove',{}));setDone('The backup is removed. When your main AI fails, the work waits for it again.');qc.invalidateQueries({queryKey:['routine-ai']});}
+    try{const left=await call('backup-ai/remove',{}) as BackupStatus;qc.setQueryData(['backup-ai'],left);if(left.configured)setError('The backup is still connected. Try again in a moment.');else setDone('The backup is removed. When your main AI fails, the work waits for it again.');qc.invalidateQueries({queryKey:['routine-ai']});}
     catch(err:any){setError(err.message);}finally{setRemoving(false);}};
   return <div className="border-t pt-4 space-y-3" role="group" aria-labelledby="backup-ai-title">
     <h3 id="backup-ai-title" className="text-lg">Backup AI</h3>

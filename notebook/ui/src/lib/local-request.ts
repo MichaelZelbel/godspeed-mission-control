@@ -16,6 +16,12 @@ export function askErrorMessage(error: unknown): string {
   return OFFLINE_MESSAGE;
 }
 
+/** An error the notebook itself sent, as an answer it understands: it says its own sentence and carries the status.
+ *  An error without a status is no answer of the notebook's (it restarts, the network is away, a proxy's page). */
+export class NotebookError extends Error {
+  constructor(message: string, readonly status: number) { super(message); this.name = "NotebookError"; }
+}
+
 /** Ask the notebook: GET without a body, POST with one. Returns the parsed answer or throws an Error with a sentence a person can read. */
 export async function localRequest(route: string, body?: unknown, options: { fallback?: string; signal?: AbortSignal } = {}): Promise<any> {
   let response: Response;
@@ -31,6 +37,6 @@ export async function localRequest(route: string, body?: unknown, options: { fal
     // A page of text (a proxy's error page, a login page) is not an answer of the notebook's.
     throw new Error(response.ok ? UNREADABLE_ANSWER : options.fallback || NOT_DONE);
   }
-  if (!response.ok) throw new Error((typeof data?.error === "string" && data.error) || options.fallback || NOT_DONE);
+  if (!response.ok) throw new NotebookError((typeof data?.error === "string" && data.error) || options.fallback || NOT_DONE, response.status);
   return data;
 }
