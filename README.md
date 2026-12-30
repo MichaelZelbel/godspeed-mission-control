@@ -43,6 +43,7 @@ Repairs, and nothing new to learn. If you come from 2.0.3, what stands under 2.0
 - Told to add an add-on, the assistant finds the program for it on a fresh install too: there is one command now, `godspeed-notebook`.
 - An add-on you added by its address shows in the menu, in the search and in **Settings**. The fields of an add-on keep what you typed, also when you close the tab at once.
 - A moment you add on a person's page belongs to that person. A date made only of spaces no longer wipes a real one.
+- When a birthday or another fact is refused, the form stays open with what you typed. A goal that was changed on another computer is no longer written over unseen.
 - A coaching talk that needs research is prepared, and a headache you tell one computer reaches the others.
 - The install page on Hostinger starts even when one saved installation is damaged.
 
