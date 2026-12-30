@@ -28,6 +28,7 @@ import fs from 'node:fs';
 import {withoutReleaseDateField} from './brief-language.mjs';
 import {checkDraft,MAX_MAIN} from './brief-shape.mjs';
 import {plainText} from './brief-items.mjs';
+import {wordTable} from './brief-words.mjs';
 import {RELEASE_EXCERPT_LIMIT} from './brief-publication.mjs';
 
 export const WRITER_INPUT_TOKENS=50000;
@@ -438,7 +439,50 @@ export function assemble(draft,{before=[],after=[],replies=[],replyLine=reply=>r
 // whose tag is gone leave the list, and its label goes when none is left.
 // links: renderBrief's [{n, id, url}]. Returns {text, links}.
 const MARKS=/(?:\s*(?:\[\d+\]|\([^()]*\)))+\s*$/;
-export function givenLinks(text,links,sourcesLabel,prefixes=[],reportingLabels={}){
+// THE SOURCES LIST ALWAYS STANDS WHERE THE BRIEF CITES (#1645). The renderer writes the list, but a check's
+// finding or a cut can take its heading, an entry or the whole list out of a brief whose lines still carry
+// "[n]" tags, and a reviewer can rewrite the heading into another spelling or language. settleSources puts it
+// right from what the brief really cites: every entry kept or rebuilt only for a tag that stands in the
+// body and names a link that was read (links), one for each number, under the one heading of the brief's own
+// language, after the body and before the reply hint. A brief with no tag gets no list.
+const headingKey=line=>String(line).trim().replace(/^[#>\s*_]+/,'').replace(/[\s*_:\uFF1A]+$/,'').trim().toLocaleLowerCase();
+const SOURCE_HEADINGS=new Set(Object.values(wordTable['label.sources']||{}).map(headingKey).filter(Boolean));
+const ENTRY=/^\[(\d+)\]\s+\S/;
+const plainEntry=link=>{try{return '['+link.n+'] '+new URL(link.url).hostname.replace(/^www\./,'')+', '+link.url;}catch{return null;}};
+export function settleSources(text,links,sourcesLabel,{reply=''}={}){
+ const original=String(text??''),byN=new Map(arr(links).filter(l=>l&&Number.isFinite(Number(l.n))&&typeof l.url==='string'&&l.url).map(l=>[Number(l.n),l]));
+ const heads=new Set([...SOURCE_HEADINGS,headingKey(sourcesLabel)]);
+ const lines=original.split('\n'),rest=[],found=new Map();let removed=false;
+ const take=line=>{const entry=ENTRY.exec(line.trim());if(!entry)return false;const link=byN.get(Number(entry[1]));if(link&&line.includes(link.url)&&!found.has(link.n))found.set(link.n,line.trim());return true;};
+ for(let i=0;i<lines.length;i++){
+  const line=lines[i];
+  if(heads.has(headingKey(line))&&line.trim().length<=60){
+   removed=true;
+   while(i+1<lines.length&&ENTRY.test(lines[i+1].trim())){take(lines[i+1]);i++;}
+   continue;
+  }
+  // An entry whose heading is gone: a line of the program's own list form that holds a link that was read.
+  const entry=ENTRY.exec(line.trim()),link=entry&&byN.get(Number(entry[1]));
+  if(link&&line.includes(link.url)){take(line);removed=true;continue;}
+  rest.push(line);
+ }
+ const tags=new Set();for(const line of rest)for(const m of line.matchAll(/\[(\d+)\]/g))tags.add(Number(m[1]));
+ const entries=[];
+ for(const n of [...tags].sort((a,b)=>a-b)){
+  const link=byN.get(n);if(!link)continue;
+  const line=found.get(n)||plainEntry(link);if(!line)continue;
+  entries.push(line);
+ }
+ if(!removed&&!entries.length)return original;
+ const body=rest.join('\n').replace(/\n{3,}/g,'\n\n');
+ if(!entries.length)return body.trim()?body.replace(/\s+$/,''):'';
+ const list=sourcesLabel+':\n'+entries.join('\n'),blocks=body.split('\n');
+ const hint=reply?blocks.lastIndexOf(reply):-1;
+ const before=(hint>=0?blocks.slice(0,hint):blocks).join('\n').trim(),after=hint>=0?blocks.slice(hint).join('\n').trim():'';
+ return [before,list,after].filter(Boolean).join('\n\n');
+}
+export function givenLinks(text,links,sourcesLabel,prefixes=[],reportingLabels={},settle=null){
+ if(settle)text=settleSources(text,links,sourcesLabel,settle);
  let lines=String(text??'').split('\n'),at=lines.indexOf(sourcesLabel+':');
  if(at<0)return {text,links:[]};
  const labels=new Set(arr(prefixes).map(p=>String(p).trim()).filter(Boolean));
