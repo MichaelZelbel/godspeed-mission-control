@@ -589,6 +589,15 @@ test('a declared brief failure blocks dependent drafts but empty guidance succee
   assert.ok((await f.draft('New.')).proposal);
 });
 
+test('a failed guidance hook is told in the language of the field chat',async t=>{
+  const f=fixture(t,{checked:true});
+  f.addons.action=async()=>({state:'failed'});
+  const german=await f.answer(()=>assert.fail('The brief failed'),{draft:true,field:'about'},()=>({...rejected,language:'de'}));
+  assert.equal(german.reply,'Das Add-on konnte keine Hinweise für About liefern. Versuche es noch einmal.');
+  const french=await f.answer(()=>assert.fail('The brief failed'),{draft:true,field:'about'},()=>({...rejected,language:'fr'}));
+  assert.match(french.reply,/pas pu fournir de conseils pour About/);
+});
+
 test('failed and malformed linked hooks block linked drafts while other fields remain available',async t=>{
   const f=fixture(t,{linked:true});
   const linked=f.page.parts.find(part=>part.id==='alias');

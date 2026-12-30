@@ -968,3 +968,60 @@ test('a step action id must be a string',()=>{
   const steps=validatePages({format:1,pages:[{id:'p',title:'P',parts:[{kind:'steps',id:'way',steps:[{title:'A',action:1},{title:'B',action:['x']}]}]}]}).pages[0].parts[0].steps;
   assert.deepEqual(steps,[{title:'A',state:'todo'},{title:'B',state:'todo'}]);
 });
+
+async function signedIn(w){
+  const root='http://127.0.0.1:'+w.service.webAddress.port;
+  const send=(route,data,cookie)=>fetch(root+route,{method:'POST',headers:{'Content-Type':'application/json',...(cookie?{Cookie:cookie}:{})},body:JSON.stringify(data)});
+  const invitation=await (await send('/api/auth/bootstrap',{token:installationToken})).json();
+  const invite=new URLSearchParams(invitation.path.split('#')[1]).get('invite');
+  const credentials={username:'owner-test',password:'fixture password for add-on chat'};
+  const setup=await send('/api/auth/setup',{...credentials,invite});
+  const cookie=setup.headers.get('set-cookie').split(';')[0];
+  return {send,cookie};
+}
+
+test('a field whose note is gone is empty, cannot be written, and gets no Godspeed draft',async()=>{
+  const w=await world();
+  try{
+    const page=(await w.get('/api/addons/teston/pages/profile')).body;
+    const about=page.parts.find(p=>p.id==='about');
+    assert.deepEqual({value:about.value,aiVisible:about.aiVisible,aiEligible:about.aiEligible},{value:'',aiVisible:false,aiEligible:false});
+    const save=await w.post('/api/addons/teston/field',{page:'profile',part:'about',binding:ABOUT,value:'Mine.',base:''});
+    assert.deepEqual([save.status,save.body],[404,{error:'The note this page keeps its text in is not there.'}]);
+    const {send,cookie}=await signedIn(w);
+    w.service.domains.provider=async()=>({reply:'Draft.',field_changes:[{field:'about',value:'Model draft.'}]});
+    const draft=await send('/api/functions/addon-chat',{addon:'teston',page:'profile',field:'about',draft:true,request_id:crypto.randomUUID()},cookie);
+    assert.equal(draft.status,400);
+  }finally{await w.close();}
+});
+
+test('a field in a hidden note is not drafted for and its neighbours stay as they are',async()=>{
+  const w=await world();
+  try{
+    const note=w.service.store.save('notes',{title:'Dating Profile',content:NOTE,ai_visibility:'hidden'});
+    const page=(await w.get('/api/addons/teston/pages/profile')).body;
+    const about=page.parts.find(p=>p.id==='about');
+    assert.deepEqual({value:about.value,aiVisible:about.aiVisible,aiEligible:about.aiEligible},{value:'Old words.',aiVisible:false,aiEligible:false});
+    const {send,cookie}=await signedIn(w);
+    w.service.domains.provider=async()=>({reply:'Draft.',field_changes:[{field:'about',value:'Model draft.'}]});
+    const draft=await send('/api/functions/addon-chat',{addon:'teston',page:'profile',field:'about',draft:true,request_id:crypto.randomUUID()},cookie);
+    assert.match((await draft.json()).data.reply,/private and can only be edited by hand/);
+    assert.equal(w.service.store.get('notes',note.id).content,NOTE);
+    const save=await w.post('/api/addons/teston/field',{page:'profile',part:'about',binding:ABOUT,value:'Mine.',base:'Old words.'});
+    assert.equal(save.status,200);
+    assert.equal(w.service.store.get('notes',note.id).content,NOTE.replace('Old words.','Mine.'));
+  }finally{await w.close();}
+});
+
+test('two fields of one note saved at the same moment both reach the note',async()=>{
+  const w=await world();
+  try{
+    const note=w.service.store.save('notes',{title:'Dating Profile',content:NOTE});
+    const [a,b]=await Promise.all([
+      w.post('/api/addons/teston/field',{page:'profile',part:'about',binding:ABOUT,value:'Mine.',base:'Old words.'}),
+      w.post('/api/addons/teston/field',{page:'profile',part:'likes',binding:LIKES,value:['tea','jam'],base:'\n- tea\n'}),
+    ]);
+    assert.deepEqual([a.status,b.status],[200,200],JSON.stringify([a.body,b.body]));
+    assert.equal(w.service.store.get('notes',note.id).content,NOTE.replace('Old words.','Mine.').replace('- tea','- tea\n- jam'));
+  }finally{await w.close();}
+});

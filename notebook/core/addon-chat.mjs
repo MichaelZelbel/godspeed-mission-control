@@ -60,7 +60,8 @@ const fieldMessages=new Map([
     splitHeading:'A heading at this level would split the section. Use a smaller heading or plain text.',
     redirectHeading:'A heading in this draft would change which section the field uses. Rename it or use plain text.',
     duplicateHeading:'This draft would add a duplicate heading for the field. Rename it or use plain text.',
-    stale:'This draft is no longer available in chat.'
+    stale:'This draft is no longer available in chat.',
+    brief:'The add-on could not provide guidance for {label}. Try again.'
   }],
   ['de',{
     retry:'Godspeeds Antwort hat die Prüfung für dieses Feld nicht bestanden und wird deshalb nicht gezeigt. Frag noch einmal oder schreib etwas genauer, was du hier möchtest.',
@@ -71,7 +72,8 @@ const fieldMessages=new Map([
     splitHeading:'Eine Überschrift auf dieser Ebene würde den Abschnitt teilen. Verwende eine niedrigere Überschrift oder einfachen Text.',
     redirectHeading:'Eine Überschrift im Entwurf würde das Feld einem anderen Abschnitt zuordnen. Benenne sie um oder verwende einfachen Text.',
     duplicateHeading:'Der Entwurf würde die Überschrift des Feldes doppelt anlegen. Benenne sie um oder verwende einfachen Text.',
-    stale:'Dieser Entwurf ist im Chat nicht mehr verfügbar.'
+    stale:'Dieser Entwurf ist im Chat nicht mehr verfügbar.',
+    brief:'Das Add-on konnte keine Hinweise für {label} liefern. Versuche es noch einmal.'
   }],
   ['fr',{
     retry:'La réponse de Godspeed n’a pas passé la vérification pour ce champ, elle n’est donc pas affichée. Reposez la question ou précisez un peu ce que vous voulez ici.',
@@ -82,7 +84,8 @@ const fieldMessages=new Map([
     splitHeading:'Un titre de ce niveau couperait la section. Utilisez un titre de niveau inférieur ou du texte simple.',
     redirectHeading:'Un titre dans le brouillon changerait la section utilisée par le champ. Renommez-le ou utilisez du texte simple.',
     duplicateHeading:'Ce brouillon créerait un doublon du titre du champ. Renommez-le ou utilisez du texte simple.',
-    stale:'Ce brouillon n’est plus disponible dans le chat.'
+    stale:'Ce brouillon n’est plus disponible dans le chat.',
+    brief:'Le module complémentaire n’a pas pu fournir de conseils pour {label}. Réessayez.'
   }]
 ]);
 
@@ -570,8 +573,15 @@ export class AddonChat {
     for(const {id} of state.parts){
       if(!draft||id===field)await readBrief(id);
     }
-    const briefFailure=id=>'The add-on could not provide guidance for '+(state.fields.get(id).part.label||id)+'. Try again.';
-    if(draft&&failedBriefs.has(field))return {reply:briefFailure(field)};
+    // Said in the person's language, as the sentences beside it are (the reviewer names the language).
+    const briefFailure=async id=>{
+      const part=state.fields.get(id).part,label=part.label||id,pattern=currentPattern();
+      let checked;
+      try{checked=await reviewFieldReply(provider,{message,focus:part,page,candidate:null,mayAskForEditFact:false,signal,verify,pattern,draftOmitted,withheld:false});}
+      catch{verify();return fieldMessage('en','brief').replaceAll('{label}',label);}
+      return reviewedMessage(checked,'brief',pattern).replaceAll('{label}',label);
+    };
+    if(draft&&failedBriefs.has(field))return {reply:await briefFailure(field)};
     context.addon_page.briefs=briefs;
     let reason;
     const askFact=text=>{
@@ -641,7 +651,7 @@ export class AddonChat {
         return focused?discussion(candidate,{mayAskForEditFact:!reason&&waiting===field}):reply({reply:candidate},waiting);
       }
       const failed=[...changes.keys()].find(id=>failedBriefs.has(id));
-      if(failed)return reply({reply:briefFailure(failed)});
+      if(failed)return reply({reply:await briefFailure(failed)});
       let preview;
       try{preview=previewFields(state.fields,changes);}catch(error){
         if(!error.status&&error.code!=='INCOMPATIBLE_FIELDS')throw error;
@@ -651,7 +661,7 @@ export class AddonChat {
       for(const id of preview.affected.keys()){
         if(state.privateFields.has(id))return reply({reply:manual,...(guided?{walkQuestionClosed:true}:{})});
         await readBrief(id);
-        if(failedBriefs.has(id))return reply({reply:briefFailure(id)});
+        if(failedBriefs.has(id))return reply({reply:await briefFailure(id)});
       }
       reason=await this.check(addon,page,state,preview,verify,signal);
       if(reason?.terminal)return reply({reply:reason.message,...(guided?{walkQuestionClosed:true}:{})});

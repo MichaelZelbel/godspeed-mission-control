@@ -61,7 +61,7 @@ type FieldHelp = {
 type ActionLocation = { actions?: Map<string, ActionSlot>; draftKey?: string };
 type DraftLocation = ActionLocation & { drafts?: PageDrafts; draftKey?: string; help?: FieldHelp };
 
-function useField<T>(initial: T, save: (value: T, base: T | string, previous: T, binding?: string) => Promise<SaveResult<T>>, location: DraftLocation, binding?: string, section?: string, sameValue = same) {
+function useField<T>(initial: T, save: (value: T, base: T | string, previous: T, binding?: string) => Promise<SaveResult<T>>, location: DraftLocation, binding?: string, section?: string, sameValue = same, source?: unknown) {
   const { drafts, draftKey, help } = location;
   const version = useRef(0);
   const [entry] = useState<DraftEntry<T>>(() => (draftKey && drafts?.get(draftKey)) || {
@@ -122,6 +122,22 @@ function useField<T>(initial: T, save: (value: T, base: T | string, previous: T,
       if (entry.again) { entry.again = false; void flush(); }
     }
   }, [save, entry, publish, drafts, draftKey]);
+  // A fresh page reading tells a stopped draft whether the server's text moved on. The draft stays if the
+  // text is back to what it started from (an ordinary change again) and goes if the server holds the same words.
+  useEffect(() => {
+    const { value, base, conflict } = entry.snapshot;
+    // Only a page that still keeps this field in the note the draft was made for may end the conflict.
+    if (!conflict || entry.busy || binding !== base.binding) return;
+    if (sameValue(initial, value)) {
+      entry.blocked = false;
+      publish({ conflict: null, value: initial, base: { value: initial, section, binding }, error: "" });
+      if (draftKey) drafts?.delete(draftKey);
+    } else if (sameValue(initial, base.value)) {
+      entry.blocked = false;
+      publish({ conflict: null, base: { value: initial, section, binding }, error: "" });
+      void flush();
+    }
+  }, [source]);
   const register = help?.register;
   useEffect(() => register?.({
     version: () => version.current,
@@ -147,6 +163,14 @@ function useField<T>(initial: T, save: (value: T, base: T | string, previous: T,
     timer.current = setTimeout(() => void flush(), NOTE_AUTOSAVE_MS);
   };
   useEffect(() => () => { if (timer.current) void flush(); }, [flush]);
+  // A tab that is closed or hidden does not wait for the pause: the typing goes out now.
+  useEffect(() => {
+    const leaving = () => { if (timer.current) void flush(); };
+    const hidden = () => { if (document.visibilityState === "hidden") leaving(); };
+    window.addEventListener("pagehide", leaving);
+    document.addEventListener("visibilitychange", hidden);
+    return () => { window.removeEventListener("pagehide", leaving); document.removeEventListener("visibilitychange", hidden); };
+  }, [flush]);
   const resolve = (keep: boolean) => {
     const { conflict, base, value } = entry.snapshot;
     if (!conflict || entry.busy) return;
@@ -192,7 +216,7 @@ function DraftControl({ help, label }: { help?: FieldHelp; label: string }) {
 
 function TextPart({ part, api, ...location }: { part: Part; api: Api } & DraftLocation) {
   const inputId = useId();
-  const f = useField<string>(part.value ?? "", useCallback((v, b, _previous, binding) => api.save(part.id!, v, b, binding), [api, part.id]), location, part.binding);
+  const f = useField<string>(part.value ?? "", useCallback((v, b, _previous, binding) => api.save(part.id!, v, b, binding), [api, part.id]), location, part.binding, undefined, undefined, part);
   const { help } = location;
   const overlay = help?.overlay;
   const label = fieldLabel(part);
@@ -230,7 +254,7 @@ function ListPart({ part, api, ...location }: { part: Part; api: Api } & DraftLo
     return { ...result, value: result.value.map((text: string, index: number) => ({ ...kept[index], text })) };
   }, [api, part.id]);
   const inputId = useId();
-  const f = useField(initial, save, location, part.binding, part.base, sameListText);
+  const f = useField(initial, save, location, part.binding, part.base, sameListText, part);
   const [fresh, setFresh] = useState("");
   const { help } = location;
   const overlay = help?.overlay;
