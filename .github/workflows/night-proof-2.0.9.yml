@@ -1,0 +1,88 @@
+# TEMPORARY, on the branch night/proof-2.0.9 only, never merged: an update to one exact commit of main,
+# from the public version and from 2.0.8, with files an owner wrote by hand. The stand-in AI answers.
+name: night proof of 2.0.9
+on:
+  push:
+    branches: [night/proof-2.0.9, night/proof-fresh]
+permissions:
+  contents: read
+  actions: read
+env:
+  STAGE_REF: this-commit
+  RAW: file:///home/runner/work/_temp/run-stage
+  GODSPEED_SCENARIO_RAW: file:///home/runner/work/_temp/run-stage
+jobs:
+  commit:
+    runs-on: ubuntu-24.04
+    outputs: { sha: '${{ steps.r.outputs.sha }}', kinds: '${{ steps.r.outputs.kinds }}' }
+    steps:
+      - uses: actions/checkout@v4
+      - id: r
+        run: |
+          echo "sha=$(cat proof/commit)" >> "$GITHUB_OUTPUT"
+          echo "kinds=$(cat proof/kinds)" >> "$GITHUB_OUTPUT"
+  update:
+    needs: commit
+    if: needs.commit.outputs.kinds != '[]'
+    name: ${{ matrix.kind }}, from ${{ matrix.from }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 120
+    strategy:
+      fail-fast: false
+      matrix:
+        kind: ${{ fromJSON(needs.commit.outputs.kinds) }}
+        from: [public, candidate/2.0.8]
+    env:
+      GODSPEED_SCENARIO_AI_FIXTURE: '1'
+      GODSPEED_SCENARIO_ANCESTOR_OK: ${{ matrix.kind == 'native' && '1' || '' }}
+    steps:
+      - uses: actions/checkout@v4
+        with: { ref: '${{ needs.commit.outputs.sha }}', fetch-depth: 50, persist-credentials: false }
+      - uses: actions/checkout@v4
+        with: { path: night, persist-credentials: false }
+      - uses: actions/setup-node@v4
+        with: { node-version: '22.19.0' }
+      - name: The commit's own stage
+        run: |
+          git log -1 --format='the program under test: %H %s'
+          bash scenarios/stage-for-run.sh '' "${{ needs.commit.outputs.sha }}" "$RUNNER_TEMP/run-stage"
+          node night/proof/stage.mjs "$RUNNER_TEMP/run-stage/this-commit/stage.json"
+      - name: Start from ${{ matrix.from }}, with the owner's files
+        run: python3 night/proof/patch.py ${{ matrix.kind }} ${{ matrix.from }} && git diff --stat
+      - name: The update
+        shell: bash
+        run: |
+          script=${{ matrix.kind == 'native' && 'update-keeps-everything' || 'server-update-keeps-everything' }}
+          bash "scenarios/$script.sh" "$STAGE_REF" | tee "$RUNNER_TEMP/verdict"
+          grep -q '^PASS' "$RUNNER_TEMP/verdict"
+      - name: Everything the owner wrote by hand
+        if: always()
+        shell: bash
+        run: |
+          if [ ${{ matrix.kind }} = native ]; then bash night/proof/owner-files.sh check "$HOME/godspeed-v2" "$RUNNER_TEMP/owner.sha256" | tee "$RUNNER_TEMP/owner-said.txt"; fi
+          cat "$RUNNER_TEMP/owner-said.txt" >> "$GITHUB_STEP_SUMMARY"; cat "$RUNNER_TEMP/owner-said.txt"
+          grep -q '^PASS every file' "$RUNNER_TEMP/owner-said.txt"
+  fresh:
+    needs: commit
+    name: a fresh Linux install
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    env: { GODSPEED_SCENARIO_ANCESTOR_OK: '1' }
+    steps:
+      - uses: actions/checkout@v4
+        with: { ref: '${{ needs.commit.outputs.sha }}', fetch-depth: 50, persist-credentials: false }
+      - uses: actions/checkout@v4
+        with: { path: night, persist-credentials: false }
+      - uses: actions/setup-node@v4
+        with: { node-version: '22.19.0' }
+      - name: The commit's own stage
+        run: |
+          git log -1 --format='the program under test: %H %s'
+          bash scenarios/stage-for-run.sh '' "${{ needs.commit.outputs.sha }}" "$RUNNER_TEMP/run-stage"
+          node night/proof/stage.mjs "$RUNNER_TEMP/run-stage/this-commit/stage.json"
+      - name: The line, the first goal, a note, a chat
+        shell: bash
+        run: |
+          cp night/proof/fresh.sh scenarios/fresh-install.sh
+          RAW_FILE="$RUNNER_TEMP/run-stage/this-commit/stage.json" bash scenarios/fresh-install.sh this-commit | tee "$RUNNER_TEMP/verdict"
+          grep -q '^PASS' "$RUNNER_TEMP/verdict"
