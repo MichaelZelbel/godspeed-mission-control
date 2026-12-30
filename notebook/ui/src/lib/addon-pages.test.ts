@@ -52,7 +52,7 @@ it("shares ownership across tabs, forwards invalidations, and hands off on pageh
   const changed = vi.fn();
   window.addEventListener(first.ADDONS_CHANGED, changed);
   try {
-    await vi.waitFor(() => expect(follower.result.current).toEqual({ menus: [], installed: [] }), WAIT);
+    await vi.waitFor(() => expect(follower.result.current).toEqual({ menus: [], links: [], installed: [] }), WAIT);
     expect(streams).toHaveLength(1);
     expect(request).toHaveBeenCalledTimes(2);
     expect(channels.size).toBe(2);
