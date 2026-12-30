@@ -90,7 +90,7 @@ function canonIP(value) {
 }
 const sameAddress = (a, b) => { const x = canonIP(a); return !!x && x === canonIP(b); };
 
-export function createInstaller({ directory, origin, fetcher = fetch, now = Date.now, testing = false, hostnameFile, coordinatorProxy, allowedOrigins = [], verifyCallbackHost = !testing, resolveHost = defaultResolveHost }) {
+export function createInstaller({ directory, origin, fetcher = fetch, now = Date.now, testing = false, reportLastError = false, hostnameFile, coordinatorProxy, allowedOrigins = [], verifyCallbackHost = !testing, resolveHost = defaultResolveHost }) {
   if (!testing && !origin.startsWith('https://')) throw new Error('HTTPS required');
   fs.mkdirSync(directory, { recursive: true, mode: 0o700 }); fs.chmodSync(directory, 0o700);
   const apiOrigin = new URL(origin).origin;
@@ -153,19 +153,30 @@ export function createInstaller({ directory, origin, fetcher = fetch, now = Date
     if (job.url || !job.hostname || !job.bootstrap) return;
     const target = testing && job.hostname === 'localhost' ? 'https://localhost' : `https://${job.hostname}`;
     // Only a callback authenticated with the private configuration can set this host.
+    // For the CI check only (reportLastError) the last failed step is returned so a timed-out check can say why; a real
+    // server's answer never carries it.
+    let phase = 'Bootstrap HTTPS request failed';
     try {
       const response = await fetcher(target + '/api/auth/bootstrap', {
         method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ token: job.bootstrap }), redirect: 'error', signal: AbortSignal.timeout(10000),
       });
       if (response.status === 409) { job.url = target + '/login'; job.state = 'ready'; saveFinished(job); return; }
-      if (!response.ok) return;
+      if (!response.ok) return reportLastError ? `Bootstrap returned HTTP ${response.status}` : undefined;
+      phase = 'Bootstrap response could not be read';
       // Read at most a few KB: a claimed server that floods the reply cannot grow the
       // coordinator's memory. An oversized reply throws and is caught below, so the next
       // poll simply retries. (7 October 2026)
       const invitation = JSON.parse(await readBounded(response));
-      if (!/^\/setup#invite=[a-f0-9]{64}$/.test(invitation.path)) return;
+      if (!/^\/setup#invite=[a-f0-9]{64}$/.test(invitation.path)) return reportLastError ? 'Bootstrap returned an invalid invitation path' : undefined;
       job.url = target + invitation.path; job.state = 'ready'; saveFinished(job);
-    } catch { /* HTTPS may still be starting. The next poll retries without redeploying. */ }
+    } catch (error) {
+      // HTTPS may still be starting. The next poll retries without redeploying. Fixture diagnostics
+      // carry only an error code, never a response body, a credential or an exception message.
+      if (reportLastError) {
+        const code = error?.cause?.code ?? error?.code;
+        return typeof code === 'string' && /^[A-Z][A-Z_0-9]{0,63}$/.test(code) ? `${phase} (${code})` : phase;
+      }
+    }
   }
   const server = http.createServer(async (req, res) => {
     try {
@@ -242,9 +253,10 @@ export function createInstaller({ directory, origin, fetcher = fetch, now = Date
         const job = jobs.get(status[1]), key = req.headers.authorization?.replace(/^Bearer /, '');
         if (!job || expired(job) || !equal(job.browserHash, digest(key))) return send(res, 401, { error: 'This installation page has expired. Start a new installation.' });
         if (!busy.has(job.id)) {
-          const operation = finish(job).finally(() => busy.delete(job.id)); busy.set(job.id, operation); await operation;
-        } else await busy.get(job.id);
-        return send(res, 200, { state: job.state, ...(job.url ? { url: job.url } : {}), ...(job.notice ? { notice: job.notice } : {}) });
+          busy.set(job.id, finish(job).finally(() => busy.delete(job.id)));
+        }
+        const bootstrapError = await busy.get(job.id);
+        return send(res, 200, { state: job.state, ...(job.url ? { url: job.url } : {}), ...(job.notice ? { notice: job.notice } : {}), ...(reportLastError && bootstrapError ? { bootstrapError } : {}) });
       }
       send(res, 404, { error: 'Not found' });
     } catch { send(res, 400, { error: 'The installation request could not be completed. Please try again.' }); }
