@@ -300,6 +300,16 @@ test('a rollback keeps the AI saved in Settings while the update ran',async t=>{
  assert.equal(JSON.parse(fs.readFileSync(path.join(state,'provider.json'),'utf8')).model,'new-model');
 });
 
+test('a rollback goes on to the end when the AI saved in Settings cannot be read',async t=>{
+ const f=fixture(t,{breaks:'cron list'}),home=f.updater.descriptor.home,state=f.store.state;
+ connectRoutineAI({home,state,config:{url:'https://openrouter.ai/api/v1/chat/completions',key:'sk-or-test-key-1234567890',model:'old-model'}});
+ fs.writeFileSync(path.join(state,'provider.json'),'{"url":"https://openr');
+ const said=[],real=console.error;console.error=(...a)=>said.push(a.join(' '));
+ try{assert.equal((await f.updater.runNow()).result,'rolled-back');}finally{console.error=real;}
+ assert.ok(f.calls.some(call=>call.join(' ').endsWith('gateway restart')),'the assistant was not started again');
+ assert.ok(said.some(line=>/AI chosen in Settings could not be put back/.test(line)));
+});
+
 test('a second rollback of the same version preserves the edited repair and bell identity',async t=>{
  const f=fixture(t,{breaks:'cron list'});
  assert.equal((await f.updater.runNow()).result,'rolled-back');

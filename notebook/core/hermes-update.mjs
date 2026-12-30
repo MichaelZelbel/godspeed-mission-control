@@ -284,21 +284,22 @@ export class HermesUpdate{
  }
  // The backup holds the AI of the day it was made. A model saved in Settings since then is the
  // person's current choice: after the import it is written into the profile again, under the same
- // lock Settings takes, so Settings and the assistant go on using the same AI.
+ // lock Settings takes, so Settings and the assistant go on using the same AI. What goes wrong here is
+ // said in the log and never stops the way back: an assistant with yesterday's AI answers, a stopped one not.
  keepChosenAI(){
   try{
    const state=this.store.state,saved=readSavedProvider(path.join(state,'provider.json')),connected=readRecord(state).connected;
-   if(!saved||!connected)return true;
+   if(!saved||!connected)return;
    const want=hermesSettingsFor(saved);
-   if(connected.provider!==want.provider||connected.model!==want.model)return true;
-   connectRoutineAI({home:this.descriptor.home,state,config:saved});return true;
-  }catch{return false;}
+   if(connected.provider!==want.provider||connected.model!==want.model)return;
+   connectRoutineAI({home:this.descriptor.home,state,config:saved});
+  }catch(error){console.error('Godspeed Mission Control: the AI chosen in Settings could not be put back after the Hermes update was undone:',error.message);}
  }
  async rollback(eligible,head,backup){
   const stop=await this.command(eligible.executable,['gateway','stop'],{cwd:eligible.source});if(stop.code!==0)return false;
   const reset=await this.git(['reset','--hard',head],eligible.source);if(reset.code!==0)return false;
   const restored=await this.command(eligible.executable,['import',backup,'--force'],{cwd:eligible.source,timeoutMs:UPDATE_LIMIT});if(restored.code!==0)return false;
-  if(!this.keepChosenAI())return false;
+  this.keepChosenAI();
   const dependencies=await this.command(eligible.executable,['pm','install'],{cwd:eligible.source,timeoutMs:UPDATE_LIMIT});if(dependencies.code!==0)return false;
   const restart=await this.command(eligible.executable,['gateway','restart'],{cwd:eligible.source,timeoutMs:120000});return restart.code===0;
  }
