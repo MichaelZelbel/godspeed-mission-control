@@ -293,3 +293,47 @@ test('when the finished state cannot be saved the page is told in plain words an
     assert.ok(log.lines.some(l => /ENOSPC|could not save/i.test(l)), 'and the log has it');
   } finally { restore(); log.restore(); await f.close(); }
 });
+
+// THE LOCAL TEST OF THE AUTOMATIC INSTALLATION (#1196). The disposable check serves "localhost", which no
+// public certificate authority signs, so Caddy asked one for a certificate it could never get and the
+// invitation never came. Only the check gets a local certificate; a real buyer's server is unchanged.
+import { composeFor } from './compose.mjs';
+
+test('the test deployment uses Caddy\'s local certificate and a redirect; a real server keeps its public one', () => {
+  const job = { id: 'a'.repeat(64), callback: 'b'.repeat(64) };
+  const origin = 'https://installer.example.invalid/godspeed-install';
+  const real = composeFor(job, { origin, hostnameFile: '/etc/hostname' });
+  assert.match(real, /disable_http_challenge/, 'a real server asks the public authority, TLS-ALPN only');
+  assert.doesNotMatch(real, /tls internal|redir https|Host\(|"80"/, 'nothing of the test reaches a real server');
+  assert.match(real, /expose: \["443"\]/);
+  const local = composeFor(job, { origin: 'http://host.docker.internal:8794/godspeed-install', hostnameFile: '/etc/hostname', testing: true });
+  assert.match(local, /tls internal/);
+  assert.match(local, /redir https:\/\/localhost\{uri\} 308/);
+  assert.match(local, /expose: \["80", "443"\]/);
+  assert.doesNotMatch(local, /disable_http_challenge/);
+  const standalone = composeFor(job, { origin, hostnameFile: '/etc/hostname', proxy: 'standalone' });
+  assert.doesNotMatch(standalone, /tls internal|redir https/);
+});
+
+test('with reportLastError a poll that failed says the last step and its error code, never a body or a message', async () => {
+  for (const [on, error, expected] of [
+    [true, Object.assign(Error('secret detail'), { cause: { code: 'ECONNREFUSED' } }), 'Bootstrap HTTPS request failed (ECONNREFUSED)'],
+    [true, Error('plain failure with no code'), 'Bootstrap HTTPS request failed'],
+    [false, Object.assign(Error('x'), { code: 'ECONNREFUSED' }), undefined],
+  ]) {
+    const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'godspeed-installer-lasterror-'));
+    const service = createInstaller({ directory, origin: 'http://127.0.0.1/godspeed-install', testing: true, reportLastError: on, fetcher: async () => { throw error; } });
+    try {
+      await new Promise(r => service.server.listen(0, '127.0.0.1', r));
+      const base = 'http://127.0.0.1:' + service.server.address().port + '/godspeed-install';
+      const h = { Origin: 'http://127.0.0.1', 'content-type': 'application/json' };
+      const ticket = await (await fetch(base + '/api/start', { method: 'POST', headers: h, body: '{}' })).json();
+      const job = service.jobs.get(ticket.id);
+      assert.equal((await fetch(base + '/api/ready/' + ticket.id, { method: 'POST', headers: { ...h, authorization: 'Bearer ' + job.callback }, body: JSON.stringify({ hostname: 'localhost', setup: 'a'.repeat(64) }) })).status, 202);
+      const status = await (await fetch(base + '/api/status/' + ticket.id, { headers: { authorization: 'Bearer ' + ticket.key } })).json();
+      assert.equal(status.state, 'starting');
+      assert.equal(status.bootstrapError, expected);
+      assert.doesNotMatch(JSON.stringify(status), /secret detail/);
+    } finally { await new Promise(r => service.server.close(r)); fs.rmSync(directory, { recursive: true }); }
+  }
+});
