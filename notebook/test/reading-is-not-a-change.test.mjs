@@ -560,3 +560,31 @@ test('a save succeeds while a folder cannot be listed, and what is held under th
     assert.ok(store.retryLook,'the folder is not looked at again later');
   }finally{fs.readdirSync=readdir;store.unwatch();}
 });
+
+// #1728. The folder is there and cannot be listed for a moment (another program holds it): that says nothing about its notes.
+for(const [what,names] of [['a note in it was edited',['Trips/Rome/t1.md']],['the folder itself was named',['Trips/Rome']]])test('a folder that cannot be listed for a moment keeps its notes when '+what+', and is looked at again',async()=>{
+  const {dir,store,nb}=await nested();
+  const readdir=fs.readdirSync,timer=globalThis.setTimeout,pauses=[];
+  try{
+    quiet(store);const locked=path.join(nb,'Trips','Rome'),held=ids(store),file=notePath(store,'t1'),name=path.relative(nb,file).split(path.sep).join('/');
+    globalThis.setTimeout=(run,ms,...rest)=>{if(ms>=10000){pauses.push(ms);return {unref(){},run};}return timer(run,ms,...rest);};
+    fs.readdirSync=function(d,...rest){if(path.resolve(String(d))===locked)throw Object.assign(new Error('EBUSY: simulated'),{code:'EBUSY'});return readdir.call(this,d,...rest);};
+    fs.writeFileSync(file,fs.readFileSync(file,'utf8')+'\nedited outside\n');
+    for(const n of names)store.touched(n==='Trips/Rome'?n:name);
+    store.scan();
+    assert.equal(ids(store),held,'notes left the view');
+    assert.deepEqual(pauses,[10000],'it is not looked at again');
+    fs.readdirSync=readdir;store.retryLook.run();await store.checking;
+    assert.match(store.get('notes','t1').content,/edited outside/);
+    assert.equal(store.lookPause,0,'the pause starts small again');
+  }finally{fs.readdirSync=readdir;globalThis.setTimeout=timer;store.unwatch();}
+});
+
+test('a folder that stays unlistable is looked at less and less often',async()=>{
+  const {store}=await nested(),timer=globalThis.setTimeout,pauses=[];
+  try{
+    quiet(store);globalThis.setTimeout=(run,ms,...rest)=>{if(ms>=10000){pauses.push(ms);return {unref(){}};}return timer(run,ms,...rest);};
+    for(let i=0;i<9;i++){store.lookLater();store.retryLook=null;}
+    assert.deepEqual(pauses,[10000,20000,40000,80000,160000,320000,600000,600000,600000]);
+  }finally{globalThis.setTimeout=timer;store.unwatch();}
+});
