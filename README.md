@@ -30,6 +30,11 @@ Version 2 is the current edition. The install lines on this page install the cur
 
 Godspeed carries the Workouts add-on. With Hevy Pro, open **Settings** > **Workouts from Hevy**, make a Hevy developer key, and connect it there. The key stays in the add-on's private state; Settings shows the imported-row count and last run, and the one hourly **Workouts from Hevy** routine appears under **Settings** > **Routines**. When taking over a standalone add-on schedule, Godspeed first proves the carried routine can import; if setup fails, Settings names the safe reason and retry time while the existing schedule stays in place. If retiring that schedule fails after the proof, the carried routine keeps running and Settings reports the removal retry. Disconnect stops that routine while keeping the tracker and its rows.
 
+## New in 2.0.8
+
+- Godspeed can save the attachments of a mail from a mailbox connected with an app password, the way a new user connects one.
+- An add-on can offer one file under a link that works without signing in and ends on a day.
+
 ## New in 2.0.5
 
 - Your chat no longer tells you that one of Godspeed's own routines failed or missed its time, or that a service was down for a day or two. You see it in **Settings** > **Routines**. When only you can fix something, such as a sign-in, a key or an AI account without credit, you are still asked once.
