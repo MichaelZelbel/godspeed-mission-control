@@ -227,3 +227,69 @@ test('a callback is only accepted from an address the claimed hostname resolves 
     fs.rmSync(directory, { recursive: true });
   }
 });
+
+const JOB_TEMP = /[a-f0-9]{64}\.json\.tmp$/;
+// Makes saving a job file fail, the way a full or read-only disk does, until the returned function is called.
+function breakJobWrites() {
+  const real = fs.writeFileSync;
+  fs.writeFileSync = (target, ...rest) => { if (JOB_TEMP.test(String(target))) throw Object.assign(new Error('ENOSPC: no space left on device'), { code: 'ENOSPC' }); return real(target, ...rest); };
+  return () => { fs.writeFileSync = real; };
+}
+function quietLog() {
+  const real = console.error, lines = [];
+  console.error = (...args) => { lines.push(args.join(' ')); };
+  return { lines, restore: () => { console.error = real; } };
+}
+
+test('one damaged saved job file does not stop the page from starting; it is set aside and logged', async () => {
+  const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'godspeed-installer-damaged-'));
+  const log = quietLog();
+  let first, second;
+  try {
+    first = createInstaller({ directory, origin: 'http://127.0.0.1/godspeed-install', testing: true, fetcher: async () => { throw Error('offline'); } });
+    await new Promise(r => first.server.listen(0, '127.0.0.1', r));
+    const h = { Origin: 'http://127.0.0.1', 'content-type': 'application/json' };
+    const ticket = await (await fetch('http://127.0.0.1:' + first.server.address().port + '/godspeed-install/api/start', { method: 'POST', headers: h, body: '{}' })).json();
+    await new Promise(r => first.server.close(r));
+    const damagedName = 'f'.repeat(64) + '.json';
+    fs.writeFileSync(path.join(directory, damagedName), '{"id":"ffff", "created": 12');
+    second = createInstaller({ directory, origin: 'http://127.0.0.1/godspeed-install', testing: true, fetcher: async () => { throw Error('offline'); } });
+    assert.ok(second.jobs.has(ticket.id), 'the good job is still there');
+    assert.equal(second.jobs.size, 1);
+    const left = fs.readdirSync(directory);
+    assert.ok(!left.includes(damagedName), 'the damaged file is moved away');
+    const kept = left.filter(n => n.startsWith(damagedName + '.damaged'));
+    assert.equal(kept.length, 1, 'but kept, never deleted');
+    assert.match(fs.readFileSync(path.join(directory, kept[0]), 'utf8'), /"created": 12/);
+    assert.ok(log.lines.some(l => l.includes(damagedName)), 'and said in the log');
+  } finally {
+    log.restore(); if (second) await new Promise(r => second.server.close(r));
+    if (!path.resolve(directory).startsWith(path.resolve(os.tmpdir()) + path.sep + 'godspeed-installer-damaged-')) throw Error('Unsafe fixture cleanup');
+    fs.rmSync(directory, { recursive: true });
+  }
+});
+
+test('a start whose job cannot be saved does not leave the claim in memory', async () => {
+  const f = await fixture(), restore = breakJobWrites(), log = quietLog();
+  try {
+    const started = await f.request('/api/start', { body: {} });
+    assert.equal(started.status, 400);
+    assert.equal(f.service().jobs.size, 0);
+  } finally { restore(); log.restore(); await f.close(); }
+});
+
+test('when the finished state cannot be saved the page is told in plain words and the log says so', async () => {
+  const f = await fixture(), log = quietLog();
+  let restore = () => {};
+  try {
+    const started = await f.request('/api/start', { body: {} }); assert.equal(started.status, 201);
+    const ticket = started.data, job = f.service().jobs.get(ticket.id);
+    assert.equal((await f.request('/api/ready/' + ticket.id, { key: job.callback, body: { hostname: 'srv123456.hstgr.cloud', setup: 'b'.repeat(64) }, from: '127.0.0.1' })).status, 202);
+    f.setAuth(job);
+    restore = breakJobWrites();
+    const status = await f.request('/api/status/' + ticket.id, { key: ticket.key });
+    assert.equal(status.status, 200);
+    assert.match(String(status.data.notice || ''), /could not save/i, 'the page gets a plain sentence');
+    assert.ok(log.lines.some(l => /ENOSPC|could not save/i.test(l)), 'and the log has it');
+  } finally { restore(); log.restore(); await f.close(); }
+});

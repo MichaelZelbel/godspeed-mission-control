@@ -116,7 +116,17 @@ export function createInstaller({ directory, origin, fetcher = fetch, now = Date
   const bound = job => !!(job.hostname || job.state === 'starting' || job.state === 'ready');
   const expired = job => job.created + TTL < now() || (!deployed(job) && job.created + UNDEPLOYED_TTL < now());
   for (const name of fs.readdirSync(directory)) if (/^[a-f0-9]{64}\.json$/.test(name)) {
-    const job = JSON.parse(fs.readFileSync(path.join(directory, name), 'utf8')); jobs.set(job.id, job);
+    // One damaged file (a disk that filled up, a crash in the middle of a save) must not stop the
+    // page for every buyer. It is set aside, kept, and named in the log.
+    try {
+      const job = JSON.parse(fs.readFileSync(path.join(directory, name), 'utf8'));
+      if (!job || typeof job !== 'object' || job.id !== name.slice(0, -5)) throw new Error('it does not hold the job it is named for');
+      jobs.set(job.id, job);
+    } catch (error) {
+      const aside = name + '.damaged-' + now();
+      try { fs.renameSync(path.join(directory, name), path.join(directory, aside)); } catch { /* still logged below */ }
+      console.error(`Godspeed installer: the saved job file ${name} could not be read (${error.message}). It was kept as ${aside} and the installation page starts without it.`);
+    }
   }
   saveLimits();
   function clean() {
@@ -131,6 +141,14 @@ export function createInstaller({ directory, origin, fetcher = fetch, now = Date
     let body = ''; for await (const chunk of req) { body += chunk; if (body.length > 2048) throw new Error('Request too large'); }
     return body ? JSON.parse(body) : {};
   }
+  // The server's answer is already in memory, so the page can go on. A failed save is said in the
+  // log and to the page instead of being lost: after a restart this installation would be asked again.
+  function saveFinished(job) {
+    try { write(job); } catch (error) {
+      console.error(`Godspeed installer: the finished state of installation ${job.id.slice(0, 8)} could not be saved (${error.message}).`);
+      job.notice = 'Your server is ready, but this page could not save its progress. Open the account page now and finish creating your account in this window.';
+    }
+  }
   async function finish(job) {
     if (job.url || !job.hostname || !job.bootstrap) return;
     const target = testing && job.hostname === 'localhost' ? 'https://localhost' : `https://${job.hostname}`;
@@ -139,14 +157,14 @@ export function createInstaller({ directory, origin, fetcher = fetch, now = Date
       const response = await fetcher(target + '/api/auth/bootstrap', {
         method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ token: job.bootstrap }), redirect: 'error', signal: AbortSignal.timeout(10000),
       });
-      if (response.status === 409) { job.url = target + '/login'; job.state = 'ready'; write(job); return; }
+      if (response.status === 409) { job.url = target + '/login'; job.state = 'ready'; saveFinished(job); return; }
       if (!response.ok) return;
       // Read at most a few KB: a claimed server that floods the reply cannot grow the
       // coordinator's memory. An oversized reply throws and is caught below, so the next
       // poll simply retries. (7 October 2026)
       const invitation = JSON.parse(await readBounded(response));
       if (!/^\/setup#invite=[a-f0-9]{64}$/.test(invitation.path)) return;
-      job.url = target + invitation.path; job.state = 'ready'; write(job);
+      job.url = target + invitation.path; job.state = 'ready'; saveFinished(job);
     } catch { /* HTTPS may still be starting. The next poll retries without redeploying. */ }
   }
   const server = http.createServer(async (req, res) => {
@@ -182,7 +200,7 @@ export function createInstaller({ directory, origin, fetcher = fetch, now = Date
         const composeKey = secret(), browserKey = secret(), callback = secret();
         // No setup code here: the server makes its own and sends it with the callback.
         const job = { id: secret(), created: at, state: 'waiting', address, composeHash: digest(composeKey), browserHash: digest(browserKey), callbackHash: digest(callback), callback };
-        jobs.set(job.id, job); write(job);
+        write(job); jobs.set(job.id, job);
         const config = `${origin}/compose/${job.id}/${composeKey}`;
         const checkout = new URL('https://www.hostinger.com/docker-hosting'); checkout.searchParams.set('compose_url', config); checkout.searchParams.set('REFERRALCODE', 'GHNMICHAEJC8'); checkout.hash = 'pricing';
         return send(res, 201, { id: job.id, key: browserKey, checkout: checkout.toString() });
@@ -226,7 +244,7 @@ export function createInstaller({ directory, origin, fetcher = fetch, now = Date
         if (!busy.has(job.id)) {
           const operation = finish(job).finally(() => busy.delete(job.id)); busy.set(job.id, operation); await operation;
         } else await busy.get(job.id);
-        return send(res, 200, { state: job.state, ...(job.url ? { url: job.url } : {}) });
+        return send(res, 200, { state: job.state, ...(job.url ? { url: job.url } : {}), ...(job.notice ? { notice: job.notice } : {}) });
       }
       send(res, 404, { error: 'Not found' });
     } catch { send(res, 400, { error: 'The installation request could not be completed. Please try again.' }); }

@@ -8,7 +8,9 @@ import {assistantEnvironment,scrubGitEnvironment} from './assistant-files.mjs';
 import {hermesPython,scrubCredentials} from './runtime.mjs';
 import {aiProbe} from './connection-check.mjs';
 import {GODSPEED_PLUGINS,enabledGodspeedPlugins} from './godspeed-plugins.mjs';
-import {configList,readConfigValue} from './hermes-config.mjs';
+import {disabledPlugins} from './hermes-config.mjs';
+import {connectRoutineAI,hermesSettingsFor,readRecord} from './routine-ai.mjs';
+import {readSavedProvider} from './saved-provider.mjs';
 import {now as clockNow} from '../../third-party/addons/godspeed-coach/lib/clock.mjs';
 
 export const UPDATE_FILE='hermes-update.json';
@@ -238,7 +240,7 @@ export class HermesUpdate{
    return {releases:await this.releaseValue(response.json(),abort)};
   }catch(error){return {error};}finally{abort.abort();}
  }
- plugins(){try{return enabledGodspeedPlugins(configList(readConfigValue(fs.readFileSync(path.join(this.descriptor.home,'config.yaml'),'utf8'),['plugins','disabled'])));}catch{return GODSPEED_PLUGINS;}}
+ plugins(){try{return enabledGodspeedPlugins(disabledPlugins(fs.readFileSync(path.join(this.descriptor.home,'config.yaml'),'utf8')));}catch{return GODSPEED_PLUGINS;}}
  async validate({expect,ai=true}={}){
   const version=await this.command(this.descriptor.executable,['--version']);if(version.code!==0||!versionOf(version.stdout)||expect&&versionOf(version.stdout)!==expect)return {ok:false,...failure({step:'program version',result:version})};
   const cron=await this.command(this.descriptor.executable,['cron','list']);if(cron.code!==0)return {ok:false,...failure({step:'Hermes cron',result:cron})};
@@ -280,10 +282,23 @@ export class HermesUpdate{
   if(!old||old===file||path.dirname(old)!==path.join(this.descriptor.home,'backups')||!backupName(path.basename(old)))return;
   try{fs.unlinkSync(old);}catch{}
  }
+ // The backup holds the AI of the day it was made. A model saved in Settings since then is the
+ // person's current choice: after the import it is written into the profile again, under the same
+ // lock Settings takes, so Settings and the assistant go on using the same AI.
+ keepChosenAI(){
+  try{
+   const state=this.store.state,saved=readSavedProvider(path.join(state,'provider.json')),connected=readRecord(state).connected;
+   if(!saved||!connected)return true;
+   const want=hermesSettingsFor(saved);
+   if(connected.provider!==want.provider||connected.model!==want.model)return true;
+   connectRoutineAI({home:this.descriptor.home,state,config:saved});return true;
+  }catch{return false;}
+ }
  async rollback(eligible,head,backup){
   const stop=await this.command(eligible.executable,['gateway','stop'],{cwd:eligible.source});if(stop.code!==0)return false;
   const reset=await this.git(['reset','--hard',head],eligible.source);if(reset.code!==0)return false;
   const restored=await this.command(eligible.executable,['import',backup,'--force'],{cwd:eligible.source,timeoutMs:UPDATE_LIMIT});if(restored.code!==0)return false;
+  if(!this.keepChosenAI())return false;
   const dependencies=await this.command(eligible.executable,['pm','install'],{cwd:eligible.source,timeoutMs:UPDATE_LIMIT});if(dependencies.code!==0)return false;
   const restart=await this.command(eligible.executable,['gateway','restart'],{cwd:eligible.source,timeoutMs:120000});return restart.code===0;
  }
