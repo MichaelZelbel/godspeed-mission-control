@@ -511,10 +511,12 @@ export class Store {
       const files=listRecordFiles(this.recordsRoot,folders,failed);
       for(const [file,name] of files){const entry=this.readEntry(file,name,prior.get(file));if(entry)entries.set(file,entry);}
       if(failed?.length){
-        const under=name=>failed.some(f=>name===f||name.startsWith(f+'/'));
+        const under=name=>failed.some(f=>!f||name===f||name.startsWith(f+'/'));
         for(const [file,entry] of prior)if(!entries.has(file)&&under(entry.name))entries.set(file,entry);
         for(const [name,ino] of this.folderIds||[])if(!folders.has(name)&&under(name))folders.set(name,ino);
-        this.lookLater();
+        // A name that was waiting and lies there waits on, with its mark.
+        for(const name of waiting)if(under(name))(this.unlisted||=new Map()).set(name,waitingExact.includes(name)||!!this.unlisted.get(name));
+        this.lookLater(failed);
       }
     }catch(error){
       this.dirtyAll=true;if(this.dirty)for(const name of waiting)this.dirty.add(name);
@@ -760,12 +762,25 @@ export class Store {
       if(this.watching&&!this.checking&&(this.dirty.size||this.dirtyAll)){try{this.scan();}catch{}}
     });
   }
-  // A folder that could not be listed is looked at again after a pause, by one more background check.
-  lookLater(){if(this.retryLook||!this.watching)return;this.retryLook=setTimeout(()=>{this.retryLook=null;if(this.watching)this.flood();},10000);this.retryLook.unref?.();}
+  // A folder that could not be listed is looked at again after a pause, by one more background check: after 10 s,
+  // then after twice as long each time, up to ten minutes, until every folder could be listed again. One that is
+  // locked for days must not make another wait that long, so a folder not known as locked starts again at 10 s.
+  // The names an event or another program's journal gave for a locked folder wait for the same look (`unlisted`).
+  lookLater(folders){
+    if(!this.watching)return;
+    const known=this.locked||=new Set(),fresh=folders.filter(folder=>!known.has(folder));for(const folder of fresh)known.add(folder);
+    if(fresh.length)this.lookPause=0;else if(this.retryLook)return;
+    clearTimeout(this.retryLook);const pause=this.lookPause||10000;this.lookPause=Math.min(pause*2,600000);
+    this.retryLook=setTimeout(()=>{
+      this.retryLook=null;if(!this.watching)return;
+      const names=this.unlisted||new Map();this.unlisted=null;for(const [name,exact] of names)this.touched(name,exact);
+      this.flood();
+    },pause);this.retryLook.unref?.();
+  }
   async lookAround(epoch){
     const io=fs.promises,files=[],unlistable=[],here=()=>this.watching&&(this.checkEpoch||0)===epoch;
     const walk=async(dir,relative)=>{
-      let entries;try{entries=await io.readdir(dir,{withFileTypes:true});}catch(error){if(error.code==='ENOENT'||error.code==='ENOTDIR')return;if(relative){unlistable.push(relative);return;}throw error;}
+      let entries;try{entries=await io.readdir(dir,{withFileTypes:true});}catch(error){if(error.code==='ENOENT'||error.code==='ENOTDIR')return;unlistable.push(relative);return;}
       const folders=[];
       for(const entry of entries){
         if(entry.name.startsWith('.')||entry.isSymbolicLink())continue;
@@ -789,9 +804,9 @@ export class Store {
     await Promise.all(Array.from({length:Math.max(1,Math.min(READ_AHEAD_LIMIT,files.length))},worker));
     if(!here())return;
     for(const name of named)this.touched(name);
-    const kept=name=>unlistable.some(f=>name===f||name.startsWith(f+'/'));
+    const kept=name=>unlistable.some(f=>!f||name===f||name.startsWith(f+'/')); // '' is the notebook folder itself
     for(const [file,entry] of this.entries)if(!seen.has(file)&&!kept(entry.name))this.touched(entry.name);
-    if(unlistable.length)this.lookLater();
+    this.locked=new Set(unlistable.filter(f=>this.locked?.has(f)));if(unlistable.length)this.lookLater(unlistable);else this.lookPause=0;
   }
   applyDirty(){
     if(!this.dirty.size)return false;
@@ -804,11 +819,15 @@ export class Store {
     // Plan.md, so a name only counts once its folder lists it that way: until
     // 6 October 2026 the store then held the record under both spellings, as
     // a duplicate.
-    const listings=new Map(),listing=dir=>{if(!listings.has(dir)){let list=null;try{list=fs.readdirSync(dir);}catch{}listings.set(dir,list&&{list,set:new Set(list)});}return listings.get(dir);};
-    const spelled=name=>{let dir=this.recordsRoot;const out=[];for(const part of name.split('/')){const list=listing(dir),real=list&&(list.set.has(part)?part:list.list.find(n=>nameKey(n)===nameKey(part)));if(!real)return null;out.push(real);dir=path.join(dir,real);}return out.join('/');};
+    const listings=new Map(),gone=error=>error.code==='ENOENT'||error.code==='ENOTDIR',listing=dir=>{if(!listings.has(dir)){let list=null;try{list=fs.readdirSync(dir);}catch(error){if(!gone(error))unlistable.add(path.relative(this.recordsRoot,dir).split(path.sep).join('/'));list=gone(error)?null:undefined;}listings.set(dir,list&&{list,set:new Set(list)});}return listings.get(dir);};
+    // A folder that is there and cannot be listed for a moment (another program holds it, its permissions are being
+    // changed) says nothing about what is in it: the name is undefined then, what is held under it stays, and it is
+    // looked at again later. Until 30 December 2026 its notes left the view for up to ten minutes (#1728).
+    const unlistable=new Set();
+    const spelled=name=>{let dir=this.recordsRoot;const out=[];for(const part of name.split('/')){const list=listing(dir);if(list===undefined)return undefined;const real=list&&(list.set.has(part)?part:list.list.find(n=>nameKey(n)===nameKey(part)));if(!real)return null;out.push(real);dir=path.join(dir,real);}return out.join('/');};
     const absolute=name=>path.join(this.recordsRoot,...name.split('/')),affected=new Map(),stats=new Map();let kids=null;
     this.folderIds||=new Map();
-    const walk=(dir,relative)=>{let list;try{list=fs.readdirSync(dir,{withFileTypes:true});}catch{return;}for(const e of list){if(e.name.startsWith('.')||e.isSymbolicLink())continue;const n=relative+'/'+e.name,f=path.join(dir,e.name);if(e.isDirectory()){rememberFolder(this.folderIds,n,f);walk(f,n);}else if(e.isFile()&&candidate(n))affected.set(f,n);}};
+    const walk=(dir,relative)=>{let list;try{list=fs.readdirSync(dir,{withFileTypes:true});}catch(error){if(!gone(error))unlistable.add(relative);return;}for(const e of list){if(e.name.startsWith('.')||e.isSymbolicLink())continue;const n=relative+'/'+e.name,f=path.join(dir,e.name);if(e.isDirectory()){rememberFolder(this.folderIds,n,f);walk(f,n);}else if(e.isFile()&&candidate(n))affected.set(f,n);}};
     for(const name of names){
       // The file as kept, spelled as its folder spells it, with the identity it was read with: nothing to do.
       // (Most events of a mass read name files like this; each costs one stat and a look into a set.)
@@ -817,7 +836,7 @@ export class Store {
         if(kept&&kept.id&&kept.name===name&&spelled(name)===name){let st=null;try{st=fs.lstatSync(absolute(name),{bigint:true});}catch{}if(st&&sameFile(kept.id,st))continue;}
       }
       const key=nameKey(name);for(const file of byKey.get(key)||[]){affected.set(file,this.entries.get(file).name);if(mustRead.has(name))exact.add(file);}
-      const real=spelled(name);
+      const real=spelled(name);if(real===undefined){(this.unlisted||=new Map()).set(name,mustRead.has(name)||!!this.unlisted.get(name));continue;}
       let stat=null;if(real)try{stat=fs.lstatSync(absolute(real),{bigint:true});}catch(error){if(error.code!=='ENOENT'&&error.code!=='ENOTDIR')throw error;}
       if(stat?.isFile()){if(candidate(real)){affected.set(absolute(real),real);if(mustRead.has(name))exact.add(absolute(real));else stats.set(absolute(real),stat);}continue;}
       if(stat?.isSymbolicLink())continue;
@@ -856,12 +875,13 @@ export class Store {
     let changed=false;
     const read=(file,name)=>{const previous=this.entries.get(file),entry=this.readEntry(file,name,previous,stats.get(file),exact.has(file));if(entry===previous)return;changed=true;if(entry)this.entries.set(file,entry);else this.entries.delete(file);};
     for(const [file,name] of affected){
-      const real=spelled(name);
+      const real=spelled(name);if(real===undefined)continue;
       if(real===name){read(file,name);continue;}
       // Gone, or spelled otherwise now: the old spelling holds nothing any more.
       if(this.entries.delete(file))changed=true;
       if(real&&candidate(real)&&!affected.has(absolute(real)))read(absolute(real),real);
     }
+    if(unlistable.size)this.lookLater([...unlistable]);
     if(changed){this.dirtyChanges=(this.dirtyChanges||0)+1;this.derive();}
     return changed;
   }
