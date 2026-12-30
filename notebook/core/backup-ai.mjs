@@ -142,7 +142,9 @@ function noteConnected(state,{provider,model,base_url,via,now}){
 }
 export function removeBackupAI({home,state}){
  const hermes=home?clearHermesBackup(home):false;
- let file=false;try{fs.unlinkSync(path.join(state,BACKUP_FILE));file=true;}catch{}
+ // A file that stays would go on being the backup: then it is not removed, and the person is told.
+ let file=false;try{fs.unlinkSync(path.join(state,BACKUP_FILE));file=true;}
+ catch(error){if(error.code!=='ENOENT')throw Error('The backup AI could not be removed: its saved connection in '+BACKUP_FILE+' could not be deleted ('+(error.code||'no reason given')+'). It is still connected.');}
  const record=readRecord(state);const had=!!record.backup;delete record.backup;delete record.backup_check;if(had)writeRecord(state,record);
  writeUsage(state,{});
  return {removed:hermes||file||had,...backupStatus({home,state})};

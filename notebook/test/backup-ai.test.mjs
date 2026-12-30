@@ -89,6 +89,17 @@ test('connecting in Settings writes both places, Settings reads it back, and the
  assert.equal(routineAIStatus({home,state}).model,'gpt-main');
 });
 
+test('a backup whose saved file cannot be deleted is not called removed, and a file already gone is no fault',t=>{
+ const {state}=place(t);
+ connectBackupAI({home:null,state,config:{url:'https://llm.example.org/v1',key:'k-backup',model:'backup-m'}});
+ const held=t.mock.method(fs,'unlinkSync',()=>{throw Object.assign(Error('held open'),{code:'EPERM'});});
+ assert.throws(()=>removeBackupAI({home:null,state}),/could not be removed.*still connected/);
+ held.mock.restore();
+ assert.equal(backupStatus({home:null,state}).backup.via,'settings','the record of it stays too');
+ assert.equal(removeBackupAI({home:null,state}).configured,false);
+ assert.equal(removeBackupAI({home:null,state}).removed,false,'nothing was there to remove');
+});
+
 test('without Hermes the backup is the second saved address only',t=>{
  const {state}=place(t);
  const status=connectBackupAI({home:null,state,config:{url:'https://llm.example.org/v1',key:'k-backup',model:'backup-m'}});
