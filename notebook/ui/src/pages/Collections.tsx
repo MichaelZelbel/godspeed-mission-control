@@ -258,7 +258,7 @@ export function NewCollectionDialog({ open, onOpenChange }: { open: boolean; onO
             <Label htmlFor="collection-icon">Icon</Label>
             <div className="flex flex-wrap gap-2">
               {emojiOptions.map((emoji) => (
-                <button key={emoji} type="button" className={cn("flex h-9 w-9 items-center justify-center rounded-md border text-lg transition-colors hover:bg-accent", values.icon === emoji && "border-primary bg-primary/10")} onClick={() => updateValue("icon", emoji)}>
+                <button key={emoji} type="button" aria-pressed={values.icon === emoji} className={cn("flex h-9 w-9 items-center justify-center rounded-md border text-lg transition-colors hover:bg-accent", values.icon === emoji && "border-primary bg-primary/10")} onClick={() => updateValue("icon", emoji)}>
                   {emoji}
                 </button>
               ))}

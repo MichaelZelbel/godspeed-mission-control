@@ -2,6 +2,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import {atomic} from './records/store.mjs';
 import {queueNotice} from './notices.mjs';
+import {withoutMachinePaths} from './machine-paths.mjs';
 
 // A backup a day, on the machine that runs the routines, after 03:00 in the
 // owner's timezone; the newest seven are kept. Until 6 October 2026 a backup
@@ -73,7 +74,7 @@ export class BackupSchedule{
  }
  // The words the person reads. The reason is the error's first line, without the machine's paths.
  async tell({error,retry,now}){
-  const reason=String(error?.message||error||'').split('\n')[0].replace(/[A-Za-z]:[\\/][^\s'"]*|(?<![\w.])\/(?:home|opt|root|var|tmp|Users|srv|data|mnt|private)\/[^\s'"]*/g,'[folder]').trim().slice(0,200)||'it stopped before it was complete';
+  const reason=withoutMachinePaths(String(error?.message||error||'').split('\n')[0]).trim().slice(0,200)||'it stopped before it was complete';
   const hours=Math.max(1,Math.round((retry-now)/3600000)),day=new Date(now).toISOString().slice(0,10);
   const text='Your nightly backup did not work: '+reason+'. It is tried again in '+(hours===1?'an hour':hours+' hours')+'. To save one now, open Settings in the notebook and click Save a backup under Recovery.';
   try{queueNotice(this.store,{id:'backup-failed-'+day,text,about:"last night's backup"});}catch{}
