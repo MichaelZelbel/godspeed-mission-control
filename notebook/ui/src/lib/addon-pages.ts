@@ -1,4 +1,5 @@
 import { useEffect, useState } from "react";
+import { plainTitle } from "../../../shared/plain-title.mjs";
 import { BookHeart, Briefcase, Camera, Heart, Puzzle, Sparkles, Star, Video, type LucideIcon } from "lucide-react";
 
 // An installed add-on's pages in the notebook (core/addon-notebook.mjs, #1182). The server says
@@ -8,6 +9,12 @@ export type AddonMenu = { id: string; name: string; title: string; icon: string;
 
 const ICONS: Record<string, LucideIcon> = { "book-heart": BookHeart, briefcase: Briefcase, camera: Camera, heart: Heart, sparkles: Sparkles, star: Star, video: Video };
 export const addonIcon = (name: string): LucideIcon => Object.hasOwn(ICONS, name) ? ICONS[name] : Puzzle;
+
+// An add-on added by its address brings a page of its own (served under /addons/<id>/) and no notebook pages (#1735).
+// Its title and address come from another party: the title is shown as plain text, and the entry leads only to /addons/<id>/.
+export type AddonLink = { id: string; title: string };
+export const addonLinkPath = (id: string) => `/addons/${id}/`;
+export const openAddonLink = (id: string) => window.location.assign(addonLinkPath(id));
 
 export const ADDON_PAGE_PREFIX = "/dashboard/addons/";
 export const ADDON_PAGE_ROUTE = ADDON_PAGE_PREFIX + ":id/:page?";
@@ -27,6 +34,12 @@ export function announceAddonChange() {
 
 export function menusOf(addons: any[]): AddonMenu[] {
   return addons.filter((a) => a?.pages?.pages?.length).map((a) => ({ id: a.id, name: a.name, title: a.pages.title || a.name, icon: a.pages.icon || "", revision: a.pagesRevision, pages: a.pages.pages }));
+}
+
+export function linksOf(addons: any[]): AddonLink[] {
+  return addons
+    .filter((a) => a?.byAddress === true && typeof a.id === "string" && /^[a-z0-9-]+$/.test(a.id) && a.page && !a.pages?.pages?.length)
+    .map((a) => ({ id: a.id, title: plainTitle(a.page.title, a.id) }));
 }
 
 export const ADDON_REFRESH_MS = 15_000;
@@ -114,8 +127,12 @@ export function useAddonMenus(keepFresh = false): AddonMenu[] | null {
   return useAddonCatalog(keepFresh)?.menus ?? null;
 }
 
+export function useAddonLinks(keepFresh = false): AddonLink[] {
+  return useAddonCatalog(keepFresh)?.links ?? [];
+}
+
 export function useAddonCatalog(keepFresh = false) {
-  const [catalog, setCatalog] = useState<{ menus: AddonMenu[] | null; installed: string[] } | null>(null);
+  const [catalog, setCatalog] = useState<{ menus: AddonMenu[] | null; links: AddonLink[]; installed: string[] } | null>(null);
   useEffect(() => {
     let live = true;
     let request = 0;
@@ -128,6 +145,7 @@ export function useAddonCatalog(keepFresh = false) {
         if (live && current === request && Array.isArray(data.addons)) {
           setCatalog({
             menus: menusOf(data.addons),
+            links: linksOf(data.addons),
             installed: data.addons.filter((addon: { installed: boolean }) => addon.installed).map((addon: { id: string }) => addon.id),
           });
         }
@@ -139,6 +157,7 @@ export function useAddonCatalog(keepFresh = false) {
       if (Array.isArray(installed)) {
         setCatalog((previous) => ({
           menus: previous?.menus?.filter((menu) => installed.includes(menu.id)) ?? null,
+          links: previous?.links?.filter((link) => installed.includes(link.id)) ?? [],
           installed,
         }));
       }

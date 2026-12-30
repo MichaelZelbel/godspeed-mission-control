@@ -30,7 +30,7 @@ import { Fragment, useEffect, useRef, useState } from "react";
 import { watchSidebarFit } from "@/lib/sidebar-fit";
 import { NavLink } from "@/components/NavLink";
 import { BRAIN_PAGE } from "@/lib/brain-page";
-import { addonIcon, addonPagePath, useAddonMenus } from "@/lib/addon-pages";
+import { addonIcon, addonLinkPath, addonPagePath, useAddonCatalog } from "@/lib/addon-pages";
 import { BRAND, GUIDE_URL } from "@/lib/brand";
 import { brandLogo } from "@/lib/brand-assets";
 import { localDateISO, localTimeHM, parseInstant } from "@/lib/local-date";
@@ -95,7 +95,10 @@ export function DashboardSidebar() {
   const isPremium = role === "premium" || role === "premium_gift" || role === "admin";
   const { completeness } = useProfileSummary();
   const pendingCount = useReviewQueueCount();
-  const addonMenus = useAddonMenus(true) ?? [];
+  const addonCatalog = useAddonCatalog(true);
+  const addonMenus = addonCatalog?.menus ?? [];
+  const addonLinks = addonCatalog?.links ?? [];
+  const PageIcon = addonIcon("");
 
   // The list ends at an entry's edge, never in the middle of one, and says when more is below (#747).
   const listRef = useRef<HTMLDivElement>(null);
@@ -201,7 +204,7 @@ export function DashboardSidebar() {
           </div>
         ))}
 
-        {addonMenus.length > 0 && (
+        {(addonMenus.length > 0 || addonLinks.length > 0) && (
           <>
             <SidebarSeparator />
             <SidebarGroup>
@@ -230,6 +233,17 @@ export function DashboardSidebar() {
                       </Fragment>
                     );
                   })}
+                  {addonLinks.map((link) => (
+                    <SidebarMenuItem key={link.id}>
+                      <SidebarMenuButton asChild tooltip={link.title} className="h-auto min-h-8 [&>span:last-child]:whitespace-normal">
+                        {/* The add-on's own page, served by the notebook outside this app: a plain link, never an address the add-on names. */}
+                        <a href={addonLinkPath(link.id)} title={link.title} onClick={closeMobileMenu}>
+                          <PageIcon className="h-4 w-4" />
+                          <span className="min-w-0 break-words">{link.title}</span>
+                        </a>
+                      </SidebarMenuButton>
+                    </SidebarMenuItem>
+                  ))}
                 </SidebarMenu>
               </SidebarGroupContent>
             </SidebarGroup>

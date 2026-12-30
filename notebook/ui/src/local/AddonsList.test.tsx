@@ -64,3 +64,17 @@ it('asks before removal and sends only the chosen data treatment',async()=>{
   fireEvent.click(screen.getByRole('button',{name:'Delete it too'}));
   await waitFor(()=>expect(bodies).toContain('{"addon":"wingman","data":"delete"}'),WAIT);
 });
+
+// #1735: an add-on added by its address is named in the list, once, with its page's title and a link that leads only to its own page.
+it('names an add-on added by its address with its page title and no Add button',async()=>{
+  vi.stubGlobal('fetch',vi.fn(async()=>json({addons:[wingman,
+    {id:'someone--shop',name:'<b>Shop</b>\u202E of Someone',description:'Added from someone/shop.',added:true,installed:true,removable:false,busy:false,byAddress:true,page:{title:'<b>Shop</b>\u202E of Someone',path:'https://evil.example/x'}},
+    {id:'bad/id',name:'Wrong',description:'',added:true,installed:true,byAddress:true,page:{title:'Wrong',path:'/x'}}]})));
+  render(<AddonsList onError={()=>{}}/>);
+  const link=await screen.findByRole('link',{name:'Shop of Someone'},WAIT);
+  expect(link).toHaveAttribute('href','/addons/someone--shop/');
+  expect(screen.getAllByText('Shop of Someone')).toHaveLength(2);
+  expect(screen.queryByRole('button',{name:/Shop of Someone/})).toBeNull();
+  expect(screen.getByRole('button',{name:'Add the Wingman'})).toBeInTheDocument();
+  expect(screen.queryByRole('link',{name:'Wrong'})).toBeNull();
+});

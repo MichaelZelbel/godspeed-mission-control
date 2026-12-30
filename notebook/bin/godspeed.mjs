@@ -39,7 +39,7 @@ if(!root)throw new Error('Set GODSPEED_WORKSPACE to your mission control folder'
 if(args[0]==='addon'){
  const {Addons}=await import('../core/addons-install.mjs'),{GitHubSignIn}=await import('../core/sync/github-sign-in.mjs');
  const signIn=new GitHubSignIn(),addons=new Addons({root,signIn});
- if(args[1]==='list'){console.log(JSON.stringify(addons.list(),null,2));process.exit(0);}
+ if(args[1]==='list'){const {pageLinks}=await import('../core/addon-pages.mjs');console.log(JSON.stringify(addons.list(pageLinks(root)),null,2));process.exit(0);}
  if(args[1]==='remove'&&args[2]&&!args[2].startsWith('--')){
   if(args.includes('--keep')&&args.includes('--delete'))throw Error('Say --keep or --delete, not both.');
   const r=await addons.remove(args[2],{data:args.includes('--keep')?'keep':args.includes('--delete')?'delete':undefined});

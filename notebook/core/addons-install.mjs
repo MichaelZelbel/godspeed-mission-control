@@ -3,6 +3,7 @@ import path from 'node:path';
 import {fileURLToPath} from 'node:url';
 import {runChild} from './child-process.mjs';
 import {atomic} from './records/store.mjs';
+import {plainTitle} from '../shared/plain-title.mjs';
 
 // ADDING AN ADD-ON BY ONE PATH (28 November 2026, #1162).
 //
@@ -57,10 +58,23 @@ export function resolveAddon(want,catalog=loadCatalog()){
   return {id:(match[1]+'--'+match[2]).toLowerCase(),name:'the add-on '+match[2],repository:text,known:false};
 }
 
-// What Settings shows: every known add-on, with whether it has been added and checked.
-export function listAddons(root,{catalog=loadCatalog(),progress={}}={}){
-  const added=readAdded(root);
-  return catalog.map(e=>({id:e.id,name:e.name,description:e.description,added:Boolean(added[e.id]?.checked_at),installed:Boolean(added[e.id]),removable:Boolean(e.remove),busy:progress[e.id]==='working',message:added[e.id]?.message||''}));
+// What Settings shows: every known add-on, with whether it has been added and checked. `pages` ({id:{title}}, from the
+// add-on pages the notebook or the command line read) adds the add-ons that were added by their address (#1735):
+// one more entry each, named by its page's title, leading only to /addons/<id>/. An add-on of the list is never listed twice,
+// and a damaged record or page leaves only itself out.
+export function listAddons(root,{catalog=loadCatalog(),progress={},pages}={}){
+  let added;try{added=readAdded(root);}catch{added={};}
+  if(!added||typeof added!=='object'||Array.isArray(added))added={};
+  const listed=catalog.map(e=>({id:e.id,name:e.name,description:e.description,added:Boolean(added[e.id]?.checked_at),installed:Boolean(added[e.id]),removable:Boolean(e.remove),busy:progress[e.id]==='working',message:added[e.id]?.message||''}));
+  if(!pages)return listed;
+  const known=new Set(catalog.map(e=>e.id));
+  for(const [id,record] of Object.entries(added)){
+    const link=Object.hasOwn(pages,id)?pages[id]:null;
+    if(known.has(id)||!/^[a-z0-9-]+$/.test(id)||!record||typeof record!=='object'||!link)continue;
+    const title=plainTitle(link.title,id),repository=typeof record.repository==='string'&&repositoryPattern.test(record.repository)?record.repository:'';
+    listed.push({id,name:title,description:repository?'Added from '+repository+'.':'Added by its address.',added:Boolean(record.checked_at),installed:true,removable:false,busy:progress[id]==='working',message:'',byAddress:true,page:{title,path:'/addons/'+id+'/'}});
+  }
+  return listed;
 }
 
 const gitEnvironment=env=>({...env,GIT_TERMINAL_PROMPT:'0',GCM_INTERACTIVE:'never',LC_ALL:'C'});
@@ -128,7 +142,7 @@ export async function removeAddon(entry,{root,env=process.env,run=runChild,data}
 // outside the list is installed only when `confirmed` says the person said yes to it.
 export class Addons{
   constructor({root,signIn,env=process.env,run=runChild,base=process.env.GODSPEED_ADDON_BASE||GITHUB,catalog=loadCatalog(process.env.GODSPEED_ADDON_CATALOG||undefined)}){Object.assign(this,{root,signIn,env,run,base,catalog});this.progress={};this.outcome={};}
-  list(){return listAddons(this.root,{catalog:this.catalog,progress:this.progress});}
+  list(pages){return listAddons(this.root,{catalog:this.catalog,progress:this.progress,pages});}
   status(id){return {working:this.progress[id]==='working',...(this.outcome[id]||{})};}
   async add(want,{confirmed=false}={}){
     const entry=resolveAddon(want,this.catalog);
