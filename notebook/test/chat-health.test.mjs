@@ -149,3 +149,23 @@ test('the "not answering" message promises nothing the notebook does not do: it 
  assert.match(CHAT_HEALTH_WORDS.down,/tell you here when it answers again/);
  assert.match(CHAT_HEALTH_WORDS.up,/send it again/);
 });
+
+test('an assistant that still names the retired hosted notebook is said once, and resolved when it does (#1571)',async t=>{
+ const f=fixture(t),config=path.join(f.root,'hermes-home','config.yaml');
+ fs.writeFileSync(config,'mcp_servers:\n  notebook:\n    url: https://mcp.menerio.com\n    headers:\n      Authorization: Bearer ${MENERIO_API_KEY}\n');
+ f.later();await f.health.tick();
+ assert.deepEqual(f.said(),[CHAT_HEALTH_WORDS['no-notebook']]);assert.deepEqual(f.record().problems,['no-notebook']);assert.equal(f.bell('no-notebook').status,'pending');
+ f.later();await f.health.tick();assert.equal(f.said().length,1,'not said again');
+ fs.writeFileSync(config,'mcp_servers:\n  notebook:\n    url: http://127.0.0.1:47831/mcp\n');
+ f.later();await f.health.tick();
+ assert.equal(f.said().length,1);assert.equal(f.bell('no-notebook').status,'resolved');assert.deepEqual(f.record().problems,[]);
+});
+
+test('a notebook address the owner chose themselves is no alarm; no notebook entry at all is one (#1571)',async t=>{
+ const f=fixture(t),config=path.join(f.root,'hermes-home','config.yaml');
+ for(const own of ['mcp_servers:\n  notebook:\n    url: http://192.168.1.20:47831/mcp\n','mcp_servers:\n  notebook: {url: "https://notes.example.org/mcp"}\n','mcp_servers:\n    notebook:\n        url: http://localhost:47831/mcp']){
+  fs.writeFileSync(config,own);f.later();await f.health.tick();assert.deepEqual(f.record().problems,[],own);
+ }
+ assert.deepEqual(f.said(),[]);
+ fs.writeFileSync(config,'mcp_servers:\n  mc-mail:\n    command: node\n');f.later();await f.health.tick();assert.deepEqual(f.record().problems,['no-notebook']);
+});
