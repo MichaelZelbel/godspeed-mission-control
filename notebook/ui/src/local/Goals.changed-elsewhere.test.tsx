@@ -9,24 +9,39 @@ import { MemoryRouter } from "react-router-dom";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 
 const sent: any[] = [];
+let hash = "hash-one";
+let refuse = false;
+let overviewReads = 0;
 vi.mock("@/lib/local-request", () => ({
   localRequest: vi.fn(async (route: string, body?: any) => {
-    if (route === "goals/overview") return {
+    if (route === "goals/overview") { overviewReads++; return {
       today: "2026-12-30", timezone: "UTC", decision: null, routines: {}, going_out: [], ai: { available: false },
       goals: [{ id: "g1", kind: "outcome", status: "adopted", title: "Run a marathon", own_words: "", measure: "", deadline: "",
-        lead: null, readings: [], bets: [], due_now: [], next_verdict: null, progress: [], research: null, decision: "", work: [], _hash: "hash-one" }],
-    };
+        lead: null, readings: [], bets: [], due_now: [], next_verdict: null, progress: [], research: null, decision: "", work: [], _hash: hash }],
+    }; }
     sent.push({ route, body });
+    if (refuse) { refuse = false; hash = "hash-two"; throw new Error("This record changed. Both versions were saved for review."); }
     return {};
   }),
 }));
 import Goals from "./Goals";
 
-afterEach(() => { cleanup(); sent.length = 0; });
+afterEach(() => { cleanup(); sent.length = 0; hash = "hash-one"; refuse = false; overviewReads = 0; });
 
 it("names the version of the goal it is showing when it pauses it", async () => {
   render(<QueryClientProvider client={new QueryClient()}><MemoryRouter><Goals /></MemoryRouter></QueryClientProvider>);
   fireEvent.click(await screen.findByRole("button", { name: "Pause" }));
   await waitFor(() => expect(sent.length).toBe(1));
   expect(sent[0].body).toMatchObject({ type: "goal-change", id: "g1", status: "paused", expected: "hash-one" });
+});
+
+it("says a refusal, shows the goal as it is now, and the next try names the new version", async () => {
+  refuse = true;
+  render(<QueryClientProvider client={new QueryClient()}><MemoryRouter><Goals /></MemoryRouter></QueryClientProvider>);
+  fireEvent.click(await screen.findByRole("button", { name: "Pause" }));
+  expect(await screen.findByRole("alert")).toHaveTextContent("This record changed");
+  await waitFor(() => expect(overviewReads).toBeGreaterThan(1));
+  fireEvent.click(await screen.findByRole("button", { name: "Pause" }));
+  await waitFor(() => expect(sent.length).toBe(2));
+  expect(sent[1].body).toMatchObject({ expected: "hash-two" });
 });

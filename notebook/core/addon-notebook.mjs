@@ -13,22 +13,6 @@ import {folderOf,readAdded,runStep} from './addons-install.mjs';
 // supplies HTML or script, and the notebook decides which note a field is written to.
 export const PART_KINDS=['steps','text','list','choice','note','people','action','files','app-board'];
 const validId=value=>typeof value==='string'&&idPattern.test(value);
-// The commit a fetched copy is at, read from its own .git without running anything: HEAD, or the branch it names.
-// null when it cannot be told (not a git copy, a packed or unusual ref).
-function headCommit(dir){
-  try{
-    const head=fs.readFileSync(path.join(dir,'.git','HEAD'),'utf8').trim();
-    if(/^[0-9a-f]{40}$/.test(head))return head;
-    const ref=/^ref: (refs\/[A-Za-z0-9._\/-]+)$/.exec(head)?.[1];
-    if(!ref||ref.includes('..'))return null;
-    const value=fs.readFileSync(path.join(dir,'.git',ref),'utf8').trim();
-    return /^[0-9a-f]{40}$/.test(value)?value:null;
-  }catch{return null;}
-}
-// An add-on is the files fetched when the person said yes (#1203, #1270). Files moved to another version since
-// (a pull, a sync, a hand edit of the checkout) are new code the person has not agreed to: none of its commands
-// runs and none of its pages shows until it is added again, which records the new commit.
-const movedOn=(dir,record)=>{const head=record?.commit&&headCommit(dir);return !!head&&head!==record.commit;};
 export const addonRevision=record=>record?JSON.stringify([record.commit,record.checked_at]):null;
 export const PAGES_FAILED='This add-on did not say what its pages are, so it has none in the notebook.';
 // A field's guide is what Godspeed knows about helping with that field. Add-ons write several
@@ -232,7 +216,7 @@ export class AddonNotebook{
   // The installed, fetched add-on with this id and its catalog entry; null otherwise.
   installed(id){
     const {root}=this.addons,record=readAdded(root)[id],entry=this.addons.catalog.find(e=>e.id===id),dir=path.join(folderOf(root),String(id));
-    return record&&entry&&fs.existsSync(dir)&&!movedOn(dir,record)?{entry,dir,record}:null;
+    return record&&entry&&fs.existsSync(dir)?{entry,dir,record}:null;
   }
   run(found,args,{input,timeoutMs,signal}={}){
     signal?.throwIfAborted();

@@ -656,7 +656,6 @@ export function useFacts(subject: FactSubject | null) {
       if (inserted) showToast.success("Updated. The previous value moved to history.");
       else showToast.info(describeWriteResult(result.facts).message);
     },
-    onError,
   });
 
   const retract = useMutation({
@@ -721,7 +720,7 @@ export function useFacts(subject: FactSubject | null) {
         });
         return;
       }
-      onError(error);
+      // Any other refusal is said by the form that is still open (EntryForm), not twice.
     },
   });
 
@@ -770,7 +769,6 @@ export function useFacts(subject: FactSubject | null) {
       afterWrite();
       showToast.success(moved > 0 ? "Date fixed. The value it replaced now ends that day." : "Date fixed");
     },
-    onError,
   });
 
   const reopenFact = useMutation({
