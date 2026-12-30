@@ -12,7 +12,8 @@ import { resolveFrom, newEpisodeId, normSide, normQuality, parsePain, parseMed }
 import { describe, dailyRollup, patterns, renderPatterns, dayOf } from "../lib/report.mjs";
 import { notebookDailyRows } from "../lib/notebook-daily-rows.mjs";
 import { contextBlock } from "../lib/context.mjs";
-import { syncInBackground, syncQueued } from "../lib/sync.mjs";
+import { syncInBackground, syncRowsInBackground, syncQueued } from "../lib/sync.mjs";
+import { takeWritten } from "../lib/notebook.mjs";
 import { addDays } from "../lib/when.mjs";
 import { decodeArgv, readWordsFile, restoreShellEnv, startedFromGitBash, gitBashPath, LAUNCHER_ENV, CMDLINE_ENV } from "../lib/argv.mjs";
 
@@ -74,11 +75,13 @@ const when = (spec, opts = {}) => { try { return resolveTime(spec, { tz, now: at
 
 // Everything one command writes is saved first and synced once, in the background, so the
 // person's words are safe before anything slow happens.
-// The notebook's rows reach the other machines with the notebook's own sync.
+// The notebook's rows reach the other machines with the notebook's own sync where it runs; where it
+// does not, the add-on's sync commits the exact files this command wrote (#1429).
 function saveAll(list, label) {
   try { diary.save(list.map((entry) => ({ source: f.source || "cli", ...entry, at: at.toISOString() })), at); }
   catch (e) { die(`godspeed-headache: ${e.message}`); }
   if (diary.kind === "files") syncInBackground(mcDir, `headache: ${label}`, syncMode);
+  else syncRowsInBackground(mcDir, takeWritten(), `headache: ${label}`, syncMode);
 }
 const log = () => diary.log();
 function details() {
@@ -217,6 +220,7 @@ const commands = {
     const { migrate, renderMigration } = await import("../lib/migrate.mjs");
     const r = migrate(mcDir, s, at, { dryRun: !!f["dry-run"] });
     out(renderMigration(r), r);
+    if (r.ok && !f["dry-run"]) syncRowsInBackground(mcDir, takeWritten(), "headache: migrate", syncMode);
     if (!r.ok) process.exitCode = 1;
   },
   async setup() { const { setup } = await import("../lib/setup.mjs"); process.exitCode = await setup(f); },

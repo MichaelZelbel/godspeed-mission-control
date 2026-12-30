@@ -143,6 +143,23 @@ async function openStore(file) {
 }
 const closeStore = (db) => { try { db.close(); } catch { /* closed */ } if (db._copy) fs.rmSync(db._copy, { recursive: true, force: true }); };
 
+// Hermes stores a web result inside a safety wrapper: an opening tag, a sentence about the outside source,
+// then the JSON, then the closing tag. Only that exact outer wrapper is taken off; page text inside the
+// JSON is never searched for it, because a page can hold the same words. The JSON starts at the first
+// line that begins with a brace, which the sentence before it cannot hold on a line of its own.
+const WRAP_OPEN = /^<untrusted_tool_result source="web_extract">\s*/, WRAP_CLOSE = /\s*<\/untrusted_tool_result>$/;
+export function hermesResultBody(content) {
+  const text = String(content ?? "").trim();
+  let inner = text;
+  if (WRAP_OPEN.test(text) && WRAP_CLOSE.test(text)) {
+    inner = text.replace(WRAP_OPEN, "").replace(WRAP_CLOSE, "");
+    const start = inner.search(/^\{/m);
+    if (start < 0) return null;
+    inner = inner.slice(start);
+  }
+  try { return JSON.parse(inner); } catch { return null; }
+}
+
 const KEEP = ["id", "session_id", "role", "content", "tool_call_id", "tool_calls", "tool_name", "timestamp"];
 export async function readHermesRun(file, marker) {
   const db = await openStore(file);
@@ -179,7 +196,7 @@ export async function readHermesRun(file, marker) {
       const at = Number(r.timestamp) * 1000;
       if (SEARCH_TOOLS.has(name)) { searches.push({ tool: name, query: String(calls.get(r.tool_call_id)?.args?.query || ""), at }); continue; }
       if (name !== READING_TOOLS.hermes) continue;
-      let body = null; try { body = JSON.parse(r.content); } catch { /* not a result */ }
+      const body = hermesResultBody(r.content);
       const results = Array.isArray(body?.results) ? body.results : [];
       if (!results.length) { reads.push({ url: "", tool: name, call_id: r.tool_call_id || "", at, text: "", failed: true }); continue; }
       for (const x of results) reads.push({ url: String(x?.url || ""), tool: name, call_id: r.tool_call_id || "", at, text: String(x?.content || ""), failed: Boolean(x?.error) || Boolean(x?.blocked_by_policy) });
