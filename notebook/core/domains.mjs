@@ -69,7 +69,7 @@ import {leadWords} from './lead-commands.mjs';
 import {radarWords} from './radar-lifecycle.mjs';
 import {retrieveNoteWindows} from './retrieval-windows.mjs';
 import {retireShares} from './shares.mjs';
-import {hasCoachAreas,resolvedCoachArea,coachTalkStart,coachTalkRecordProblem,coachTalkRecordOpening,coachTalkCorrectedOpening,coachTalkDays,removeStrayCoachTalks,coachTalkRetryMessage,markCoachTalkShown,coachTalkRecordShownOpening} from './coach-chat.mjs';
+import {hasCoachAreas,mayStartCoachTalk,resolvedCoachArea,coachTalkStart,coachTalkRecordProblem,coachTalkRecordOpening,coachTalkCorrectedOpening,coachTalkDays,removeStrayCoachTalks,coachTalkRetryMessage,markCoachTalkShown,coachTalkRecordShownOpening} from './coach-chat.mjs';
 import {canStartTalk} from '../../third-party/addons/godspeed-coach/lib/areas.mjs';
 // The note screens' content hash (ui/src/lib/note-ai-edit.ts hashNoteContent,
 // FNV-1a and the length): what a chat request says the owner was looking at.
@@ -258,7 +258,8 @@ export class Domains {
   async nativeCoachStart(input){
     if(!hasCoachAreas(this.store.root))return null;
     const reply=await this.nativeAgent({...input,conversation_id:(input.conversation_id||'general')+'-coach-start-resolution',coach_start_resolution:true,message:'Resolve this owner message into JSON only. Return {"area":"<existing coach area slug>"} only when it explicitly asks to start that area\'s coaching talk now; otherwise return {"area":null}. Do not use tools or change files. Owner message: '+JSON.stringify(String(input.message||''))});
-    const area=resolvedCoachArea(reply.reply,this.store.root);return area&&canStartTalk(area)?coachTalkStart(this.store,area):null;
+    let area;try{area=resolvedCoachArea(reply.reply,this.store.root);}catch(error){if(mayStartCoachTalk(input.message,this.store.root))throw error;return null;}
+    return area&&canStartTalk(area)?coachTalkStart(this.store,area):null;
   }
   writeFact(input, { mayClose = () => true } = {}) {
     const subject_type = input.entity_id ? 'entity' : input.contact_id ? 'contact' : input.subject_type||'self', subject_id = input.entity_id || input.contact_id || input.subject_id || null;

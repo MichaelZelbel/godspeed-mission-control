@@ -92,6 +92,19 @@ test('a native chat rejects failed coach-start classification but preserves an e
  let replies=0;domains.nativeAgent=async input=>input.coach_start_resolution?{reply:'not JSON'}:(replies++,{reply:'ordinary reply'});await assert.rejects(domains.invoke('conversation-chat',{message:'Let us have my health talk now.',conversation_id:'fixture'}),/could not determine whether this starts a coaching talk/);assert.equal(replies,0);assert.equal(store.list('conversation_messages').length,0);
  domains.nativeAgent=async input=>input.coach_start_resolution?{reply:'{"area":null}'}:{reply:'ordinary reply'};assert.equal((await domains.invoke('conversation-chat',{message:'Fictional question',conversation_id:'fixture'})).reply,'ordinary reply');assert.equal(store.list('conversation_messages').length,1);assert.equal(findArea(root,'health').slug,area.slug);
 });
+test('an AI that gives no clear answer about a coaching talk still answers an ordinary message',async t=>{
+ const root=fixture(t),store=new Store(root),domains=new Domains(new QueryService(store)),area=coachArea(root);
+ for(const unclear of ['Hello from a small AI.','','{"area":"unknown"}','[]']){
+  let start='none asked';domains.nativeAgent=async input=>input.coach_start_resolution?{reply:unclear}:(start=input.coach_talk_start,{reply:'ordinary reply'});
+  assert.equal((await domains.invoke('conversation-chat',{message:'What is on my list for today?',conversation_id:'fixture'})).reply,'ordinary reply',unclear);assert.equal(start,null);
+  for(const message of ['Let us have my health talk now.','Lass uns das Gespräch jetzt führen.','Start with HEALTH, please.'])await assert.rejects(domains.invoke('conversation-chat',{message,conversation_id:'fixture'}),/could not determine whether this starts a coaching talk/,message);
+ }
+ // A sentence around the answer is no lack of an answer; two answers are.
+ assert.equal(resolvedCoachArea('Sure, here it is: {"area":"health"} Good luck!',root).slug,area.slug);
+ assert.equal(resolvedCoachArea('The answer is {"area": null}.',root),null);
+ assert.throws(()=>resolvedCoachArea('{"area":null} or {"area":"health"}',root),/could not determine/);
+ assert.throws(()=>resolvedCoachArea('It is {"area":"health","extra":true}.',root),/could not determine/);
+});
 test('a native chat requires the prepared opening through the production start handoff',async t=>{
  const validRoot=fixture(t),validStore=new Store(validRoot),validDomains=new Domains(new QueryService(validStore)),valid=preparedCoachArea(validRoot);validDomains.nativeAgent=async input=>{if(input.coach_start_resolution)return {reply:'{"area":"health"}'};const start=input.coach_talk_start;openTalk(findArea(validRoot,start.area),start.day,{opening:start.opening});return {reply:start.opening};};assert.equal((await validDomains.invoke('conversation-chat',{message:'Let us have my health talk now.',conversation_id:'fixture'})).reply,valid.opening);assert.ok(readTalk(valid.area,valid.day).shown);assert.equal(validStore.list('conversation_messages').length,1);
  const mismatchRoot=fixture(t),mismatchStore=new Store(mismatchRoot),mismatchDomains=new Domains(new QueryService(mismatchStore)),mismatch=preparedCoachArea(mismatchRoot);mismatchDomains.nativeAgent=async input=>{if(input.coach_start_resolution)return {reply:'{"area":"health"}'};const start=input.coach_talk_start;openTalk(findArea(mismatchRoot,start.area),start.day,{opening:'Other words.'});return {reply:'Other words.'};};assert.equal((await mismatchDomains.invoke('conversation-chat',{message:'Let us have my health talk now.',conversation_id:'fixture'})).reply,mismatch.opening);assert.equal(readTalk(mismatch.area,mismatch.day).sections['The opening'].trim(),mismatch.opening);assert.ok(readTalk(mismatch.area,mismatch.day).shown);assert.equal(mismatchStore.list('conversation_messages').at(-1).content,mismatch.opening);

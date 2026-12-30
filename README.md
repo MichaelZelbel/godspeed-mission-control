@@ -34,7 +34,7 @@ Godspeed carries the Workouts add-on. With Hevy Pro, open **Settings** > **Worko
 
 Repairs, and nothing new to learn. If you come from 2.0.3, what stands under 2.0.8, 2.0.5 and 2.0.4 below is new for you too.
 
-- The chat answers from the first message on with the AI you connected in **Settings**. When you connect another AI, your older conversations go on with the new one and keep their messages.
+- The chat answers from the first message on with the AI you connected in **Settings**. When you connect another AI, your older conversations go on with the new one and keep their messages. A small AI that does not answer Godspeed's own side question about coaching talks no longer stops every message.
 - The notebook is ready sooner after a start, because it reads only the files that changed. The first start after this update still reads everything once. When a folder cannot be opened for a moment, its notes stay in view.
 - What a research watch finds now reaches your morning brief, with its link. A brief with news always ends with the list of its sources.
 - **Settings** no longer says that your saved AI connection could not be read while Godspeed is only restarting. A new AI is saved for the notebook and the assistant together, or for neither.
