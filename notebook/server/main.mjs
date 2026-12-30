@@ -907,7 +907,7 @@ export async function createService({ root, mediaRoot, host = '127.0.0.1', port 
         const input=JSON.parse(await body(req));return send(res,200,await connectRecordSync({url:input.url,configure:url=>syncRunner.configure(url),signIn:githubSignIn}));
       }
       // Settings > Add-ons: the shipped list, and the one way to add one (core/addons-install.mjs). A sign-in it starts is followed at /api/sync/sign-in.
-      if(route==='/api/addons'&&req.method==='GET'){const links=pages.list();return send(res,200,{addons:await Promise.all(addons.list().map(async a=>({...a,...(links[a.id]?{page:links[a.id]}:{}),...(a.installed?await addonNotebook.summary(a.id):{})})))});}
+      if(route==='/api/addons'&&req.method==='GET'){const links=pages.list();return send(res,200,{addons:await Promise.all(addons.list(links).map(async a=>({...a,...(links[a.id]?{page:links[a.id]}:{}),...(a.installed?await addonNotebook.summary(a.id):{})})))});}
       // An add-on's pages in the notebook (core/addon-notebook.mjs): the page with its fields' current values, a field write, an action and a job. Each names an installed add-on and a part its own `pages` answered.
       if(route==='/api/addons/events'&&req.method==='GET')return streamAddons(res,()=>authorized(req,route));
       const filesMatch=fileRoute.exec(route);
@@ -1099,6 +1099,8 @@ export async function createService({ root, mediaRoot, host = '127.0.0.1', port 
       if(route==='/api/addons/add'&&req.method==='POST'){
         const input=JSON.parse(await body(req)),result=await addons.add(input.addon,{confirmed:input.confirmed===true});
         if(result.id)await continuations.retireInstallations(result.id);
+        // The page an add-on brings is known at once, not at the next scan, so the menu has it when the add-on is said to be added.
+        pages.update();
         return send(res,200,result);
       }
       if(route==='/api/sync/sign-in'&&req.method==='GET')return send(res,200,{signIn:githubSignIn.status()});

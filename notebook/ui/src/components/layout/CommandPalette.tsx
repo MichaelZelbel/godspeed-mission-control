@@ -1,5 +1,5 @@
 import { useEffect, useState, useMemo } from "react";
-import { addonIcon, addonPagePath, useAddonMenus } from "@/lib/addon-pages";
+import { addonIcon, addonLinkPath, addonPagePath, openAddonLink, useAddonCatalog } from "@/lib/addon-pages";
 import { useNavigate } from "react-router-dom";
 import { useTheme } from "next-themes";
 import {
@@ -115,7 +115,12 @@ export function CommandPalette() {
     setTimeout(fn, 0);
   };
 
-  const addonItems = (useAddonMenus(open) ?? []).flatMap((m) => m.pages.map((p) => ({ title: m.pages.length > 1 ? `${m.title}: ${p.title}` : m.title, url: addonPagePath(m.id, p.id), icon: addonIcon(m.icon) })));
+  const addonCatalog = useAddonCatalog(open);
+  const addonItems: { title: string; url: string; icon: typeof FileText; link: string }[] = [
+    ...(addonCatalog?.menus ?? []).flatMap((m) => m.pages.map((p) => ({ title: m.pages.length > 1 ? `${m.title}: ${p.title}` : m.title, url: addonPagePath(m.id, p.id), icon: addonIcon(m.icon), link: "" }))),
+    // An add-on added by its address: its page is served outside this app, so it is opened by address, never routed.
+    ...(addonCatalog?.links ?? []).map((l) => ({ title: l.title, url: addonLinkPath(l.id), icon: addonIcon(""), link: l.id })),
+  ];
 
   const noteItems = useMemo(() => (notes ?? []).slice(0, 50), [notes]);
 
@@ -150,11 +155,11 @@ export function CommandPalette() {
         <CommandSeparator />
 
         <CommandGroup heading="Navigate">
-          {[...NAV_ITEMS, ...addonItems].map((item) => (
+          {[...NAV_ITEMS.map((item) => ({ ...item, link: "" })), ...addonItems].map((item) => (
             <CommandItem
               key={item.url}
               value={`nav ${item.title}`}
-              onSelect={() => run(() => navigate(item.url))}
+              onSelect={() => run(() => (item.link ? openAddonLink(item.link) : navigate(item.url)))}
             >
               <item.icon className="mr-2 h-4 w-4" />
               {item.title}
