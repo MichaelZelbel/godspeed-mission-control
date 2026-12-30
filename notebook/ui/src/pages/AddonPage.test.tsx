@@ -109,6 +109,46 @@ describe("An add-on's page", () => {
     await waitFor(() => expect(calls.filter((c) => c.url.endsWith("/field")).some((c) => JSON.stringify(c.body.value) === JSON.stringify(["jam", "wine"]))).toBe(true), WAIT);
   });
 
+  describe("typing that has not been saved yet", () => {
+    it("is saved when the person leaves the page within the pause", async () => {
+      const calls = stub((c) => (c.url.endsWith("/field") ? { data: { state: "saved", value: c.body.value } } : { data: page }));
+      const view = show();
+      fireEvent.change(await screen.findByLabelText("About you", undefined, WAIT), { target: { value: "Quick words." } });
+      view.unmount();
+      await waitFor(() => expect(calls.find((c) => c.url.endsWith("/field"))?.body).toMatchObject({ value: "Quick words.", base: "Old words." }), WAIT);
+    });
+
+    it("is saved when the tab is closed or hidden, in a request that outlives the page", async () => {
+      const inits: (RequestInit | undefined)[] = [];
+      const calls = stub((c) => (c.url.endsWith("/field") ? { data: { state: "saved", value: c.body.value } } : { data: page }));
+      const inner = globalThis.fetch;
+      vi.stubGlobal("fetch", (url: string, init?: RequestInit) => { if (String(url).endsWith("/field")) inits.push(init); return inner(url, init); });
+      show();
+      fireEvent.change(await screen.findByLabelText("About you", undefined, WAIT), { target: { value: "Closing words." } });
+      fireEvent(window, new Event("pagehide"));
+      await waitFor(() => expect(calls.find((c) => c.url.endsWith("/field"))?.body).toMatchObject({ value: "Closing words.", base: "Old words." }), { timeout: 400 });
+      expect(inits[0]?.keepalive).toBe(true);
+    });
+
+    it("is saved with the first text as its base when one save failed and the person typed on", async () => {
+      let failures = 1;
+      const calls = stub((c) => {
+        if (!c.url.endsWith("/field")) return { data: page };
+        if (failures-- > 0) return { status: 503, data: { error: "The notebook is restarting." } };
+        return { data: { state: "saved", value: c.body.value } };
+      });
+      show();
+      const box = await screen.findByLabelText("About you", undefined, WAIT);
+      fireEvent.change(box, { target: { value: "First try." } });
+      expect(await screen.findByText("The notebook is restarting.", undefined, WAIT)).toBeVisible();
+      fireEvent.change(box, { target: { value: "First try, and more." } });
+      await waitFor(() => expect(calls.filter((c) => c.url.endsWith("/field"))).toHaveLength(2), WAIT);
+      expect(calls.filter((c) => c.url.endsWith("/field"))[1].body).toMatchObject({ value: "First try, and more.", base: "Old words." });
+      await waitFor(() => expect(screen.queryByText("The notebook is restarting.")).toBeNull(), WAIT);
+      expect(box).toHaveValue("First try, and more.");
+    });
+  });
+
   it("shows the hook warning and uses the saved text as the next base", async () => {
     const calls = stub((c) => (c.url.endsWith("/field") ? {
       data: { value: c.body.value, changed: false, message: "Saved. The add-on could not be told about it yet." },
@@ -169,6 +209,56 @@ describe("An add-on's page", () => {
     expect(await screen.findByText("This add-on is no longer available.", undefined, WAIT)).toBeVisible();
     expect(screen.getByRole("link", { name: "Back to the notebook" })).toHaveAttribute("href", "/dashboard");
     expect(screen.queryByLabelText("About you")).toBeNull();
+  });
+
+  describe("a stopped draft and a fresh reading of the page", () => {
+    async function conflicted() {
+      let serverText = "Old words.";
+      const calls = stub((c) => {
+        if (!c.url.endsWith("/field")) {
+          const fresh = structuredClone(page);
+          fresh.parts[0].value = serverText;
+          return { data: fresh };
+        }
+        if (c.body.base === "Old words." && serverText !== "Old words.") return { status: 409, data: { state: "conflict", current: serverText } };
+        return { data: { state: "saved", value: c.body.value, changed: true } };
+      });
+      show();
+      const box = await screen.findByLabelText("About you", undefined, WAIT);
+      serverText = "Someone else.";
+      fireEvent.change(box, { target: { value: "Mine." } });
+      fireEvent.blur(box);
+      expect(await screen.findByText("Someone else.", undefined, WAIT)).toBeInTheDocument();
+      return { box, calls, setServer: (text: string) => { serverText = text; } };
+    }
+
+    it("is saved as an ordinary change when the section is back to what the draft started from", async () => {
+      const { box, calls, setServer } = await conflicted();
+      setServer("Old words.");
+      fireEvent.focus(window);
+      await waitFor(() => expect(screen.queryByText("Someone else.")).toBeNull(), WAIT);
+      expect(box).toHaveValue("Mine.");
+      await waitFor(() => expect(calls.filter((c) => c.url.endsWith("/field"))).toHaveLength(2), WAIT);
+      expect(calls.filter((c) => c.url.endsWith("/field"))[1].body).toMatchObject({ value: "Mine.", base: "Old words." });
+    });
+
+    it("is gone, with no save, when the section now holds the same words as the draft", async () => {
+      const { box, calls, setServer } = await conflicted();
+      setServer("Mine.");
+      fireEvent.focus(window);
+      await waitFor(() => expect(screen.queryByText("Someone else.")).toBeNull(), WAIT);
+      expect(box).toHaveValue("Mine.");
+      expect(calls.filter((c) => c.url.endsWith("/field"))).toHaveLength(1);
+    });
+
+    it("stays when the section holds yet other words", async () => {
+      const { box, setServer } = await conflicted();
+      setServer("A third text.");
+      fireEvent.focus(window);
+      await new Promise((r) => setTimeout(r, 300));
+      expect(screen.getByRole("button", { name: "Keep mine" })).toBeVisible();
+      expect(box).toHaveValue("Mine.");
+    });
   });
 
   it("keeps the person's typing beside the newer text when the section changed meanwhile", async () => {
@@ -236,5 +326,24 @@ describe("An add-on's page", () => {
     expect(await screen.findByText("All set.", undefined, WAIT)).toBeVisible();
     expect(screen.getByText("More").closest("details")).toHaveTextContent("This is the end.");
     expect(calls.filter((c) => c.url.endsWith("/action")).at(-1)?.body.input).toEqual({ answer: "Monday" });
+  });
+
+  it("says an add-on that was never added is not added and where to add it", async () => {
+    stub((c) => ({ data: c.url === "/api/addons" ? { addons: [] } : page }));
+    show();
+    expect(await screen.findByText("This add-on is not added to your notebook. Add it in Settings, under Add-ons.", undefined, WAIT)).toBeVisible();
+    expect(screen.getByRole("link", { name: "Open Settings, Add-ons" })).toHaveAttribute("href", "/dashboard/settings#add-ons");
+    expect(screen.queryByText("This add-on is no longer available.")).toBeNull();
+  });
+
+  it("shows the server's reason when saving a field finds nothing, and keeps the draft", async () => {
+    const reason = "The note this page keeps its text in is not there.";
+    stub((c) => c.url.endsWith("/field") ? { status: 404, data: { error: reason } } : { data: page });
+    show();
+    const box = await screen.findByLabelText("About you", undefined, WAIT);
+    fireEvent.change(box, { target: { value: "My draft." } });
+    fireEvent.blur(box);
+    expect(await screen.findByText(reason + " Your draft is still here.", undefined, WAIT)).toBeVisible();
+    expect(box).toHaveValue("My draft.");
   });
 });
