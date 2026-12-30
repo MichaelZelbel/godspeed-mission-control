@@ -383,6 +383,16 @@ export class Domains {
     }
     return found.context?{context:found.context}:null;
   }
+  quickCapture(input, {store = this.store, query = this.query} = {}) {
+    const folder=input.folder_path||'',tags=input.tags||[],related=input.related||[];
+    if(typeof folder!=='string'||folder.length>240||folder.includes('\\')||folder.startsWith('/')||folder.split('/').some(part=>part==='.'||part==='..'))throw Error('Choose a relative notebook folder');
+    if(!Array.isArray(tags)||tags.length>30||tags.some(tag=>typeof tag!=='string'||!tag.trim()||tag.length>80))throw Error('Use a list of short tags');
+    if(!Array.isArray(related)||related.length>30||related.some(id=>typeof id!=='string'||!visibleRows(query,'notes').some(note=>note.id===id)))throw Error('Choose visible related notes');
+    // A note given no title is named by its first words (core/note-title.mjs), never "Captured note".
+    const content=input.content || input.text || input.url || '',title=String(input.title||'').trim()||titleFromContent(content,{fallbackDate:new Date().toISOString().slice(0,10)});
+    return { note: store.save('notes', { title, content, folder_path:folder,tags,related,source_app: input.source_app || 'capture' }) };
+  }
+
   // The AI actions outside the chats say a refused key or an outage in plain words, never the
   // provider's (#774): Suggest and My Profile's suggestions, Create collection with AI, and Process
   // note, whose background run keeps what it was told for the note's badge (#808).
@@ -688,15 +698,7 @@ export class Domains {
       }
       throw new Error('Unsupported profile operation');
     }
-    if (['quick-capture','link-note'].includes(name)) {
-      const folder=input.folder_path||'',tags=input.tags||[],related=input.related||[];
-      if(typeof folder!=='string'||folder.length>240||folder.includes('\\')||folder.startsWith('/')||folder.split('/').some(part=>part==='.'||part==='..'))throw Error('Choose a relative notebook folder');
-      if(!Array.isArray(tags)||tags.length>30||tags.some(tag=>typeof tag!=='string'||!tag.trim()||tag.length>80))throw Error('Use a list of short tags');
-      if(!Array.isArray(related)||related.length>30||related.some(id=>typeof id!=='string'||!visibleRows(this.query,'notes').some(note=>note.id===id)))throw Error('Choose visible related notes');
-      // A note given no title is named by its first words (core/note-title.mjs), never "Captured note".
-      const content=input.content || input.text || input.url || '',title=String(input.title||'').trim()||titleFromContent(content,{fallbackDate:new Date().toISOString().slice(0,10)});
-      return { note: this.store.save('notes', { title, content, folder_path:folder,tags,related,source_app: input.source_app || 'capture' }) };
-    }
+    if (['quick-capture','link-note'].includes(name)) return this.quickCapture(input);
     if (name === 'merge-contacts') {
       if (input.merge_into_self) return this.store.withLock(()=>{
         const source=this.store.get('contacts',input.source_contact_id);if(!source)throw new Error('Person missing');
