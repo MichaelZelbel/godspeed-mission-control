@@ -14,7 +14,7 @@ import path from 'node:path';
 import {EventEmitter} from 'node:events';
 import {PassThrough} from 'node:stream';
 import {DatabaseSync} from 'node:sqlite';
-import {nativeAgent} from '../core/native-agent.mjs';
+import {nativeAgent,OTHER_AI} from '../core/native-agent.mjs';
 import {connectRoutineAI} from '../core/routine-ai.mjs';
 import {chatBrain,keptConversation,CHAT_BRAIN_FILE} from '../core/chat-brain.mjs';
 
@@ -29,8 +29,8 @@ function hermes(home){
    calls.push({said:said.split('\n')[0],whole:said,args,env:options.env});
    const end=(text,code=0,error='')=>{child.stdout.write(JSON.stringify({type:'result',text,...(error?{error}:{})})+'\n');if(error)child.stderr.write(error+'\n');child.emit('close',code);};
    if(state.refuse)return end('',1,'HTTP 401: Incorrect API key provided');
-  if(flag('--provider')==='openai-api')return end('',1,"No usable credentials found for provider 'openai-api'. Set OPENAI_API_KEY.");
-   if(!db.prepare('SELECT 1 FROM sessions WHERE title=?').get(title)){const now=configured();db.prepare('INSERT INTO sessions(title,model,address,key,effort,model_config) VALUES(?,?,?,?,?,?)').run(title,flag('--model')||now.model,now.address,now.key,flag('--reasoning'),JSON.stringify({gateway_runtime:{provider:'custom',base_url:now.address}}));}
+   if(flag('--provider')==='openai-api'&&!state.direct)return end('',1,"No usable credentials found for provider 'openai-api'. Set OPENAI_API_KEY.");
+   if(!db.prepare('SELECT 1 FROM sessions WHERE title=?').get(title)){const now=flag('--provider')?{address:options.env.OPENAI_BASE_URL,key:options.env.OPENAI_API_KEY}:configured();db.prepare('INSERT INTO sessions(title,model,address,key,effort,model_config) VALUES(?,?,?,?,?,?)').run(title,flag('--model')||now.model,now.address,now.key,flag('--reasoning'),JSON.stringify({gateway_runtime:{provider:'custom',base_url:now.address}}));}
    const command=/^\/(model|reasoning) (.+)$/.exec(said);
    if(command){
     if(state.confirms)return end('This conversation is long. Confirm the change first.');
@@ -178,4 +178,22 @@ test('a store that cannot be read counts as a conversation that exists; no store
  assert.equal(keptConversation(s.home,'x').provider,'');
  // A damaged record of ours is read as none, never as an error in the chat.
  fs.writeFileSync(s.brainFile,'{"cut');s.connect('model/a');assert.deepEqual(chatBrain({home:s.home,file:s.brainFile}).plan('new').commands,[]);
+});
+
+test('where the assistant has another AI than Settings, a picked model is asked of the one it belongs to, or the chat says why not',async t=>{
+ const {connect,agent,calls,state,dir}=setup(t),ask=agent();connect('own','https://own.example/v1','own-key');
+ fs.writeFileSync(path.join(dir,'provider.json'),JSON.stringify({url:'https://settings.example/v1/chat/completions',key:'settings-key',model:'small'}));
+ assert.equal((await ask({message:'One',conversation_id:'c'})).reply,'own https://own.example/v1 own-key');
+ // The running assistant never sees this child's key: said once, in words that help, and the chat goes on where it was.
+ let before=calls.length;
+ await assert.rejects(ask({message:'Two',conversation_id:'c',model:'large'}),{message:OTHER_AI('large','own')});
+ assert.equal(calls.length,before+1);
+ assert.equal((await ask({message:'Three',conversation_id:'c'})).reply,'own https://own.example/v1 own-key');
+ // One that answers in the child itself uses it, in a conversation of its own, and comes back.
+ state.direct=true;
+ assert.equal((await ask({message:'Four',conversation_id:'c',model:'large'})).reply,'large https://settings.example/v1 settings-key');
+ before=calls.length;
+ assert.equal((await ask({message:'Five',conversation_id:'c',model:'large'})).reply,'large https://settings.example/v1 settings-key');
+ assert.equal(calls.length,before+1,'the second message with the same pick begins nothing anew');
+ assert.equal((await ask({message:'Six',conversation_id:'c'})).reply,'own https://own.example/v1 own-key');
 });

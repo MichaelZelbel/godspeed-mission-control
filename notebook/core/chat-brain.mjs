@@ -68,9 +68,10 @@ export function chatBrain({home,file}){
   // `commands` come first when only the model or the effort changed, and `stayed` says afterwards
   // whether the assistant left the model as it was: it refuses politely (a very long conversation wants
   // a confirmation first), so its answer is no proof. `fresh` is the conversation to begin instead then,
-  // or when this one cannot use its key any more; `known` whether this record had it.
-  plan(name,{model='',effort=''}={}){
-   const ai=homeAI(home),last=read()[name],kept=last?null:keptConversation(home,name),part=last?.part||kept?.part||1;
+  // or when this one cannot use its key any more; `known` whether this record had it. `other` is the
+  // connection of a model picked from another AI than the home's, which makes a conversation of its own.
+  plan(name,{model='',effort='',other=null}={}){
+   const ai=other||homeAI(home),last=read()[name],kept=last?null:keptConversation(home,name),part=last?.part||kept?.part||1;
    const title=n=>n>1?name+'-'+n:name,told=n=>({ai:connection(ai),model:model||ai.model,effort,...(n>1?{part:n}:{})});
    const flags=[...(model?['--model',model]:[]),...(effort?['--reasoning',effort]:[])];
    if(!last&&!kept)return {title:name,now:told(1),flags,commands:[],known:true};
