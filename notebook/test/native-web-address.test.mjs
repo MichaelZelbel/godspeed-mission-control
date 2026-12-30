@@ -19,6 +19,7 @@ const text=file=>fs.readFileSync(file,'utf8');
 // The notebook's site, with the two places add-ons put files of their own (docs/full-version/
 // addon-model.md, "A web address for an add-on"): paths on the notebook's own address, handled
 // before its pages, and sites of their own.
+const LOG='\tlog {\n\t\tformat filter {\n\t\t\trequest>uri regexp "/shared-file/.*" "/shared-file/-"\n\t\t}\n\t}\n';
 const site=(address,port,folder='/etc/caddy/godspeed-addons')=>'# The Godspeed Mission Control notebook\'s web address. Its installer writes this file.\n'
   +address+' {\n\t# Paths add-ons add to this address, before the notebook\'s own pages: one file each, written by the add-on.\n\timport '+folder+'/paths/*.caddy\n'
   +'\treverse_proxy 127.0.0.1:'+port+'\n}\n\n'
@@ -33,7 +34,7 @@ test('an alternate notebook service gets web resources of its own while the defa
 test('the site hands every visit to the web door, and the installation\'s own Caddy has no admin endpoint',options,()=>{
   const result=sh('own_caddyfile srv1.example.com 47833');
   assert.equal(result.status,0,result.err);
-  assert.equal(result.out,'{\n\tadmin off\n}\n\n'+site('srv1.example.com','47833'));
+  assert.equal(result.out,'{\n\tadmin off\n'+LOG+'}\n\n'+site('srv1.example.com','47833'));
 });
 
 test('the web address runs Caddy as the notebook\'s account, which may open ports 80 and 443, with its certificates kept in the installation',options,()=>{
@@ -142,7 +143,7 @@ test('Godspeed\'s own Caddy reads the folder too, made once Caddy started with i
   assert.equal(fs.existsSync(dir+'/godspeed-addons'),false,'a Caddy that did not start reads no folder, so none is made');
   result=start();
   assert.equal(result.status,0,result.err);
-  assert.equal(text(dir+'/state/https/Caddyfile'),'{\n\tadmin off\n}\n\n'+site('srv1.example.com','47833',dir+'/godspeed-addons'));
+  assert.equal(text(dir+'/state/https/Caddyfile'),'{\n\tadmin off\n'+LOG+'}\n\n'+site('srv1.example.com','47833',dir+'/godspeed-addons'));
   assert.ok(fs.statSync(dir+'/godspeed-addons/paths').isDirectory());
   putAddonFiles(dir+'/godspeed-addons');
   for(const more of [{},{FAKE_RESTART:'1'}]){start(more);assertAddonFiles(dir+'/godspeed-addons');}
@@ -176,7 +177,7 @@ test('Caddy takes the notebook\'s site with the add-ons\' folder empty, and serv
   });
   await new Promise(r=>upstream.listen(notebook,'127.0.0.1',r));t.after(()=>upstream.close());
   // Only this machine answers: the test binds every site to 127.0.0.1.
-  const local=config=>config.replace('{\n\tadmin off\n}','{\n\tadmin off\n\tdefault_bind 127.0.0.1\n}');
+  const local=config=>config.replace('{\n\tadmin off\n','{\n\tadmin off\n\tdefault_bind 127.0.0.1\n');
   const own=sh('ADDON_SITES=$DIR/godspeed-addons; own_caddyfile "http://127.0.0.1:$WEB" "$UP"',{DIR:dir,WEB:String(web),UP:String(notebook)});
   assert.equal(own.status,0,own.err);
   fs.writeFileSync(dir+'/own.caddy',local(own.out));

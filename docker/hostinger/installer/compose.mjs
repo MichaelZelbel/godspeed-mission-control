@@ -32,7 +32,7 @@ export function composeFor(job, { origin, hostnameFile = '/etc/hostname', testin
   // Pass this server's TLS connection through it, including TLS-ALPN validation.
   // Its HTTP-01 resolver owns the HTTP challenge path, so Caddy uses TLS-ALPN.
   const tls = proxy === 'traefik' ? " '  tls {' '    issuer acme {' '      disable_http_challenge' '    }' '  }'" : '';
-  const caddy = lines => `printf '%s\\n' '{' '  admin off' '}' "$$h {"${tls} ${lines} '}' > /tmp/godspeed-Caddyfile; exec caddy run --adapter caddyfile --config /tmp/godspeed-Caddyfile`;
+  const caddy = lines => `printf '%s\\n' '{' '  admin off' '  log {' '    format filter {' '      request>uri regexp "/shared-file/.*" "/shared-file/-"' '    }' '  }' '}' "$$h {"${tls} ${lines} '}' > /tmp/godspeed-Caddyfile; exec caddy run --adapter caddyfile --config /tmp/godspeed-Caddyfile`;
   const selfProxy = coordinatorProxy ? `if [ "$$h" = ${shellQuote(endpoint.hostname)} ]; then ${caddy(`'  handle /godspeed-install* {' '    reverse_proxy ${coordinatorProxy}' '  }' '  handle {' '    reverse_proxy godspeed:47831' '  }'`)}; fi; ` : '';
   const serve = proxy === 'traefik' ? caddy("'  reverse_proxy godspeed:47831'") : 'exec caddy reverse-proxy --from "$$h" --to godspeed:47831';
   const hostScript = `h=$$(cat /run/godspeed-vps-hostname | tr -d '\\r\\n'); printf '%s' "$$h" | grep -Eq '^srv[0-9]+(\\.hstgr\\.cloud)?$$${testing ? '|^localhost$$' : ''}' || { echo 'Hostinger server address could not be detected' >&2; exit 1; }; case "$$h" in *.hstgr.cloud${testing ? '|localhost' : ''}) ;; *) h="$$h.hstgr.cloud";; esac; ${selfProxy}${serve}`;

@@ -371,7 +371,11 @@ site_text() {
 addon_folders() { as_root mkdir -p "$ADDON_SITES/paths" && as_root chmod 755 "$ADDON_SITES" "$ADDON_SITES/paths"; }
 # The whole configuration of the installation's own Caddy. It has no admin endpoint (a
 # change restarts it), so it never holds the port another Caddy's endpoint uses.
-own_caddyfile() { printf '{\n\tadmin off\n}\n\n'; site_text "$1" "$2" "${3:-}"; }
+# A link to a shared file carries its key in the address, so Caddy's own log (a download that
+# breaks off, a restart) writes it down as "/shared-file/-". Godspeed's own Caddy gets this
+# with every update, because its whole configuration is written again.
+CADDY_LOG_OPTIONS=$'\tlog {\n\t\tformat filter {\n\t\t\trequest>uri regexp "/shared-file/.*" "/shared-file/-"\n\t\t}\n\t}\n'
+own_caddyfile() { printf '{\n\tadmin off\n%s}\n\n' "$CADDY_LOG_OPTIONS"; site_text "$1" "$2" "${3:-}"; }
 
 https_unit_text() {
   printf '[Unit]\nDescription=Godspeed Mission Control web address\nWants=network-online.target\nAfter=network-online.target\n'
@@ -454,7 +458,7 @@ start_user_caddy() {
   caddy=$(install_caddy) || return 1
   mkdir -p "$state/https" "$(dirname "$unit")/default.target.wants" || return 1
   site_text "$1" "$GODSPEED_WEB_PORT" internal > "$SITE_FILE" || return 1
-  printf '{\n\tadmin off\n\tauto_https disable_redirects\n}\n\nimport %s\n' "$SITE_FILE" > "$state/https/Caddyfile" || return 1
+  printf '{\n\tadmin off\n\tauto_https disable_redirects\n%s}\n\nimport %s\n' "$CADDY_LOG_OPTIONS" "$SITE_FILE" > "$state/https/Caddyfile" || return 1
   https_user_unit_text "$caddy" > "$unit" || return 1
   ln -sf "../$HTTPS_SERVICE" "$(dirname "$unit")/default.target.wants/$HTTPS_SERVICE"
   systemctl --user daemon-reload >/dev/null 2>&1 \

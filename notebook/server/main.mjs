@@ -53,7 +53,8 @@ import {KEPT_FILE} from '../core/ai-failures.mjs';
 import {transcribeRecording} from '../core/dictation.mjs';
 import {durableRoots,durableFiles} from '../core/file-policy.mjs';
 import {watchTree} from '../core/watch-tree.mjs';
-import { WebAuth, safeReturn } from './web-auth.mjs';
+import { WebAuth, safeReturn, clientAddress, limitKey, trustedProxies } from './web-auth.mjs';
+import { SharedFiles } from '../core/shared-files.mjs';
 import { MenerioImport } from './menerio-import.mjs';
 import {TelegramConnection} from './telegram-connect.mjs';
 import {hermesSettingsFor,connectRoutineAI,disconnectRoutineAI,routineAIStatus,checkRoutineAI,baseAddress,askDirectly,connectPlanMain} from '../core/routine-ai.mjs';
@@ -561,6 +562,8 @@ export async function createService({ root, mediaRoot, host = '127.0.0.1', port 
     if(known&&acknowledged.state==='working')acknowledged.state=answer.state;
     return send(res,200,answer);
   }
+  const sharedProxies = trustedProxies();
+  const sharedFiles = new SharedFiles({ root, address: req => limitKey(clientAddress(req, sharedProxies)), stallMs: Number(process.env.GODSPEED_SHARED_FILE_STALL_MS) || undefined });
   uiRoot = path.resolve(uiRoot || fileURLToPath(new URL('../ui/dist', import.meta.url)));
   // The Host and Origin rules every door applies to a visit, the upgrade into an add-on's page included.
   const refusedVisit = (remote, req, route) => {
@@ -600,6 +603,8 @@ export async function createService({ root, mediaRoot, host = '127.0.0.1', port 
       // The page's own form must carry its origin (same-origin), and the code in
       // its address still never goes to another site.
       // An add-on's page (core/addon-pages.mjs) is reached only by a visit this door counts as signed in; an unsigned one learns nothing of which pages exist.
+      // A file an add-on offers under a link that ends (core/shared-files.mjs): no sign-in, the token in the address is the key.
+      if(route==='/shared-file'||route.startsWith('/shared-file/'))return await sharedFiles.serve(req,res,route.length>12?route:'/shared-file/');
       if(route==='/addons'||route.startsWith('/addons/')){
         if(!authorized(req,route)){
           if(req.method==='GET'||req.method==='HEAD'){res.writeHead(303,{Location:'/setup?next='+encodeURIComponent(route+url.search),'Cache-Control':'no-store'});return res.end();}

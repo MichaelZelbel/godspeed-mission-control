@@ -30,7 +30,7 @@ services:
     restart: unless-stopped
     entrypoint: ["/bin/sh", "-ec"]
     command:
-      - "h=$$(cat /run/godspeed-vps-hostname | tr -d '\\r\\n'); printf '%s' \"$$h\" | grep -Eq '^srv[0-9]+(\\.hstgr\\.cloud)?$$' || { echo 'Hostinger server address could not be detected' >&2; exit 1; }; case \"$$h\" in *.hstgr.cloud) ;; *) h=\"$$h.hstgr.cloud\";; esac; printf '%s\\n' '{' '  admin off' '}' \"$$h {\" '  tls {' '    issuer acme {' '      disable_http_challenge' '    }' '  }' '  reverse_proxy godspeed:47831' '}' > /tmp/godspeed-Caddyfile; exec caddy run --adapter caddyfile --config /tmp/godspeed-Caddyfile"
+      - "h=$$(cat /run/godspeed-vps-hostname | tr -d '\\r\\n'); printf '%s' \"$$h\" | grep -Eq '^srv[0-9]+(\\.hstgr\\.cloud)?$$' || { echo 'Hostinger server address could not be detected' >&2; exit 1; }; case \"$$h\" in *.hstgr.cloud) ;; *) h=\"$$h.hstgr.cloud\";; esac; printf '%s\\n' '{' '  admin off' '  log {' '    format filter {' '      request>uri regexp \"/shared-file/.*\" \"/shared-file/-\"' '    }' '  }' '}' \"$$h {\" '  tls {' '    issuer acme {' '      disable_http_challenge' '    }' '  }' '  reverse_proxy godspeed:47831' '}' > /tmp/godspeed-Caddyfile; exec caddy run --adapter caddyfile --config /tmp/godspeed-Caddyfile"
     expose: ["443"]
     labels:
       traefik.enable: "true"

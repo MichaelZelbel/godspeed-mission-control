@@ -374,6 +374,64 @@ updating Godspeed gives it its address. The one-line Docker server's Caddy runs 
 own and reads no such folder, and a computer has none. When Godspeed is uninstalled its Caddy stops
 reading the folder; the folder and the add-ons' files stay.
 
+## A file for somebody outside, under a link that ends
+
+An add-on can offer one file to a person who has no sign-in (a tax adviser, for the monthly
+package) under an address like `https://srv1.example.com/shared-file/<token>`. It works on both of
+the notebook's doors, answers `GET` and `HEAD`, and gives the file as a download with its own name.
+The add-on offers it by writing `.godspeed/addons/<add-on>/shares.json`:
+
+```json
+{"shares": [{"token_sha256": "<64 hex characters>", "path": "/absolute/path/to/package.zip",
+  "name": "package.zip", "sha256": "<64 hex characters, the fingerprint of the file>",
+  "expires_at": "2027-01-31T23:59:00Z"}]}
+```
+
+- **The token** is 32 random bytes from a secure source, written as base64url without padding (43
+  characters). Only its SHA-256 (`token_sha256`, lower-case hex) is written down; the token itself
+  goes into the link and nowhere else. A token that is not exactly 43 letters, digits, `-` and `_`
+  is refused.
+- **The link is the only key.** Whoever has it can download the file until it ends, so a file with
+  private content should have a password of its own (an encrypted zip).
+- **`expires_at`** is an ISO time with a zone (`Z` or `+01:00`), at most 90 days ahead. An entry
+  that is later, has no valid time or is already past is not served.
+- **`path`** is absolute, a regular file of at most 100 MB, with no link to it and no link or
+  junction in the folders on the way. **`sha256`** must be the fingerprint of the file as it is: a
+  file that changed after the entry was written is not served, so write the entry when the file is
+  final. `name` is what the downloader sees (slashes and other odd characters become `_`).
+- **Ending a link early** is taking its entry out of the list. The server reads the list on every
+  visit, so it ends at once. A list that is broken, over 1 MB or has a link in place of the file
+  silences that add-on's links only, and at most 1000 entries per add-on are read.
+- **Write the list safely** while the server reads: write the new list to a file next to it in the
+  same folder (`shares.json.tmp`), then rename it over `shares.json`. A rename is whole or not at
+  all, so the server never sees half a list. Write the file first, the entry after.
+
+Every refusal (never offered, ended, malformed, file missing or changed) is the same plain 404
+page, in about the same time. More than 30 wrong tokens in 10 minutes from one address (an IPv6
+address counts by its /64 block; behind Caddy the address Caddy reports) get a 429 for that address;
+nobody else is slowed, and a right token always works, whatever else came from its address. The answer is `Content-Disposition:
+attachment`, `application/zip` or `application/pdf` for those two endings and
+`application/octet-stream` otherwise, with `no-store`, `nosniff`, `noindex` and `Referrer-Policy:
+no-referrer`. A byte range works, and the answer carries `ETag: "<sha256 of the file>"`, so a broken
+download goes on (a `Range` with a different `If-Range` gets the whole file). A download is cut
+at once when the file changes while it is sent, when its entry is taken out or its day passes, and
+after a minute without progress.
+
+**Caddy's own log.** The link carries its key in the address, and Caddy's log writes the address
+of a download that breaks off. Godspeed's own Caddy (`godspeed-https`, and the Docker servers) is
+configured to write `/shared-file/-` instead; an update writes that configuration again, so an
+existing installation gets it with the next update (a Docker server when its start file is
+written again). The server's own Caddy (`caddy.service`) is not Godspeed's to change: its owner
+who wants the same adds to the global options of the Caddyfile
+`log { format filter { request>uri regexp "/shared-file/.*" "/shared-file/-" } }`. Until then that
+log may hold working links. Neither the token nor the path is
+written to a log or an answer.
+
+**The web address to build the link from** is the environment variable `GODSPEED_WEB_ADDRESS` (the
+whole `https://host[:port]`, set by the Linux installer and the Docker server; an add-on's page process inherits it, while a
+program started another way, such as cron, may not have it). When it is empty the notebook has no public address (a computer), so
+make no link and say so.
+
 ## A page through the notebook
 
 An add-on's page needs no administrator step and works the same on a Linux server, Windows, a Mac and Docker: the notebook runs it and opens it for you. The add-on writes `.godspeed/addons/<id>/page.json`:
