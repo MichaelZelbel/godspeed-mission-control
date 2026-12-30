@@ -443,7 +443,7 @@ const MARKS=/(?:\s*(?:\[\d+\]|\([^()]*\)))+\s*$/;
 // finding or a cut can take its heading, an entry or the whole list out of a brief whose lines still carry
 // "[n]" tags, and a reviewer can rewrite the heading into another spelling or language. settleSources puts it
 // right from what the brief really cites: every entry kept or rebuilt only for a tag that stands in the
-// body and names a link that was read (links), once each, under the one heading of the brief's own
+// body and names a link that was read (links), one for each number, under the one heading of the brief's own
 // language, after the body and before the reply hint. A brief with no tag gets no list.
 const headingKey=line=>String(line).trim().replace(/^[#>\s*_]+/,'').replace(/[\s*_:\uFF1A]+$/,'').trim().toLocaleLowerCase();
 const SOURCE_HEADINGS=new Set(Object.values(wordTable['label.sources']||{}).map(headingKey).filter(Boolean));
@@ -467,11 +467,11 @@ export function settleSources(text,links,sourcesLabel,{reply=''}={}){
   rest.push(line);
  }
  const tags=new Set();for(const line of rest)for(const m of line.matchAll(/\[(\d+)\]/g))tags.add(Number(m[1]));
- const entries=[],urls=new Set();
+ const entries=[];
  for(const n of [...tags].sort((a,b)=>a-b)){
-  const link=byN.get(n);if(!link||urls.has(link.url))continue;
+  const link=byN.get(n);if(!link)continue;
   const line=found.get(n)||plainEntry(link);if(!line)continue;
-  urls.add(link.url);entries.push(line);
+  entries.push(line);
  }
  if(!removed&&!entries.length)return original;
  const body=rest.join('\n').replace(/\n{3,}/g,'\n\n');

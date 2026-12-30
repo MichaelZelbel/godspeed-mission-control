@@ -54,6 +54,9 @@ test('a heading taken out leaves its entries under a new one; a list in the midd
  assert.equal(settleSources(middle,[A,B],'Sources',opts),'First. [1]\n\nSecond. [2]\n\nSources:\n[1] Fictional A, '+A.url+'\n[2] b.invalid, '+B.url+'\n\n'+HINT);
  const twice='First. [1]\n\nSources:\n[1] Fictional A, '+A.url+'\n\nSources:\n[1] Fictional A, '+A.url+'\n[1] Fictional A again, '+A.url;
  assert.equal(settleSources(twice,[A],'Sources',opts),'First. [1]\n\nSources:\n[1] Fictional A, '+A.url);
+ // A story brought back later can name the same page under a new number: each number in the text keeps its line.
+ const again={...A,n:3};
+ assert.equal(settleSources('First. [1] Later. [3]',[A,again],'Sources',opts),'First. [1] Later. [3]\n\nSources:\n[1] '+new URL(A.url).hostname.replace(/^www\./,'')+', '+A.url+'\n[3] '+new URL(A.url).hostname.replace(/^www\./,'')+', '+A.url);
 });
 
 test('givenLinks with the settling keeps the links of the tags that stand, even when the list was lost',()=>{
