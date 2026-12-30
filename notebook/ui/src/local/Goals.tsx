@@ -203,7 +203,9 @@ export default function Goals(){
   const qc=useQueryClient(),[busy,setBusy]=useState(false),[error,setError]=useState(''),[saved,setSaved]=useState(''),[scope,setScope]=useState('');
   const overview=useQuery({queryKey:['goals-overview'],queryFn:()=>request('goals/overview') as Promise<Overview>,refetchInterval:30000});
   const lock=useRef(false);
-  const operation=async(input:any)=>{if(lock.current)return false;lock.current=true;setScope(typeof input?.id==='string'?input.id:'');setBusy(true);setError('');setSaved('');try{await request('functions/personal-operation',input);setSaved(input.type==='goal-reading'?'Saved as this week\'s number.':'Saved.');await qc.invalidateQueries({queryKey:['goals-overview']});return true;}catch(e:any){setError(e.message);return false;}finally{lock.current=false;setBusy(false);}};
+  const operation=async(input:any)=>{if(lock.current)return false;lock.current=true;setScope(typeof input?.id==='string'?input.id:'');setBusy(true);setError('');setSaved('');try{const seen=input?.type==='goal-change'?overview.data?.goals.find(g=>g.id===input.id)?._hash:undefined;await request('functions/personal-operation',seen&&!input.expected?{...input,expected:seen}:input);setSaved(input.type==='goal-reading'?'Saved as this week\'s number.':'Saved.');await qc.invalidateQueries({queryKey:['goals-overview']});return true;}catch(e:any){setError(e.message);
+    // A refused change (the goal was changed elsewhere) shows the goal as it is now, so the next try names its current version.
+    await qc.invalidateQueries({queryKey:['goals-overview']}).catch(()=>{});return false;}finally{lock.current=false;setBusy(false);}};
   const first=async(goal:string)=>{setScope('');setBusy(true);setError('');try{await request('setup',{goal,timezone:Intl.DateTimeFormat().resolvedOptions().timeZone,delivery:'notebook'});await qc.invalidateQueries();return true;}catch(e:any){setError(e.message);return false;}finally{setBusy(false);}};
   const data=overview.data;
   const order=(g:Goal)=>['adopted','provisional','paused','achieved','retired'].indexOf(g.status);

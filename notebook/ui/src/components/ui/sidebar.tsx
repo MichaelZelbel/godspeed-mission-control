@@ -455,7 +455,10 @@ const SidebarMenuButton = React.forwardRef<
     />
   );
 
-  if (!tooltip) {
+  // On a phone the tooltip is never shown (hidden below), but its content is still mounted on focus and removed on
+  // blur inside the list item, and the sheet that holds the menu takes that removal for lost focus and puts the focus
+  // on itself: Tab then never left "Dashboard" (#1220). A tooltip that cannot show is not mounted.
+  if (!tooltip || isMobile) {
     return button;
   }
 

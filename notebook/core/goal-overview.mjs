@@ -51,7 +51,9 @@ export function goalOverview({store,query,now=new Date()}){
   decision:decision?{day:decision.day,today:decision.day===today,finished:!decision.standin,for_you:sectionOf(decision.text,'For you today'),scoreboard:sectionOf(decision.text,'Scoreboard'),next:sectionOf(decision.text,'Next decision')}:null,
   routines:routineTimes(store,query),
   going_out:going.map(g=>({n:g.n,id:g.id,what:g.what,goal:g.goal,at:g.at,shown:!!g.announced})),
-  goals:goals.map(g=>({...g,
+  // The version of each goal the page is showing: a change from the page names it, so a goal changed
+  // elsewhere in the meantime is refused and kept for review instead of being written over unseen.
+  goals:goals.map(g=>({...g,_hash:store.get("goals",g.id)?._hash,
    bets:g.bets.map(b=>({...b,what:byId.get(b.work)?.what||b.title||''})),
    decision:decision?sectionOf(decision.text,g.id):'',
    work:work.filter(w=>w.goal===g.id).sort((a,b)=>String(b.filed).localeCompare(String(a.filed))||b.id.localeCompare(a.id)),
