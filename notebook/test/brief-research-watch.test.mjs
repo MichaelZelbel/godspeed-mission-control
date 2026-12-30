@@ -149,6 +149,14 @@ test('text and links of a finding are plain: markup, scripts and other addresses
  const only=openFindings(env.root).find(f=>f.id==='C');assert.equal(only.link,'https://ok.example.invalid/c');
 });
 
+test('a useful finding from months before the brief read these files is no news; an urgent one that is still open is',t=>{
+ const env=workspace(t),aged=(id,priority,day)=>record(id,priority,'open','Fictional '+id+'.','https://'+id+'.example.invalid').replace('2026-12-01',day);
+ watches(env.root,{findings:[aged('old-useful','useful','2026-08-01'),aged('old-urgent','urgent','2026-08-01'),aged('new-useful','useful','2026-11-30'),aged('no-day','useful','some time ago')].join('\n')});
+ assert.deepEqual(findingsForBrief(env.root,{today:'2026-12-09'}).map(f=>f.id),['old-urgent','new-useful']);
+ markFindingsTold(env.root,findingsForBrief(env.root,{today:'2026-12-09'}),'2026-12-09');
+ assert.deepEqual(findingsForBrief(env.root,{today:'2026-12-10'}).map(f=>f.id),['no-day'],'one without a readable day counts as new, once');
+});
+
 test('the findings file is read in whatever form the AI wrote it',()=>{
  const records=[
   ['bullets with bold keys','- **id**: F-1\n- **priority**: urgent\n- **state**: open\n- **source**: https://a.example.invalid\n- **text**: Fictional one.\n'],

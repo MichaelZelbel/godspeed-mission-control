@@ -20,6 +20,8 @@
 // never as "no change". Paused watches say nothing, background findings say nothing, resolved ones say
 // nothing, and a morning with nothing new says nothing. An urgent finding or an unread source that
 // stays open is told again once a week (so it is not forgotten), the urgent one as "still open".
+// A useful finding first seen more than NEW_DAYS ago is no news: someone who kept watches for months
+// before the brief read them gets this fortnight's, not the whole pile two a morning.
 //
 // THE FILES ARE TEXT AN AI WROTE FROM OTHER PEOPLE'S PAGES. The recipe asks for "a list of records";
 // its exact Markdown varies, so the reader is tolerant (bulleted `key: value` records, a heading per
@@ -33,7 +35,7 @@ import {atomic,hash} from './records/store.mjs';
 import {makeItem} from './brief-items.mjs';
 import {words} from './brief-words.mjs';
 
-export const MAX_BYTES=256*1024,MAX_WATCHES=30,MAX_RECORDS=200,MAX_LINES=2,TEXT_LIMIT=280,REMIND_DAYS=7,KEEP_TOLD=400;
+export const MAX_BYTES=256*1024,MAX_WATCHES=30,MAX_RECORDS=200,MAX_LINES=2,TEXT_LIMIT=280,REMIND_DAYS=7,NEW_DAYS=14,KEEP_TOLD=400;
 const MODES=process.platform!=='win32';
 const NAME=/^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/;
 const DAY=/^\d{4}-\d{2}-\d{2}$/;
@@ -61,7 +63,7 @@ export function watchStatus(text){
 const ALIASES={
  id:['id','finding_id','finding'],priority:['priority','urgency'],state:['state','status'],
  text:['text','claim','summary','description','what','plain_text','title'],source:['source','sources','source_url','url','link'],
- kind:['kind','type','category'],
+ kind:['kind','type','category'],first_seen:['first_seen'],
 };
 const KNOWN=new Set(Object.values(ALIASES).flat());
 const URL_IN=/https?:\/\/[^\s<>"'`)\]]+/gi;
@@ -105,7 +107,7 @@ export function parseFindings(markdown){
   const id=named||fromHeading;
   const headText=heading&&fromHeading&&heading.length>fromHeading.length?heading.slice(fromHeading.length).replace(/^\s*[:\u2013\u2014-]\s*/,''):'';
   const word=value=>clean(value).toLowerCase().split(/[\s,;/]/)[0];
-  return {id,priority:word(firstOf(raw,'priority')),state:word(firstOf(raw,'state')),text:clean(firstOf(raw,'text'))||headText,source:String(firstOf(raw,'source')),kind:clean(firstOf(raw,'kind'))};
+  return {id,priority:word(firstOf(raw,'priority')),state:word(firstOf(raw,'state')),text:clean(firstOf(raw,'text'))||headText,source:String(firstOf(raw,'source')),kind:clean(firstOf(raw,'kind')),first_seen:clean(firstOf(raw,'first_seen')).slice(0,10)};
  });
 }
 
@@ -137,7 +139,7 @@ export function openFindings(root){
    if(!item)continue;
    const text=item.what.length>TEXT_LIMIT?item.what.slice(0,TEXT_LIMIT).replace(/\s+\S*$/,'')+'...':item.what;
    const kind=unread?'unread':record.priority;
-   out.push({key:name+'/'+record.id.slice(0,80),sig:hash([kind,text,item.link]),watch:name,id:record.id,kind,priority:record.priority,text,link:item.link});
+   out.push({key:name+'/'+record.id.slice(0,80),sig:hash([kind,text,item.link]),watch:name,id:record.id,kind,priority:record.priority,text,link:item.link,first_seen:record.first_seen});
   }
  }
  return out;
@@ -154,6 +156,7 @@ export function findingsForBrief(root,{today}){
  const told=readTold(root),fresh=[],again=[];
  for(const f of openFindings(root)){
   const was=told[f.key];
+  if(!was&&f.kind==='useful'&&DAY.test(f.first_seen)&&daysBetween(f.first_seen,today)>NEW_DAYS)continue;
   if(!was||was.sig!==f.sig)fresh.push({...f,mode:f.kind,rank:f.kind==='urgent'?0:f.kind==='unread'?1:2});
   else if((f.kind==='urgent'||f.kind==='unread')&&DAY.test(String(was.day))&&daysBetween(was.day,today)>=REMIND_DAYS)again.push({...f,mode:f.kind==='urgent'?'still-open':'unread',rank:3});
  }
