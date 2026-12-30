@@ -355,7 +355,7 @@ mc-search --limit 3 --json invoice reminder
   your mission control its own address (Chapter 31). Gmail (Chapter 32) is connected when you ask your
   assistant *Connect Gmail for me*: the mission control fetches Himalaya 2.1.0 (pinned by its SHA-256 in
   `mc-mail-himalaya.json`), and you type a Google app password in a window of your own
-  computer, never in a chat. Then any assistant on that computer can search, read a message and
+  computer, never in a chat. Then any assistant on that computer can search, read a message, save its attachments on that computer and
   save a new draft in Gmail without asking again. Your mission control sends nothing: you press Send in
   Gmail. Every message is handed over marked as untrusted text. What it cannot do: stop an
   assistant that has full control of your computer from misusing the app password

@@ -67,6 +67,41 @@ function envelope(raw) {
   return `(${nstr(h.date)} ${nstr(h.subject)} ${addrs(h.from)} ${addrs(h.from)} ${addrs(h["reply-to"] || h.from)} ${addrs(h.to)} ${addrs(h.cc)} NIL ${nstr(h["in-reply-to"])} ${nstr(h["message-id"])})`;
 }
 
+
+// BODYSTRUCTURE of a raw message, enough for what Himalaya asks with --structure: the type, the
+// parameters, the disposition and the size of each part, and for a multipart its parts. A message
+// inside a message gets its own envelope and structure, as the protocol says.
+function splitPart(raw) {
+  const m = raw.match(/\r?\n\r?\n/);
+  const cut = m ? m.index : raw.length;
+  return { head: raw.slice(0, cut), body: m ? raw.slice(cut + m[0].length) : "" };
+}
+function paramsOf(v) {
+  const out = [];
+  for (const m of String(v || "").matchAll(/;\s*([A-Za-z0-9*_-]+)=(?:"([^"]*)"|([^;\s]*))/g)) out.push([m[1].toUpperCase(), m[2] !== undefined ? m[2] : m[3]]);
+  return out;
+}
+const plist = ps => ps.length ? "(" + ps.map(([k, v]) => `${q(k)} ${q(v)}`).join(" ") + ")" : "NIL";
+function structure(raw) {
+  const { head, body } = splitPart(raw);
+  const h = headersOf(head + "\r\n\r\n");
+  const ct = h["content-type"] || "text/plain; charset=us-ascii";
+  const [type, sub] = ct.split(";")[0].trim().toUpperCase().split("/");
+  const ps = paramsOf(ct);
+  const dispHeader = h["content-disposition"];
+  const disp = dispHeader ? `(${q(dispHeader.split(";")[0].trim().toUpperCase())} ${plist(paramsOf(dispHeader))})` : "NIL";
+  if (type === "MULTIPART") {
+    const b = (ps.find(x => x[0] === "BOUNDARY") || [0, ""])[1];
+    const chunks = body.split(new RegExp("\\r?\\n?--" + b.replace(/[.*+?^${}()|[\]\\]/g, "\\$&") + "(?:--)?[ \\t]*(?:\\r?\\n|$)")).slice(1).filter(c => c.trim());
+    return `(${chunks.map(structure).join("")} ${q(sub)} ${plist(ps)} ${disp} NIL NIL)`;
+  }
+  const enc = (h["content-transfer-encoding"] || "7bit").toUpperCase();
+  const size = Buffer.byteLength(body);
+  const lines = body.split("\n").length;
+  if (type === "MESSAGE" && sub === "RFC822") return `(${q(type)} ${q(sub)} ${plist(ps)} NIL NIL ${q(enc)} ${size} ${envelope(body)} ${structure(body)} ${lines} NIL ${disp} NIL NIL)`;
+  return `(${q(type)} ${q(sub)} ${plist(ps)} NIL NIL ${q(enc)} ${size}${type === "TEXT" ? " " + lines : ""} NIL ${disp} NIL NIL)`;
+}
+
 // IMAP SEARCH keys, the ones the mission control's calls produce: parentheses, OR, NOT, header and text
 // matches, flags and sent dates. Text matching is on the raw message, as a server's would be
 // before decoding; that is enough for the ASCII words the tests use.
@@ -218,6 +253,7 @@ function start(opts = {}) {
           if (/INTERNALDATE/.test(items)) bits.push('INTERNALDATE "21-Sep-2026 08:00:00 +0000"');
           if (/RFC822\.SIZE/.test(items)) bits.push(`RFC822.SIZE ${Buffer.byteLength(m.raw)}`);
           if (/ENVELOPE/.test(items)) bits.push(`ENVELOPE ${envelope(m.raw)}`);
+          if (/BODYSTRUCTURE/.test(items)) bits.push(`BODYSTRUCTURE ${structure(m.raw)}`);
           if (/BODY\.PEEK\[\]|BODY\[\]|RFC822(?!\.)/.test(items)) {
             if (!/PEEK/.test(items)) { if (!m.flags.includes("\\Seen")) m.flags.push("\\Seen"); }
             const bytes = Buffer.from(m.raw, "utf8");
