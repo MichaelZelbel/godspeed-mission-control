@@ -195,6 +195,14 @@ export function configList(value){
  return [text.replace(/^["']|["']$/g,'')].filter(Boolean);
 }
 
+// The plugins the owner switched off, read with the YAML reader (a comment after an entry, quoted
+// keys, a list over several lines are all fine). A file that is not valid YAML throws: it says nothing.
+export function disabledPlugins(text){
+ const doc=parseDocument(String(text||'').replace(/^\uFEFF/,''),{uniqueKeys:false,merge:true});
+ if(doc.errors.length)throw Error('Could not read the Hermes configuration.');
+ return configList(doc.toJS()?.plugins?.disabled);
+}
+
 // Settings and installer writers take the same lock before reading the profile.
 export function withHermesConfigLock(file,fn) {
  fs.mkdirSync(path.dirname(file),{recursive:true});

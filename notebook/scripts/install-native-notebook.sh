@@ -268,6 +268,21 @@ fetch("http://127.0.0.1:"+port+"/health").then(r=>r.ok?r.json():Promise.reject()
   return 1
 }
 
+# The installation stopped after the running notebook was stopped and before the new one was switched
+# in: start the one that ran before, and say it runs again only once it answers.
+undo_stop() {
+  local status=$1
+  if [ "$status" -ne 0 ] && [ -n "$stopped" ] && [ -z "$switched" ]; then
+    echo "The installation stopped, so the notebook that ran before is being started again." >&2
+    if [ "$stopped" = system ]; then as_root systemctl start "$SERVICE" >/dev/null 2>&1 || true; elif [ "$stopped" = launchd ]; then launch_start || true; else systemctl --user start "$SERVICE" >/dev/null 2>&1 || true; fi
+    if answers; then
+      echo "The notebook that ran before is running again." >&2
+    else
+      echo "The notebook that ran before did not answer after it was started again. Start it by hand: '$node' '$state/start.mjs'" >&2
+    fi
+  fi
+}
+
 # A re-run keeps the settings the installation ran with until now, which start.mjs
 # holds: above all the machine's name, since the one named owner runs the routines.
 # Until 6 October 2026 a re-run without GODSPEED_DEVICE renamed a server called
@@ -748,7 +763,7 @@ fi
 # that ran before again if the installation stops before it is switched over.
 stopped=""
 switched=""
-trap 'status=$?; if [ "$status" -ne 0 ] && [ -n "$stopped" ] && [ -z "$switched" ]; then echo "The installation stopped, so the notebook that ran before is started again." >&2; if [ "$stopped" = system ]; then as_root systemctl start "$SERVICE" >/dev/null 2>&1 || true; elif [ "$stopped" = launchd ]; then launch_start || true; else systemctl --user start "$SERVICE" >/dev/null 2>&1 || true; fi; fi' EXIT
+trap 'undo_stop $?' EXIT
 # A unit whose file is here is stopped even when it is not running at this moment: one
 # that keeps failing restarts every few seconds and could start in the middle of this.
 if [ "$mode" = switch ]; then
