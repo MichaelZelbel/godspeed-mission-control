@@ -32,16 +32,17 @@ export const CHAT_HEALTH_WORDS={
 };
 const BELL_TITLES={'no-notebook':'Your assistant has no notebook tools',down:'Your Telegram chat is not answering','not-ours':'Your Telegram chat runs on a Hermes copy Godspeed does not own','parts-behind':'Hermes on this server is missing parts it needs'};
 
-// Whether the assistant's configuration gives it this notebook's tools (#1571): a `notebook` entry
-// that points at an address on this computer. A missing entry, the retired hosted notebook, or an
-// address that names a variable nobody set leaves the chat with no notebook tools, and it answers
-// quietly without the notebook. Read from the file, so no log needs to be read.
+// The notebook entry of an assistant that can reach no notebook (#1571): the retired hosted one, whose
+// key nobody has any more. wire-assistant.mjs replaces exactly this entry and leaves any other address,
+// which the owner chose themselves (the notebook of another computer, for example).
+export const retiredNotebook=(entry,url='')=>/^https?:\/\/([^/:@]+\.)?menerio\.com(?=[:/]|$)/i.test(url)||/MENERIO_API_KEY/.test(entry||'');
+// Whether the assistant's configuration gives it no notebook tools at all: no `notebook` entry, or the
+// retired one. The chat then answers quietly without the notebook. Read from the file, not from a log.
 export function notebookToolMissing(home){
  let text;try{text=fs.readFileSync(path.join(home,'config.yaml'),'utf8');}catch{return false;}
- const entry=text.match(/^  notebook:[ \t]*\r?\n(?:[ \t]{4,}[^\n]*\r?\n?)*/m)?.[0];
- if(!entry)return true;
- const url=entry.match(/^[ \t]+url:[ \t]*["']?([^\s"'#]+)/m)?.[1];
- return !url||!/^https?:\/\/(127\.0\.0\.1|localhost)[:/]/i.test(url);
+ if(!/^[ \t]+["']?notebook["']?[ \t]*:/m.test(text))return true;
+ const entry=text.match(/^  notebook:[ \t]*\r?\n(?:[ \t]{4,}[^\n]*(?:\r?\n|$))*/m)?.[0];
+ return Boolean(entry)&&retiredNotebook(entry,entry.match(/^[ \t]+url:[ \t]*["']?([^\s"'#]+)/m)?.[1]);
 }
 
 export function readChatHealth(store){

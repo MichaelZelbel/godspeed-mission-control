@@ -13,6 +13,7 @@ import {personaOf} from '../core/persona.mjs';
 import {syncSoul,readExtra} from '../core/assistant-soul.mjs';
 import {installModelCommand} from './install-model-command.mjs';
 import {noteHermesMet} from '../core/starting-routines.mjs';
+import {retiredNotebook} from '../core/chat-health.mjs';
 import {keepOutOfGit} from '../core/first-commit.mjs';
 import {godspeedVoiceSettings,automaticTranscriptionLanguage,noteLocalTranscriptionCapability,renewElevenLabsCommand,chatVoiceDefaults,ownerChats} from '../core/voice-replies.mjs';
 import {enabledGodspeedPlugins} from '../core/godspeed-plugins.mjs';
@@ -259,7 +260,7 @@ const {selection,text}=withHermesConfigLock(file,()=>{
    const entry=text.match(/^  notebook:[ \t]*\r?\n(?:[ \t]{4,}[^\n]*\r?\n)*/m)?.[0];
    const entryUrl=entry?.match(/^[ \t]+url:[ \t]*["']?([^\s"'#]+)/m)?.[1];
    if(entry&&entryUrl&&!/^https?:\/\/(127\.0\.0\.1|localhost)(:\d+)?\//i.test(entryUrl+'/')){
-     if(/^https?:\/\/([^/:@]+\.)?menerio\.com(?=[:/]|$)/i.test(entryUrl)||/MENERIO_API_KEY/.test(entry)){
+     if(retiredNotebook(entry,entryUrl)){
        const copies=path.join(store.state,'backups');fs.mkdirSync(copies,{recursive:true});
        const copy=path.join(copies,'config-before-notebook-wiring-'+new Date().toISOString().replace(/[:.]/g,'-')+'.yaml');
        atomic(copy,fs.readFileSync(file,'utf8'),{mode:0o600});
