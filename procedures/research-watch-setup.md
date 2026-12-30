@@ -71,7 +71,7 @@ question keeps its weekly pace unless a failure calls for an earlier retry
 
 ## Step 4: findings in the morning brief
 
-Do this only on a mission control without `godspeed-brief` (a server's morning job). Where that command exists, the notebook's own briefing is delivered and ignores the recipe, so editing it changes nothing the person receives; skip this and leave the recipe as it is.
+Where `godspeed-brief` exists, the notebook's own brief already reads each active watch's `findings.md` (it tells at most two new or changed urgent or useful findings and every unread source, once each) and you need do nothing. Do this only on a mission control without `godspeed-brief` (a server's morning job). Where that command exists, the notebook's own briefing is delivered and ignores the recipe, so editing it changes nothing the person receives; skip this and leave the recipe as it is.
 
 ```
 Only where `godspeed-brief` does not exist, update skills/morning-brief/SKILL.md to read each active watch's requirements.md, findings.md and latest log lines. Add a Research section after the normal body.
