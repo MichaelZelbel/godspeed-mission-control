@@ -214,10 +214,12 @@ describe("An add-on's page", () => {
   describe("a stopped draft and a fresh reading of the page", () => {
     async function conflicted() {
       let serverText = "Old words.";
+      let serverBinding = binding;
       const calls = stub((c) => {
         if (!c.url.endsWith("/field")) {
           const fresh = structuredClone(page);
           fresh.parts[0].value = serverText;
+          fresh.parts[0].binding = serverBinding;
           return { data: fresh };
         }
         if (c.body.base === "Old words." && serverText !== "Old words.") return { status: 409, data: { state: "conflict", current: serverText } };
@@ -229,7 +231,7 @@ describe("An add-on's page", () => {
       fireEvent.change(box, { target: { value: "Mine." } });
       fireEvent.blur(box);
       expect(await screen.findByText("Someone else.", undefined, WAIT)).toBeInTheDocument();
-      return { box, calls, setServer: (text: string) => { serverText = text; } };
+      return { box, calls, setServer: (text: string) => { serverText = text; }, setBinding: (next: string) => { serverBinding = next; } };
     }
 
     it("is saved as an ordinary change when the section is back to what the draft started from", async () => {
@@ -249,6 +251,53 @@ describe("An add-on's page", () => {
       await waitFor(() => expect(screen.queryByText("Someone else.")).toBeNull(), WAIT);
       expect(box).toHaveValue("Mine.");
       expect(calls.filter((c) => c.url.endsWith("/field"))).toHaveLength(1);
+    });
+
+    it("stays, with nothing saved, when the field now belongs to another note whose text is the draft's base", async () => {
+      const { box, calls, setServer, setBinding } = await conflicted();
+      setBinding("another-note-binding");
+      setServer("Old words.");
+      fireEvent.focus(window);
+      await new Promise((r) => setTimeout(r, 400));
+      expect(screen.getByRole("button", { name: "Keep mine" })).toBeVisible();
+      expect(screen.getByText("Someone else.")).toBeVisible();
+      expect(box).toHaveValue("Mine.");
+      expect(calls.filter((c) => c.url.endsWith("/field"))).toHaveLength(1);
+    });
+
+    it("keeps the draft and the message when another note holds the draft's own words", async () => {
+      const { box, calls, setServer, setBinding } = await conflicted();
+      setBinding("another-note-binding");
+      setServer("Mine.");
+      fireEvent.focus(window);
+      await new Promise((r) => setTimeout(r, 400));
+      expect(screen.getByRole("button", { name: "Keep mine" })).toBeVisible();
+      expect(box).toHaveValue("Mine.");
+      expect(calls.filter((c) => c.url.endsWith("/field"))).toHaveLength(1);
+    });
+
+    it("lets a list come back from a conflict when the section is back to what the draft started from", async () => {
+      let restored = false;
+      const calls = stub((c) => {
+        if (!c.url.endsWith("/field")) {
+          const fresh = structuredClone(page);
+          if (!restored) fresh.parts[1].items = ["tea", "jam"];
+          return { data: fresh };
+        }
+        if (!restored) return { status: 409, data: { state: "conflict", current: ["tea", "honey"], base: "* tea\n* honey" } };
+        return { data: { value: c.body.value } };
+      });
+      show();
+      const box = await screen.findByLabelText("Likes 2", undefined, WAIT);
+      fireEvent.change(box, { target: { value: "Mine" } });
+      fireEvent.blur(box);
+      await screen.findByRole("button", { name: "Keep mine" }, WAIT);
+      restored = true;
+      fireEvent.focus(window);
+      await waitFor(() => expect(screen.queryByRole("button", { name: "Keep mine" })).toBeNull(), WAIT);
+      await waitFor(() => expect(calls.filter((c) => c.url.endsWith("/field"))).toHaveLength(2), WAIT);
+      expect(calls.filter((c) => c.url.endsWith("/field"))[1].body.value).toEqual(["tea", "Mine"]);
+      expect(box).toHaveValue("Mine");
     });
 
     it("stays when the section holds yet other words", async () => {

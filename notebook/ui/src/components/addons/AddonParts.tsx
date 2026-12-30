@@ -126,7 +126,8 @@ function useField<T>(initial: T, save: (value: T, base: T | string, previous: T,
   // text is back to what it started from (an ordinary change again) and goes if the server holds the same words.
   useEffect(() => {
     const { value, base, conflict } = entry.snapshot;
-    if (!conflict || entry.busy) return;
+    // Only a page that still keeps this field in the note the draft was made for may end the conflict.
+    if (!conflict || entry.busy || binding !== base.binding) return;
     if (sameValue(initial, value)) {
       entry.blocked = false;
       publish({ conflict: null, value: initial, base: { value: initial, section, binding }, error: "" });
