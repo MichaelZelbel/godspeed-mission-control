@@ -6,7 +6,7 @@ import path from 'node:path';
 import {Store} from '../core/records/store.mjs';
 import {QueryService} from '../core/query.mjs';
 import {personalOperation} from '../core/personal-operations.mjs';
-import {currentHealth,PHONE_SOURCE} from '../core/health-inputs.mjs';
+import {currentHealth,PHONE_SOURCE,latestPerDayMetric} from '../core/health-inputs.mjs';
 import {healthFeedId,phoneFeedId} from '../core/health-feed-id.mjs';
 import {acceptUpload} from '../core/phone-health.mjs';
 import {jobExecutor} from '../core/runtime.mjs';
@@ -193,4 +193,14 @@ test('the Food settlement mapping points at number fields the Food schema really
   assert.equal(fields.get(foodField)?.type,'number',healthColumn+' settles from Food field '+foodField+', which must be a number field of the Food schema');
   assert.ok(Object.values(PHONE_SUM_METRICS).includes(healthColumn),healthColumn+' is a day column the phone also fills');
  }
+});
+
+test('a phone reading and a file reading written at the same moment: the phone wins, whatever the reading order',()=>{
+ const at='2026-12-01T07:00:00.000Z';
+ const phone={id:'p1',via:'phone-receiver',date_precision:'day',observed_on:'2026-11-30',metric:'steps',value:9000,updated_at:at};
+ const file={id:'f1',via:'file-import',date_precision:'day',observed_on:'2026-11-30',metric:'steps',value:8000,updated_at:at};
+ for(const rows of [[phone,file],[file,phone]])assert.deepEqual(latestPerDayMetric(rows).map(row=>row.id),['p1']);
+ // Written later still wins, from either side.
+ const newerFile={...file,updated_at:'2026-12-01T07:00:01.000Z'};
+ for(const rows of [[phone,newerFile],[newerFile,phone]])assert.deepEqual(latestPerDayMetric(rows).map(row=>row.id),['f1']);
 });

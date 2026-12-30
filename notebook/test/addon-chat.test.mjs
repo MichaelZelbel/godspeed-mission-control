@@ -829,7 +829,7 @@ test('a bare answer to a guided question can only draft its field and requires e
   assert.equal((await f.answer(async()=>answer('about'),{...scope,message:'Riga'})).proposal,undefined);
   const response={...scope,message:'Riga',walk_question:question.walkQuestion};
   assert.deepEqual(await f.answer(async()=>({reply:'Draft ready.',edit_intent:null,field_changes:[]}),response),
-    {reply:'I could not prepare a draft for this field. Try answering again or choose Draft.'});
+    {reply:'I could not prepare a draft for this field. Try answering again, or press Stop and then Lead me through to start again.'});
   assert.equal((await f.answer(async()=>answer('likes'),response)).proposal,undefined);
   assert.equal((await f.answer(()=>assert.fail('Question used for a different field'),{...response,field:'likes'})).proposal,undefined);
   const {proposal}=await f.answer(async({input})=>{
@@ -868,6 +868,7 @@ test('a guided question expires before reaching the model when visibility change
   f.store.save('notes',{id:f.likes.id,ai_visibility:'hidden'});
   const result=await f.answer(()=>assert.fail('Obsolete question reached the model'),{...scope,walk_question:walkQuestion,message:'Riga'});
   assert.equal(result.walkQuestionClosed,true);
+  assert.equal(result.reply,'That question expired. Press Stop, then Lead me through, to start again.');
   assert.match(result.reply,/expired/);
 });
 
@@ -1611,4 +1612,12 @@ test('an answer that fails its check says so and what to do, in the expected lan
   assert.match(retry,/Ask again/);
   assert.doesNotMatch(retry,/Could you ask that again/);
   assert.equal((await f.answer(()=>({reply:meetAnswer}),{field:'who',message:'Wen will ich treffen?'},()=>({...rejected,language:'de'}))).reply,germanRetry);
+});
+
+// A reply may only name controls the page really has: no control is called "Draft" (the guided walk
+// drafts by itself when a step opens), so the replies point to the buttons that exist.
+test('the chat never tells the person to use a control that the page does not have',()=>{
+ const chat=fs.readFileSync(new URL('../core/addon-chat.mjs',import.meta.url),'utf8'),page=fs.readFileSync(new URL('../ui/src/pages/AddonPage.tsx',import.meta.url),'utf8');
+ assert.doesNotMatch(chat,/(?:Use|choose|press) Draft/i);
+ for(const label of ['Lead me through','Stop'])assert.ok(page.includes('>'+label+'</Button>'),label+' is a button on the page');
 });

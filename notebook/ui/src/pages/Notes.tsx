@@ -832,7 +832,10 @@ export default function Notes() {
 
   return (
     <>
-    <div className={cn("flex",isMobile&&chatOpen?"min-h-[calc(100dvh-104px)] flex-col overflow-visible":"h-[calc(100dvh-104px)] overflow-hidden")}>
+    <div className={cn("flex",isMobile&&chatOpen?"min-h-[calc(100dvh-104px)] flex-col overflow-visible":"h-[calc(100dvh-104px)] overflow-hidden",
+      // A phone held sideways has under 500 px of height: toolbar and title left the note 32 to 85 px, so the
+      // page grows with its note and the page scrolls instead.
+      "[@media(max-height:500px)]:h-auto [@media(max-height:500px)]:min-h-[calc(100dvh-104px)] [@media(max-height:500px)]:overflow-visible")}>
       <SEOHead title="Notes - Godspeed Mission Control" noIndex />
 
 

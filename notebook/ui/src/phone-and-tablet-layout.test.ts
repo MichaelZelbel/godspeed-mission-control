@@ -272,6 +272,50 @@ describe("chat and search at phone and tablet widths", () => {
     }
   });
 
+  // A phone held sideways: the page a person writes in or reads gets the height below the header, the same way
+  // the person's details do (#1033). The note editor used to leave 32 to 85 px for the note, and a group's or
+  // a world entry's page 208 to 238 px, because the room kept for the chat button was taken off a window
+  // that has no height to spare.
+  describe("note, group and world pages on a phone held sideways", () => {
+    const SIDEWAYS_PAGES = [{ width: 740, height: 360 }, { width: 844, height: 390 }];
+    for (const viewport of SIDEWAYS_PAGES) {
+      it(`gives the note at least 150 px to write in at ${viewport.width}x${viewport.height}`, async () => {
+        const body = Array.from({ length: 40 }, (_, i) => `<p>Line ${i + 1} of a long sideways note.</p>`).join("");
+        const note = await notebook.query({ table: "notes", operation: "insert", values: { title: "Sideways note", content: body }, selection: "id", single: true });
+        await inPage({ viewport, isMobile: true, hasTouch: true }, `/dashboard/notes/${note.id}`, async (page) => {
+          await page.locator(".ProseMirror").first().waitFor(WAIT);
+          await settle(page);
+          const room = (await page.evaluate(`(() => {
+            const editor = document.querySelector(".ProseMirror");
+            let box = editor;
+            for (let e = editor.parentElement; e; e = e.parentElement) { const o = getComputedStyle(e).overflowY; if (o === "auto" || o === "scroll") { box = e; break; } }
+            return Math.round(Math.min(box.clientHeight, window.innerHeight - 56 - 24));
+          })()`)) as number;
+          expect(room).toBeGreaterThanOrEqual(150);
+        });
+      }, 120_000);
+
+      for (const kind of ["group", "world entry"] as const) {
+        it(`lets a ${kind} page use the whole height below the header at ${viewport.width}x${viewport.height}`, async () => {
+          let path: string;
+          if (kind === "group") {
+            const group = await notebook.query({ table: "contact_groups", operation: "insert", values: { name: "Sideways group", slug: "sideways-group" }, selection: "slug", single: true });
+            path = `/dashboard/groups/${group.slug}`;
+          } else {
+            const entity = await notebook.query({ table: "entities", operation: "insert", values: { entity_type: "place", name: "Sideways place" }, selection: "id", single: true });
+            path = `/dashboard/world/${entity.id}`;
+          }
+          await inPage({ viewport, isMobile: true, hasTouch: true }, path, async (page) => {
+            await page.getByText(kind === "group" ? "Sideways group" : "Sideways place").locator("visible=true").first().waitFor(WAIT);
+            await settle(page);
+            const main = (await page.evaluate(`(() => { const r = document.querySelector("main").getBoundingClientRect(); return { height: Math.round(r.height), bottom: Math.round(r.bottom), window: window.innerHeight }; })()`)) as { height: number; bottom: number; window: number };
+            expect(main.window - main.bottom, JSON.stringify(main)).toBeLessThanOrEqual(1);
+          });
+        }, 120_000);
+      }
+    }
+  });
+
   describe("the note panel with the sidebar open at 768 px", () => {
     const sidebarWidth = (page: Page) => page.evaluate(() => document.querySelector("[data-sidebar=sidebar]")!.getBoundingClientRect().width);
 

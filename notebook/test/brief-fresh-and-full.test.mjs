@@ -401,6 +401,11 @@ test('an area says nothing new mattered only when all its sources were read and,
   const text=sentNote(store,result).content;
   assert.doesNotMatch(text,/Nothing new in Fictional robots/,'a story was collected, and no AI judged it');
   assert.match(text,/Nothing new in Fictional gardens today that matters to you\./);
+  // The closing line says the feeds were read; the story is not shown, so the brief says that plainly
+  // instead of leaving it out silently.
+  assert.match(text,/Read: .*2 feeds/);
+  assert.match(text,/New items came in on Fictional robots, but with no AI to pick what matters to you, this brief shows none of them\./);
+  assert.doesNotMatch(text,/New items came in on Fictional gardens/);
   assertNoErrorSentence(text);
  }
 });

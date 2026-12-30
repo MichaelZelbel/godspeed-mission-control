@@ -69,11 +69,13 @@ interface AddEventDialogProps {
   editEvent?: EditMomentData | null;
   open?: boolean;
   onOpenChange?: (open: boolean) => void;
+  // People a NEW moment starts with (a person's own page passes that person); they can be taken out again.
+  defaultParticipantIds?: string[];
 }
 
 const AI_FALLBACK = "The suggestion could not be made. Try again.";
 
-export default function AddEventDialog({ people, onCreated, editEvent, open: controlledOpen, onOpenChange }: AddEventDialogProps) {
+export default function AddEventDialog({ people, onCreated, editEvent, open: controlledOpen, onOpenChange, defaultParticipantIds }: AddEventDialogProps) {
   const { user, session } = useAuth();
   const { toast } = useToast();
   const { checkCredits, providerConfigured, aiAvailability, refetch: refetchAIStatus } = useAICreditsGate();
@@ -82,6 +84,7 @@ export default function AddEventDialog({ people, onCreated, editEvent, open: con
   const open = isControlled ? controlledOpen : internalOpen;
   const setOpen = isControlled ? (onOpenChange || (() => {})) : setInternalOpen;
   const isEditMode = !!editEvent;
+  const defaultKey = (defaultParticipantIds ?? []).join(",");
   const today = format(new Date(), "yyyy-MM-dd");
 
   const [title, setTitle] = useState("");
@@ -162,14 +165,14 @@ export default function AddEventDialog({ people, onCreated, editEvent, open: con
       setImpactLevel(1);
       setConfDate(5);
       setConfTruth(5);
-      setMatchedPeople([]);
+      setMatchedPeople(defaultKey ? defaultKey.split(",") : []);
     }
     setFilled(filledOnOpen(editEvent));
     setSuggestedNewPeople([]);
     setSelectedNewPeople([]);
     setTypedNewPeople([]);
     setSuggestionApplied(false);
-  }, [open, editEvent, today]);
+  }, [open, editEvent, today, defaultKey]);
 
   // A suggestion fills only the fields the person has not filled in yet; it
   // used to replace them all, so a chosen start date became "yesterday".

@@ -130,10 +130,12 @@ export function SelfRecognitionSection() {
               </Badge>
             ))}
           </div>
-          <div className="flex gap-2">
-            <label htmlFor={newAliasId} className="sr-only">
+          <div className="space-y-1">
+            {/* Visible, like the labels of the other fields: a placeholder alone is gone once typing starts. */}
+            <label htmlFor={newAliasId} className="text-xs text-muted-foreground">
               Add a nickname
             </label>
+          <div className="flex gap-2">
             <Input
               id={newAliasId}
               placeholder="Add a nickname"
@@ -153,6 +155,7 @@ export function SelfRecognitionSection() {
             >
               <Plus className="h-4 w-4" aria-hidden="true" />
             </Button>
+          </div>
           </div>
           <p className="text-[11px] text-muted-foreground">
             When a name could refer to you or a contact (e.g. another "Sam"), we'll ask you in the Review Queue instead of guessing.

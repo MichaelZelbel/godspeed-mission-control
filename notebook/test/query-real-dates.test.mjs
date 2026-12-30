@@ -33,7 +33,7 @@ test('a moment, a collection item, a tracker row and a fact refuse each date tha
     await refused(base,'claims',{values:{attribute:'favourite',value:'tea',valid_from:value}},'valid_from',value);
     await refused(base,'claims',{values:{attribute:'favourite',value:'tea',valid_to:value}},'valid_to',value);
     await refused(base,'claims',{values:{subject_type:'entity',subject_id:'e1',attribute:'founded',value:'x',valid_from:value}},'valid_from',value);
-    for(const attribute of ['date-of-birth','birthday'])await refused(base,'claims',{values:{attribute,value}},'value',value);
+    for(const attribute of ['date-of-birth','birthday'])await refused(base,'claims',{values:{attribute,value}},'birthday',value);
   }
 }));
 
@@ -100,3 +100,21 @@ test('writeFact refuses a date that does not exist',()=>{
   assert.throws(()=>domains.writeFact({attribute:'date-of-birth',value:'soon'}),/"soon"/);
   assert.doesNotThrow(()=>domains.writeFact({label:'Likes',value:'tea',valid_from:'2026-03-01'}));
 });
+
+test('a date of only spaces is not an empty date: it is refused and never replaces a real one',()=>withService(async base=>{
+  assert.equal((await post(base,{table:'moments',operation:'insert',values:{id:'m1',title:'T',happened_at:'2026-03-01'}})).status,200);
+  for(const blank of [' ','   ','\t'])for(const body of [
+    {table:'moments',operation:'update',values:{happened_at:blank},filters:[['eq','id','m1']]},
+    {table:'moments',operation:'update',values:{happened_end:blank},filters:[['eq','id','m1']]},
+    {table:'moments',operation:'insert',values:{title:'x',happened_at:blank}},
+  ])assert.equal((await post(base,body)).status,400,JSON.stringify(body));
+  assert.equal((await rows(base,'moments'))[0].happened_at.slice(0,10),'2026-03-01');
+  // A truly empty value is still accepted as "no date".
+  assert.equal((await post(base,{table:'moments',operation:'update',values:{happened_end:''},filters:[['eq','id','m1']]})).status,200);
+}));
+
+test('a refused birthday names the birthday, not "value"',()=>withService(async base=>{
+  const r=await post(base,{table:'claims',operation:'insert',values:{attribute:'birthday',value:'2026-02-30'}});
+  assert.equal(r.status,400);
+  const {error}=await r.json();assert.match(error,/for birthday but got "2026-02-30"/);assert.doesNotMatch(error,/for value/);
+}));

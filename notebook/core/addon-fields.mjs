@@ -24,9 +24,9 @@ function scanSections(lines){
     }
     if(marker){fence=marker[1];continue;}
     const atx=headingLine.exec(line);
-    if(atx){found.push({start:i,body:i+1,level:atx[1].length,title:headingTitle(atx[2])});continue;}
+    if(atx){found.push({start:i,body:i+1,level:atx[1].length,title:headingTitle(atx[2]),raw:atx[2].trim().replace(/\s+/g,' ')});continue;}
     if(/^ {0,3}\S/.test(line)&&setextLine.test(lines[i+1]??'')){
-      found.push({start:i,body:i+2,level:lines[i+1].trimStart()[0]==='='?1:2,title:line.trim().replace(/\s+/g,' ')});
+      found.push({start:i,body:i+2,level:lines[i+1].trimStart()[0]==='='?1:2,title:line.trim().replace(/\s+/g,' '),raw:line.trim().replace(/\s+/g,' ')});
       i++;
     }
   }
@@ -53,8 +53,11 @@ function headingMatcher(title){
 function sectionRange(lines,title,includeNested){
   const {headings,fence}=scanSections(lines);
   const matches=headingMatcher(title);
-  const exact=headings.findIndex(h=>h.title===title);
-  const at=exact>=0?exact:headings.findIndex(h=>matches(h.title));
+  // A heading is also known as written: Markdown drops a closing "#" from "## Level #", but a field
+  // bound to the name "Level #" must still find it.
+  const named=h=>matches(h.title)||matches(h.raw);
+  const exact=headings.findIndex(h=>h.title===title||h.raw===title);
+  const at=exact>=0?exact:headings.findIndex(named);
   const heading=headings[at];
   const next=heading&&headings.slice(at+1).find(h=>!includeNested||h.level<=heading.level);
   const ancestors=[];
@@ -67,7 +70,7 @@ function sectionRange(lines,title,includeNested){
       level=parent.level;
     }
   }
-  return {start:heading?.start,body:heading?.body,end:next?.start??lines.length,level:heading?.level??2,ancestors,matching:headings.filter(h=>matches(h.title)).length,openFence:!next&&Boolean(fence)};
+  return {start:heading?.start,body:heading?.body,end:next?.start??lines.length,level:heading?.level??2,ancestors,matching:headings.filter(named).length,openFence:!next&&Boolean(fence)};
 }
 
 export function readSection(content,title,includeNested=true){

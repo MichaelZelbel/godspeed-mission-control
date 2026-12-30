@@ -3,7 +3,8 @@
 const ISO=/^(\d{4})-(\d{2})-(\d{2})(?:[T ](\d{2}):(\d{2})(?::(\d{2})(?:\.\d+)?)?(Z|[+-](\d{2})(?::?(\d{2}))?)?)?$/;
 const MONTHS=['january','february','march','april','may','june','july','august','september','october','november','december'];
 const GERMAN=['januar','februar','maerz','april','mai','juni','juli','august','september','oktober','november','dezember'];
-const empty=value=>value==null||(typeof value==='string'&&!value.trim());
+// Only nothing, or an empty string, means no date: a value of spaces is a mistake, not a blank.
+const empty=value=>value==null||value==='';
 const daysIn=(month,year)=>month===2?(year!==null&&(year%4===0&&year%100!==0||year%400===0)?29:year===null?29:28):[4,6,9,11].includes(month)?30:31;
 const real=(year,month,day)=>month>=1&&month<=12&&day>=1&&day<=daysIn(month,year);
 
@@ -45,5 +46,5 @@ export function assertRealDate(label,value,kind='date'){
 /** The claim's own date fields and, for a birthday, its value. `changed` filters to what this write sets. */
 export function assertRealClaimDates(claim,canonical,changed=()=>true){
   for(const key of ['valid_from','valid_to'])if(changed(key))assertRealDate(key,claim[key]);
-  if(canonical(claim.attribute)==='date-of-birth'&&(changed('value')||changed('attribute')))assertRealDate('value',claim.value,'birthday');
+  if(canonical(claim.attribute)==='date-of-birth'&&(changed('value')||changed('attribute')))assertRealDate('birthday',claim.value,'birthday');
 }

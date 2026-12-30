@@ -10,15 +10,26 @@ export const PHONE_SOURCE='Health Auto Export';
 // mark, never by the source's name, so a CSV someone labelled 'Health Auto Export' is a CSV.
 export const PHONE_VIA='phone-receiver';
 export const MANUAL_VIA='manual';
+// ONE RULE for two readings of the same day and metric: the one written last wins (updated_at). When both
+// were written at the same moment the phone receiver wins, because it is the live reading and a file is
+// an import of an older one; two of the same kind then go by id. The order the rows are read in never
+// decides (until now the first one read did).
+const later=(a,b)=>{
+ const x=String(a.updated_at),y=String(b.updated_at);
+ if(x!==y)return y>x?b:a;
+ const phoneA=a.via===PHONE_VIA,phoneB=b.via===PHONE_VIA;
+ if(phoneA!==phoneB)return phoneA?a:b;
+ return String(b.id)>String(a.id)?b:a;
+};
 export function latestPerDayMetric(rows){
  const best=new Map(),key=row=>row.date_precision==='day'&&row.observed_on?row.observed_on+'\n'+row.metric:null;
  for(const row of rows){const k=key(row);if(k===null)continue;const group=best.get(k)||best.set(k,{rows:[],phone:false,other:false,manual:false}).get(k);group.rows.push(row);group[row.via===PHONE_VIA?'phone':'other']=true;group.manual||=row.via===MANUAL_VIA;}
  const newest=new Map();
- for(const [k,group] of best)if(group.manual)newest.set(k,group.rows.filter(row=>row.via===MANUAL_VIA).reduce((a,b)=>String(b.updated_at)>String(a.updated_at)?b:a));else if(group.phone&&group.other)newest.set(k,group.rows.reduce((a,b)=>String(b.updated_at)>String(a.updated_at)?b:a));
+ for(const [k,group] of best)if(group.manual)newest.set(k,group.rows.filter(row=>row.via===MANUAL_VIA).reduce(later));else if(group.phone&&group.other)newest.set(k,group.rows.reduce(later));
  return rows.filter(row=>{const k=key(row);return !newest.has(k)||newest.get(k)===row;});
 }
 
-const newest=rows=>rows.reduce((a,b)=>String(b.updated_at)>String(a.updated_at)?b:a);
+const newest=rows=>rows.reduce(later);
 const validDay=day=>/^\d{4}-\d{2}-\d{2}$/.test(day)&&new Date(day+'T00:00:00Z').toISOString().slice(0,10)===day;
 const legacyManual=row=>row.via===undefined&&row.date_precision===undefined&&row.observed_on===undefined&&!Object.hasOwn(row,'source');
 const legacyManualDay=(row,timezone)=>{

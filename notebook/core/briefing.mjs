@@ -990,6 +990,15 @@ async function runBriefing(job,{store,query,provider,now,notices,promiseRoot=sto
   const own=new Set(codeGate(draft));
   if(!ruleRefusals(line,voice,{skipOpener:true}).length&&!codeGate(told).some(error=>!own.has(error)))draft=told;
  }
+ // WITHOUT AI NO STORY IS SHOWN, SO THE BRIEF SAYS SO. The closing line truthfully lists a feed as read; with
+ // no AI nothing picks a story from it and none is written, so an area with fresh stories gets one plain line
+ // that they came in and are not shown (it must not look as if the feeds had nothing).
+ if(job.withoutAI)for(const area of (worldPart.areas||[]).filter(area=>typeof area?.name==='string'&&area.name.trim()&&area.coverage==='ok'&&!(area.failed_sources||[]).length&&area.quiet!==true&&area.stories.some(id=>timelyIds.has(id))&&!areaSaid(area,draft))){
+  const line=w('news.area-unjudged',{area:area.name.trim()}),lines=draft.split('\n'),at=lines.lastIndexOf(shapeLabels.sources+':');
+  const told=at>0?[...lines.slice(0,at),line,'',...lines.slice(at)].join('\n').replace(/\n{3,}/g,'\n\n'):draft.trimEnd()+'\n\n'+line;
+  const own=new Set(codeGate(draft));
+  if(!ruleRefusals(line,voice,{skipOpener:true}).length&&!codeGate(told).some(error=>!own.has(error)))draft=told;
+ }
  // A promise the assistant made that was missed, never kept or cannot be read opens the brief (a starting routine's, with a ROUTINE: line, is a repair item and never said, #1666). It goes in after the
  // writing and its checks, not among the required lines, which a repair puts back at the end.
  if(promises.length){

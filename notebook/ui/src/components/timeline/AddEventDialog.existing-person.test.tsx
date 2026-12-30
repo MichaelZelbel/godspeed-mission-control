@@ -47,7 +47,7 @@ function database(existingParticipantIds: string[] = []) {
   });
 }
 
-function openDialog(editEvent?: EditMomentData) {
+function openDialog(editEvent?: EditMomentData, defaultParticipantIds?: string[]) {
   const onCreated = vi.fn();
   render(
     <AddEventDialog
@@ -56,6 +56,7 @@ function openDialog(editEvent?: EditMomentData) {
       open
       onOpenChange={() => {}}
       editEvent={editEvent}
+      defaultParticipantIds={defaultParticipantIds}
     />,
   );
   return onCreated;
@@ -125,5 +126,30 @@ describe("existing people on Timeline moments", () => {
       confidence_truth: savedMoment.confidence_truth,
       person_id: bea.id,
     });
+  });
+
+  it("opened from a person's page, starts with that person chosen, and saves the moment with them", async () => {
+    fake.current = database();
+    const onCreated = openDialog(undefined, [ada.id]);
+    expect(screen.getByRole("button", { name: `Remove ${ada.name}` })).toBeVisible();
+    fireEvent.change(screen.getByPlaceholderText("Short title for this moment"), { target: { value: savedMoment.title } });
+    fireEvent.click(screen.getByRole("button", { name: "Create Moment" }));
+
+    await waitFor(() => expect(onCreated).toHaveBeenCalledOnce(), WAIT);
+    expect(fake.current.on("moments", "insert")[0].payload).toEqual(expect.objectContaining({ person_id: ada.id }));
+    expect(fake.current.on("moment_participants", "insert")[0].payload).toEqual([
+      { moment_id: savedMoment.id, person_id: ada.id },
+    ]);
+  });
+
+  it("lets that person be taken out again", async () => {
+    fake.current = database();
+    const onCreated = openDialog(undefined, [ada.id]);
+    fireEvent.click(screen.getByRole("button", { name: `Remove ${ada.name}` }));
+    fireEvent.change(screen.getByPlaceholderText("Short title for this moment"), { target: { value: "Fictional solo walk" } });
+    fireEvent.click(screen.getByRole("button", { name: "Create Moment" }));
+
+    await waitFor(() => expect(onCreated).toHaveBeenCalledOnce(), WAIT);
+    expect(fake.current.on("moment_participants")).toHaveLength(0);
   });
 });
