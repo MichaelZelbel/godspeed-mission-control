@@ -584,7 +584,40 @@ test('a folder that stays unlistable is looked at less and less often',async()=>
   const {store}=await nested(),timer=globalThis.setTimeout,pauses=[];
   try{
     quiet(store);globalThis.setTimeout=(run,ms,...rest)=>{if(ms>=10000){pauses.push(ms);return {unref(){}};}return timer(run,ms,...rest);};
-    for(let i=0;i<9;i++){store.lookLater();store.retryLook=null;}
+    for(let i=0;i<9;i++){store.lookLater(['Trips/Rome']);store.retryLook=null;}
     assert.deepEqual(pauses,[10000,20000,40000,80000,160000,320000,600000,600000,600000]);
+    // Another folder that is locked now does not wait for the one that has been locked for long.
+    store.lookLater(['Trips/Rome']);store.lookLater(['Trips/Rome','Trips/Oslo']);assert.deepEqual(pauses.slice(9),[600000,10000]);
   }finally{globalThis.setTimeout=timer;store.unwatch();}
+});
+
+test('a folder that cannot be listed: a name with "read the bytes" waits for the next look and keeps that mark',async()=>{
+  const {store,nb}=await nested(),readdir=fs.readdirSync,lstat=fs.lstatSync,promised=fs.promises.lstat,timer=globalThis.setTimeout;
+  try{
+    quiet(store);const locked=path.join(nb,'Trips','Rome'),file=notePath(store,'t1'),name=path.relative(nb,file).split(path.sep).join('/'),old=lstat(file,{bigint:true});
+    // A network drive that still shows the attributes from before the other program's save.
+    fs.lstatSync=function(f,...rest){return path.resolve(String(f))===path.resolve(file)?old:lstat.call(this,f,...rest);};fs.promises.lstat=async function(f,...rest){return path.resolve(String(f))===path.resolve(file)?old:promised.call(this,f,...rest);};
+    globalThis.setTimeout=(run,ms,...rest)=>ms>=10000?{unref(){},run}:timer(run,ms,...rest);
+    fs.readdirSync=function(d,...rest){if(path.resolve(String(d))===locked)throw Object.assign(new Error('EBUSY: simulated'),{code:'EBUSY'});return readdir.call(this,d,...rest);};
+    fs.writeFileSync(file,fs.readFileSync(file,'utf8')+'\nsaved by another program\n');
+    store.touched(name,true);store.scan();assert.doesNotMatch(store.get('notes','t1').content,/another program/);
+    fs.readdirSync=readdir;store.retryLook.run();await store.checking;
+    assert.match(store.get('notes','t1').content,/saved by another program/);
+  }finally{fs.readdirSync=readdir;fs.lstatSync=lstat;fs.promises.lstat=promised;globalThis.setTimeout=timer;store.unwatch();}
+});
+
+test('while the notebook folder itself cannot be listed every note is still served, and it is looked at again',async()=>{
+  const {store,nb}=await nested(),readdir=fs.readdirSync,promised=fs.promises.readdir,timer=globalThis.setTimeout,pauses=[];
+  const busy=Object.assign(new Error('EBUSY: simulated'),{code:'EBUSY'}),top=d=>path.resolve(String(d))===path.resolve(nb);
+  try{
+    quiet(store);const held=ids(store),name=path.relative(nb,notePath(store,'t1')).split(path.sep).join('/');
+    globalThis.setTimeout=(run,ms,...rest)=>{if(ms>=10000){pauses.push(ms);return {unref(){},run};}return timer(run,ms,...rest);};
+    fs.readdirSync=function(d,...rest){if(top(d))throw busy;return readdir.call(this,d,...rest);};fs.promises.readdir=async function(d,...rest){if(top(d))throw busy;return promised.call(this,d,...rest);};
+    fs.writeFileSync(notePath(store,'t1'),fs.readFileSync(notePath(store,'t1'),'utf8')+'\nedited outside\n');
+    store.touched(name);store.scan();assert.equal(ids(store),held);
+    store.retryLook.run();await store.checking;
+    assert.equal(ids(store),held);assert.equal(store.get('notes','t1').id,'t1');assert.deepEqual(pauses,[10000,20000]);
+    fs.readdirSync=readdir;fs.promises.readdir=promised;store.retryLook.run();await store.checking;
+    assert.match(store.get('notes','t1').content,/edited outside/);
+  }finally{fs.readdirSync=readdir;fs.promises.readdir=promised;globalThis.setTimeout=timer;store.unwatch();}
 });

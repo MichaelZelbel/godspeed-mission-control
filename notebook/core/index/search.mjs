@@ -23,6 +23,8 @@ const FORMAT = '2';
 // How long the pass over the files may hold the server's thread before it answers in between, and how many
 // identities it writes down in one step (#1734).
 const HOLD_MS = 20, KEEP_ROWS = 1000;
+// How often a long pass writes down what it has read so far.
+const KEEP_EVERY_MS = 5000;
 // Giving space back (issue 1719). Rows replaced or removed leave empty pages
 // inside the file, and the write-ahead log keeps the size of its largest write.
 // `auto_vacuum=INCREMENTAL` lets the server hand pages back in small steps; an
@@ -98,7 +100,8 @@ export function typeClause(types) {
 }
 
 export class SearchIndex {
-  constructor(store, { background = false, space = {}, diskFree = null, diskSpeed = null, diskProbe = {} } = {}) {
+  constructor(store, { background = false, space = {}, diskFree = null, diskSpeed = null, diskProbe = {}, keepEvery = KEEP_EVERY_MS } = {}) {
+    this.keepEvery = keepEvery;
     this.space = { ...SPACE, ...space }; this.diskFree = diskFree; this.diskSpeed = diskSpeed; this.diskProbe = diskProbe;
     this.store = store; this.file = path.join(store.state, 'search.sqlite'); this.background = background;
     // How long the rows of a missing archive file are kept (chatPass).
@@ -133,7 +136,6 @@ export class SearchIndex {
       // that is as it was (#1734).
       this.db.exec(`CREATE TABLE IF NOT EXISTS chat_rows (uid TEXT PRIMARY KEY, file TEXT NOT NULL, at TEXT, machine TEXT, tool TEXT, project TEXT, question_length INTEGER, preview TEXT);
         CREATE TABLE IF NOT EXISTS chat_files (name TEXT PRIMARY KEY, size INTEGER NOT NULL, mtime REAL NOT NULL, missing_since REAL);
-        CREATE TABLE IF NOT EXISTS workspace_files (name TEXT PRIMARY KEY, ino TEXT, size TEXT, mtime TEXT, ctime TEXT, digest TEXT) WITHOUT ROWID;
         CREATE VIRTUAL TABLE IF NOT EXISTS ${CHATS_FTS} USING fts5(title, body, tokenize='unicode61 remove_diacritics 2', prefix='2 3');`);
       if (!this.db.prepare('PRAGMA table_info(chat_files)').all().some(column => column.name === 'missing_since')) this.db.exec('ALTER TABLE chat_files ADD COLUMN missing_since REAL');
       // The exact-title check of every word search looks a title up instead of
@@ -151,8 +153,7 @@ export class SearchIndex {
       open(); this.statements();
       // What the index holds, row by row: uid -> digest of what was indexed.
       this.indexed = new Map(this.db.prepare('SELECT uid, digest FROM docs').all().map(row => [row.uid, row.digest]));
-      this.fileIdentity = new Map(this.db.prepare('SELECT * FROM workspace_files').all().map(row => [row.name, { id: { ino: BigInt(row.ino), size: BigInt(row.size), mtimeNs: BigInt(row.mtime), ctimeNs: BigInt(row.ctime) }, digest: row.digest }]));
-      this.keptIdentity = new Map(this.fileIdentity);
+      this.loadIdentities();
       // The server answers at once with what the index already holds; records
       // are brought up to date first (no file is read for them), then files.
       if (background) this.syncRecords();
@@ -313,10 +314,35 @@ export class SearchIndex {
   readFile(relative, absolute) { this.files.delete(relative); const found = readWithIdentity(absolute); if (found.id) this.files.set(relative, { id: found.id, digest: hash(found.text) }); return found.text; }
   // A file a whole pass did not meet is gone, or not searched any more.
   forgetIdentities(seen) { for (const [name, kept] of [...this.files]) if (kept.digest !== null && !seen.has(name)) this.files.delete(name); }
+  // The identities of the last time. They only save work, so whatever is wrong with this table costs one more read
+  // of the files and never the index beside it (its rows, and the vectors a paid service may have made): it is made
+  // anew, or left out when even that fails.
+  loadIdentities() {
+    this.fileIdentity = new Map(); this.keptIdentity = new Map(); this.keepsIdentities = false;
+    const table = 'CREATE TABLE IF NOT EXISTS workspace_files (name TEXT PRIMARY KEY, ino TEXT, size TEXT, mtime TEXT, ctime TEXT, digest TEXT) WITHOUT ROWID';
+    if (!this.changeTimeMoves()) return;
+    try {
+      this.db.exec(table);
+      this.fileIdentity = new Map(this.db.prepare('SELECT name,ino,size,mtime,ctime,digest FROM workspace_files').all().map(row => [row.name, { id: { ino: BigInt(row.ino), size: BigInt(row.size), mtimeNs: BigInt(row.mtime), ctimeNs: BigInt(row.ctime) }, digest: row.digest }]));
+      this.keptIdentity = new Map(this.fileIdentity);
+    } catch { this.fileIdentity = new Map(); try { this.db.exec('DROP TABLE IF EXISTS workspace_files; ' + table); } catch { return; } }
+    // Only the server writes them down. A command-line program uses them, and neither waits for the index nor
+    // keeps it from the server for their sake.
+    this.keepsIdentities = this.background;
+  }
+  // Whether this drive has a change time of its own. An edit made while the notebook was off that puts the old write
+  // time back shows in the change time alone, and some drives (FAT and exFAT under Linux, sshfs) only repeat the
+  // write time there. Tried with a small file once per start; where it does not move, every start reads the files.
+  changeTimeMoves() {
+    const file = path.join(this.store.state, 'change-time-' + process.pid + '-' + Math.random().toString(36).slice(2, 8) + '.tmp'), long = 1000000000n;
+    try { fs.writeFileSync(file, ''); fs.utimesSync(file, Number(long), Number(long)); return fs.lstatSync(file, { bigint: true }).ctimeNs > (long + 86400n) * 1000000000n; }
+    catch { return false; } finally { try { fs.rmSync(file, { force: true }); } catch {} }
+  }
   // Writes down what changed in `files` since the last time, a thousand rows at a time; a generator, so that the
   // server answers between two steps. One that cannot be written (another program has the index busy) is left for
   // the next time: without it the file is read once more, nothing else.
   *keepIdentities() {
+    if (!this.keepsIdentities) return;
     const rows = []; for (const [name, kept] of this.files) if (kept.digest !== null && this.keptIdentity.get(name) !== kept) rows.push([name, kept]);
     for (const name of this.keptIdentity.keys()) if (!(this.files.get(name)?.digest)) rows.push([name, null]);
     if (!rows.length) return;
@@ -331,6 +357,14 @@ export class SearchIndex {
     }
   }
   keepIdentitiesNow() { try { if (!this.db.isTransaction) for (const _ of this.keepIdentities()); } catch {} }
+  // The same during a long pass, every few seconds: a computer that is switched off before the first pass is through
+  // goes on from there. A file whose new text has not reached its row yet is read again then: its row has another
+  // digest (unreadDocument).
+  async keepIdentitiesMeanwhile() {
+    if (performance.now() - this.keptAt < this.keepEvery) return;
+    try { for (const _ of this.keepIdentities()) { await new Promise(resolve => setImmediate(resolve)); if (this.closed) return; } } catch {}
+    this.keptAt = performance.now();
+  }
   // A file whose identity is the one the index last read (and whose row is still there) is not read again:
   // it only gets a placeholder that carries its row's uid and digest, so that replace() leaves the row as it
   // is. The ten-minute pass used to read every file, which on Windows also made the system report each as
@@ -364,7 +398,6 @@ export class SearchIndex {
     for (const name of SEARCH_ONLY_ROOTS) { top = name; visit(name, searchOnly, 300 * 1024); }
     this.reportUnreadable(unreadable); this.forgetIdentities(seen);
     const written = this.replace(documents);
-    if (!this.background) this.keepIdentitiesNow();
     // The server's index (background) leaves the archive to the background
     // pass, so a rebuild there (after an import) never reads it on the thread
     // that answers the browser. Anywhere else past chats are brought in now.
@@ -461,8 +494,9 @@ export class SearchIndex {
   // then hands the event loop back. A read that spans an await keeps the file
   // open, and on Windows an open record file makes the atomic rename behind a
   // note save fail. Pausing between files is what keeps the server answering.
-  // By time, not by number: until 30 December 2026 it was after every 25 files, and where opening one takes
-  // 20 to 80 ms (a virus scanner, a cold disk) the server was silent for up to 2 s at a time (#1734).
+  // By time, not by number: until 30 December 2026 it was after every 25 files, and the records of a store that is
+  // not watched are read with nothing else between them, so where opening one takes 20 to 80 ms (a virus scanner, a
+  // cold disk) nothing else was done for up to 2 s at a time.
   async breathe() {
     if (performance.now() - this.breathed < HOLD_MS) return;
     await new Promise(resolve => setImmediate(resolve));
@@ -473,7 +507,7 @@ export class SearchIndex {
   }
   async readBackground() {
     const documents = [], io = fs.promises;
-    this.breathed = performance.now();
+    this.breathed = this.keptAt = performance.now();
     const unreadable = new Set();
     let top = recordsFolder;
     const entries = async folder => { try { return await io.readdir(folder, { withFileTypes: true }); } catch (error) { if (error.code === 'ENOENT') return []; if (isUnreadable(error)) { unreadable.add(top); return []; } throw error; } };
@@ -514,6 +548,7 @@ export class SearchIndex {
         await this.breathe();
         let text; try { text = this.readFile(relative, absolute); } catch (error) { if (error.code === 'ENOENT') return; if (!isUnreadable(error)) throw error; unreadable.add(top); return; }
         documents.push(this.fileDocument(relative, text));
+        await this.keepIdentitiesMeanwhile();
       }
     };
     for (const name of [...durableRoots.filter(r => r !== recordsFolder), ...durableFiles]) { top = name; await visit(name); }
