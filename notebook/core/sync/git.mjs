@@ -111,10 +111,12 @@ export async function useFolderRepository(store,paths,{branch='main',remote='ori
   const local=['.godspeed/probe','conflicts/probe.json',note,...(probe.inScope('assistant-state/probe/x.json')?[]:['assistant-state/probe/x.json'])];
   let visible=local.filter(name=>name&&(name===note||!ignored(name)));
   // The two lines the product itself asks for are written by the product (2 November 2026), when
-  // nothing else is wrong and the owner has no unsaved change in the ignore file.
+  // nothing else is wrong. A change of the ignore file that is not committed yet stays that: an update
+  // adds its own lines to the file and commits nothing, so until 30 December 2026 an early install was
+  // refused here after its first update. Only a staged change of that file is the owner's to finish first.
   const mine=visible.filter(name=>name===notebookNote||name==='assistant-state/probe/x.json'),said=[];
   let toWrite=null;
-  if(mine.length&&mine.length===visible.length&&probe.git(['status','--porcelain','--','.gitignore'])===''){toWrite=mine.map(n=>n===notebookNote?'/'+notebookNote:'/assistant-state/');visible=[];}
+  if(mine.length&&mine.length===visible.length&&probe.git(['diff','--cached','--name-only','--','.gitignore'])===''){toWrite=mine.map(n=>n===notebookNote?'/'+notebookNote:'/assistant-state/');visible=[];}
   if(visible.length)throw new Error('Add these to the ignore file of the repository first: '+visible.map(n=>n.split('/')[0]+(n.includes('/')?'/':'')).join(', '));
   // The notebook commits a page an ignore rule happens to match (a title like
   // "id_rsa rotation"), but a rule that hides pages as such is a mistake.
@@ -255,16 +257,19 @@ export class FileSync {
   }
   // Adds the lines to the folder's own .gitignore, stops tracking NOTEBOOK.md (the first commit of a
   // new install holds it) and commits exactly that, in an index of its own, as the notebook's
-  // commits are made; the owner's other staged work stays staged. Returns the one line it says.
+  // commits are made; the owner's other staged work stays staged, and lines of the ignore file that
+  // were not committed stay so. Returns the one line it says.
   writeIgnoreLines(lines){
-    const file=path.join(this.store.root,'.gitignore');let text='';try{text=fs.readFileSync(file,'utf8');}catch{}
-    atomic(file,(text?text.replace(/\n*$/,'\n'):'')+lines.join('\n')+'\n');
+    const file=path.join(this.store.root,'.gitignore'),withLines=text=>(text?text.replace(/\n*$/,'\n'):'')+lines.join('\n')+'\n';
+    let text='';try{text=fs.readFileSync(file,'utf8');}catch{}
+    atomic(file,withLines(text));
     let head=null;try{head=this.git(['rev-parse','--verify','-q','HEAD']);}catch{}
     if(head){
       const index=path.join(this.store.state,'sync-ignore-index'),env={GIT_INDEX_FILE:index};this.dropIndex(index);
       try{
         this.git(['read-tree',head],undefined,{env});
-        const oid=this.git(['hash-object','-w','--no-filters','--',file]);
+        let committed='';try{committed=this.gitBytes(['cat-file','blob',head+':.gitignore']).toString('utf8');}catch{}
+        const oid=this.git(['hash-object','-w','--stdin'],undefined,{input:withLines(committed)});
         this.git(['update-index','--add','--cacheinfo','100644,'+oid+',.gitignore'],undefined,{env});
         const tracked=this.git(['ls-tree','--name-only',head,'--',notebookNote])!=='';
         if(tracked)this.git(['update-index','--force-remove','--',notebookNote],undefined,{env});
