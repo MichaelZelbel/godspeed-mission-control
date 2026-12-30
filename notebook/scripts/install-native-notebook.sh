@@ -851,6 +851,10 @@ basename "$version" > "$state/version"
 previous=$(cat "$state/previous-version" 2>/dev/null || true)
 switched=1
 install_update_command
+# notebook/core/notebook-command.mjs: godspeed-notebook, the one command the assistant's recipes name for the
+# notebook's program (#1745), in ~/.local/bin beside godspeed-update, on install and on every update. It
+# reads the version and the Node at each start, so it needs no new file for a way back.
+"$node" "$version/notebook/scripts/install-notebook-command.mjs" "$root" || true
 
 # The second half of an update from inside the service: start.mjs now tries the new notebook.
 if [ "$mode" = switch ]; then

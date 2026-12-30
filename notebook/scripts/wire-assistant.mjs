@@ -6,6 +6,7 @@ import {Store,atomic} from '../core/records/store.mjs';
 import {ApiKeys,ASSISTANT_KEY_NAME} from '../core/api-keys.mjs';
 import {installSkillTree} from '../core/packaged-skills.mjs';
 import {commandFile} from './windows-command-file.mjs';
+import {installCommand,windowsText,COMMAND_NAME} from '../core/notebook-command.mjs';
 import {starterBorn} from '../core/starter-workspace.mjs';
 import {quietTelegramGateway,withTimezone,godspeedHermesSettings,setConfigValue,readConfigValue,editPluginSelection,publishHermesConfig,withHermesConfigLock,CRON_PROVIDER,backupQuickCommand,BACKUP_COMMAND} from '../core/hermes-config.mjs';
 import {moveSavedSkills} from '../core/assistant-skills.mjs';
@@ -146,6 +147,13 @@ for(const command of (process.env.GODSPEED_ORIGINAL_RUNTIME==='on'?['mail','watc
  const script=path.join(kit,'notebook/scripts/week-check.mjs'),bin=path.join(home,'bin','godspeed-week-check');
  if(process.platform==='win32')atomic(bin+'.cmd',cmd(at=>'"'+at(process.execPath)+'" "'+at(script)+'" %* --godspeed "'+at(root)+'"\r\n'));
  shellCommand(bin,[process.execPath,script],' --godspeed '+quote(root));
+}
+{
+ // The one command for the notebook's program, which the add-on, memory-audit and move recipes name (#1745).
+ // Where the file of that name is not Godspeed's own, it stays and is said.
+ const made=installCommand({folder:commandHome,root,kit,node:process.execPath});
+ if(made.state==='kept')console.error('The command '+COMMAND_NAME+' in '+commandHome+' is not this Godspeed\'s, so it was left as it is.');
+ else if(process.platform==='win32')atomic(path.join(commandHome,COMMAND_NAME+'.cmd'),cmd(at=>windowsText(at,{root,kit,node:process.execPath})));
 }
 const packagedSkills=[['coach','coach'],['journal','interstitial-journal'],['headache','headache-tracker'],['charm','charm-challenge']];
 for(const [addon,skill] of packagedSkills){
