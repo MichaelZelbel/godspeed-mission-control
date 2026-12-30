@@ -222,8 +222,9 @@ export class HermesUpdate{
   if(foreignCheckout(source,this.getuid))return {reason:FOREIGN_CHECKOUT_REASON};
   const inside=await this.git(['rev-parse','--is-inside-work-tree'],source);if(inside.code!==0||inside.stdout.trim()!=='true')return {reason:'The recorded Hermes source is not a Git checkout.'};
   const dirty=await this.git(['status','--porcelain'],source);if(dirty.code!==0)return {reason:'The Hermes checkout could not be checked.'};
-  if(dirty.stdout.trim())return {reason:'The Hermes checkout has uncommitted changes.'};
-  const head=await this.git(['rev-parse','HEAD'],source);if(head.code!==0)return {reason:'The Hermes checkout has no recoverable commit.'};
+  // The two reasons a crashed update can leave behind still name the program and the checkout: a run that finds the lock of a dead update uses them to start the gateway again, never to update.
+  if(dirty.stdout.trim())return {reason:'The Hermes checkout has uncommitted changes.',executable,source,recoverable:true};
+  const head=await this.git(['rev-parse','HEAD'],source);if(head.code!==0)return {reason:'The Hermes checkout has no recoverable commit.',executable,source,recoverable:true};
   const origin=await this.git(['remote','get-url','--all','origin'],source),urls=origin.stdout.trim().split(/\r?\n/).filter(Boolean);if(origin.code!==0||urls.length!==1||!officialHermesRemote(urls[0]))return {reason:"This Hermes checkout's origin is not the official Hermes repository."};
   return {source,head:head.stdout.trim(),executable};
  }
@@ -269,7 +270,8 @@ export class HermesUpdate{
    });
   });
  }
- settleRestoredUpdates(){for(const bell of this.store.list('notifications').filter(entry=>entry.kind==='hermes-update-rolled-back'&&entry.status==='pending'))this.store.save('notifications',{id:bell.id,status:'resolved',resolved_at:this.now().toISOString()});}
+ // Both bells close once Hermes is healthy: a person who ran the installer again clears the reinstall one too, or every later night would end in "checked" and never try an update.
+ settleRestoredUpdates(){for(const bell of this.store.list('notifications').filter(entry=>(entry.kind==='hermes-update-rolled-back'||entry.kind==='hermes-update-reinstall')&&entry.status==='pending'))this.store.save('notifications',{id:bell.id,status:'resolved',resolved_at:this.now().toISOString()});}
  backupFile(){return path.join(this.descriptor.home,'backups','godspeed-pre-update-'+randomUUID()+'.zip');}
  async backup(){
   const file=this.backupFile();fs.mkdirSync(path.dirname(file),{recursive:true,mode:0o700});
@@ -294,7 +296,9 @@ export class HermesUpdate{
   if(this.running)return {result:'skipped',reason:'A Hermes update is already running.'};
   let state;
   try{state=this.state();}catch(error){if(!(error instanceof UpdateStateError))throw error;return {result:'failed',reason:STATE_UNREADABLE};}
-  if(state.enabled===false&&!Object.keys(state.pendingNotices||{}).length)return {result:'skipped',reason:'Keeping the assistant up to date is switched off.'};
+  // The lock of an update that died may have left the gateway stopped, so a run that finds one goes on to check it, switched off or not.
+  const updateLock=path.join(this.store.state,'hermes-update.lock'),deadLock=fs.existsSync(updateLock)&&!updateLockLive(updateLock,this.now().getTime());
+  if(state.enabled===false&&!Object.keys(state.pendingNotices||{}).length&&!deadLock)return {result:'skipped',reason:'Keeping the assistant up to date is switched off.'};
   if(fs.existsSync(path.join(this.store.state,'workspace.lock')))return {result:'skipped',reason:'Another Godspeed process is using this workspace.'};
   const release=this.lifecycle?.acquire('assistant update');if(this.lifecycle&&!release)return {result:'skipped',reason:'Godspeed is still handling a chat or routine.'};
   const lock=path.join(this.store.state,'hermes-update.lock');let fd;
@@ -349,7 +353,7 @@ export class HermesUpdate{
    if(!interrupted&&refusals.every(error=>error===null))return this.state().last;
   }
   if(state.enabled===false&&!interrupted)return {result:'skipped',reason:'Keeping the assistant up to date is switched off.'};
-  const eligible=await this.eligibility();if(eligible.reason)return this.record({result:'skipped',reason:eligible.reason});
+  const eligible=await this.eligibility();if(eligible.reason&&!(interrupted&&eligible.recoverable))return this.record({result:'skipped',reason:eligible.reason});
   const before=await this.command(eligible.executable,['--version']);const installed=versionOf(before.stdout);if(before.code!==0||!installed)return this.record({result:'skipped',reason:'Hermes did not report its installed version.'});
   if(interrupted){
    // The earlier run may have died with the chat gateway stopped: check Hermes, start the gateway again if
@@ -359,6 +363,8 @@ export class HermesUpdate{
    if(!checked.ok){const restart=await this.command(eligible.executable,['gateway','restart'],{cwd:eligible.source});checked=restart.code===0?await this.validate({expect:installed}):{ok:false,...failure({step:'chat gateway restart',result:restart})};}
    if(!checked.ok)return this.record({result:'check-failed',version:installed,reason:checked.step,detail:checked.output});
   }
+  // A checkout with changed files is never updated; its gateway was looked after above.
+  if(eligible.reason)return this.record({result:'skipped',reason:eligible.reason});
   // Only after an interrupted update is put right: switching updates off must not leave the gateway stopped.
   if(state.enabled===false)return {result:'skipped',reason:'Keeping the assistant up to date is switched off.'};
   if(this.store.list('notifications').some(entry=>entry.status==='pending'&&(entry.kind==='hermes-update-rolled-back'||entry.kind==='hermes-update-reinstall'))){

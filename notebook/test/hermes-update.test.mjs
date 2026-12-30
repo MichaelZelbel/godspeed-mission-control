@@ -726,9 +726,9 @@ test('an unrecovered later update still replaces its recorded predecessor backup
  const result=await f.updater.runNow(),second=readHermesUpdate(f.store).backup;assert.equal(result.result,'rollback-failed');assert.notEqual(second,first);assert.equal(fs.existsSync(first),false);assert.equal(fs.existsSync(second),true);
 });
 
-test('a later nightly pass closes only a restored rollback notice and release lookup failures say so',async t=>{
+test('a later nightly pass closes a restored rollback notice and a reinstall notice, and release lookup failures say so',async t=>{
  const f=fixture(t,{breaks:'cron list'});await f.updater.runNow();const result=await f.updater.runNow();assert.equal(result.result,'checked');assert.equal(f.store.get('notifications','hermes-update-1.1.0').status,'resolved');assert.equal(f.asked(),2);assert.equal((await f.updater.runNow()).result,'skipped');assert.equal(f.calls.filter(isUpdate).length,1,'a failed release waits thirty days');
- const unrecovered=fixture(t,{breaks:'cron list'}),command=unrecovered.updater.command.bind(unrecovered.updater);unrecovered.updater.command=async(executable,args,options)=>args.join(' ')==='gateway restart'&&unrecovered.calls.some(call=>call.join(' ')==='git reset --hard old-commit')?{code:1,stdout:'',stderr:'restart failed'}:command(executable,args,options);assert.equal((await unrecovered.updater.runNow()).result,'rollback-failed');assert.equal((await unrecovered.updater.runNow()).result,'checked');assert.equal(unrecovered.store.get('notifications','hermes-update-1.1.0').status,'pending');assert.equal(unrecovered.store.get('notifications','hermes-update-1.1.0').kind,'hermes-update-reinstall');
+ const unrecovered=fixture(t,{breaks:'cron list'}),command=unrecovered.updater.command.bind(unrecovered.updater);unrecovered.updater.command=async(executable,args,options)=>args.join(' ')==='gateway restart'&&unrecovered.calls.some(call=>call.join(' ')==='git reset --hard old-commit')?{code:1,stdout:'',stderr:'restart failed'}:command(executable,args,options);assert.equal((await unrecovered.updater.runNow()).result,'rollback-failed');assert.equal((await unrecovered.updater.runNow()).result,'checked');assert.equal(unrecovered.store.get('notifications','hermes-update-1.1.0').status,'resolved','a healthy check after a failed restore closes the reinstall bell too (#1661)');assert.equal(unrecovered.store.get('notifications','hermes-update-1.1.0').kind,'hermes-update-reinstall');
  const failed=fixture(t);failed.updater.fetcher=async()=>{throw Object.assign(Error('token=sk-secret-token-value-123456789'),{stderr:'token=sk-secret-token-value-123456789'});};const discovery=await failed.updater.runNow();assert.equal(discovery.result,'failed');assert.equal(discovery.reason,'Hermes release discovery failed.');assert.doesNotMatch(JSON.stringify(readHermesUpdate(failed.store)),/sk-secret-token/);
 });
 
@@ -836,4 +836,49 @@ test('a busy scheduled update records its visible deferral reason before marking
 
 test('the scheduler heartbeats while a bounded Hermes update is running',async t=>{
  const f=fixture(t);let entered,release,beats=0;const started=new Promise(resolve=>{entered=resolve;}),held=new Promise(resolve=>{release=resolve;});const updater={tick:async()=>{entered();await held;}};const scheduler=new NativeScheduler(f.store,{home:f.updater.descriptor.home,executable:f.updater.descriptor.executable,updater,beatEvery:10,updateLimit:1000,run:async()=>({stdout:''})});scheduler.onProgress=()=>beats++;const ticking=scheduler.tick();await started;await new Promise(resolve=>setTimeout(resolve,35));assert.ok(beats>=2);release();await ticking;
+});
+
+// #1661: a failed update must not leave updates off for good or the assistant stopped.
+test('after a failed restore, a healthy check closes the reinstall bell and the next night tries an update again (#1661)',async t=>{
+ const f=fixture(t,{breaks:'cron list'}),command=f.updater.command.bind(f.updater);
+ f.updater.command=async(executable,args,options)=>args.join(' ')==='gateway restart'&&f.calls.some(call=>call.join(' ')==='git reset --hard old-commit')?{code:1,stdout:'',stderr:'restart failed'}:command(executable,args,options);
+ assert.equal((await f.updater.runNow()).result,'rollback-failed');
+ assert.equal(f.store.get('notifications','hermes-update-1.1.0').kind,'hermes-update-reinstall');
+ assert.equal(f.store.get('notifications','hermes-update-1.1.0').status,'pending');
+ // The person runs the installer again: the assistant is healthy.
+ f.updater.command=command;
+ assert.equal((await f.updater.runNow()).result,'checked');
+ assert.equal(f.store.get('notifications','hermes-update-1.1.0').status,'resolved');
+ // The next night a newer release is taken: the update is tried, not "checked" again.
+ f.setOffer('1.2.0');f.updater.fetcher=async()=>({ok:true,json:async()=>[ago(8,'1.2.0')]});f.calls.length=0;
+ const night=await f.updater.runNow();
+ assert.notEqual(night.result,'checked');
+ assert.equal(applied(f.calls),true,'the update is tried again');
+});
+
+test('a dead update lock starts a stopped gateway again also when updates are switched off (#1661)',async t=>{
+ const f=fixture(t);f.updater.setEnabled(false);
+ fs.writeFileSync(path.join(f.store.state,'hermes-update.lock'),'99999999');
+ const validate=f.updater.validate.bind(f.updater),command=f.updater.command.bind(f.updater);let stopped=true;
+ f.updater.validate=async options=>stopped?{ok:false,step:'chat gateway',output:'stopped'}:validate(options);
+ f.updater.command=async(exe,args,options)=>{if(args.join(' ')==='gateway restart')stopped=false;return command(exe,args,options);};
+ const result=await f.updater.runNow();
+ assert.ok(f.calls.some(call=>call.join(' ')==='hermes gateway restart'),'the stopped gateway is started again');
+ assert.equal(result.result,'skipped');assert.equal(result.reason,'Keeping the assistant up to date is switched off.');
+ assert.equal(applied(f.calls),false);
+ assert.equal(fs.existsSync(path.join(f.store.state,'hermes-update.lock')),false);
+});
+
+test('a dead update lock starts a stopped gateway again when the checkout has changed files, and no update is tried (#1661)',async t=>{
+ const f=fixture(t),git=f.updater.git.bind(f.updater);
+ f.updater.git=async(args,cwd)=>args[0]==='status'?{code:0,stdout:' M local.py\n',stderr:''}:git(args,cwd);
+ fs.writeFileSync(path.join(f.store.state,'hermes-update.lock'),'99999999');
+ const validate=f.updater.validate.bind(f.updater),command=f.updater.command.bind(f.updater);let stopped=true;
+ f.updater.validate=async options=>stopped?{ok:false,step:'chat gateway',output:'stopped'}:validate(options);
+ f.updater.command=async(exe,args,options)=>{if(args.join(' ')==='gateway restart')stopped=false;return command(exe,args,options);};
+ const result=await f.updater.runNow();
+ assert.ok(f.calls.some(call=>call.join(' ')==='hermes gateway restart'),'the stopped gateway is started again');
+ assert.equal(result.result,'skipped');assert.equal(result.reason,'The Hermes checkout has uncommitted changes.');
+ assert.equal(applied(f.calls),false);assert.equal(f.calls.some(call=>call.join(' ')==='hermes gateway stop'||call[1]==='backup'),false);
+ assert.equal(fs.existsSync(path.join(f.store.state,'hermes-update.lock')),false);
 });

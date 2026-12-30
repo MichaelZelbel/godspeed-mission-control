@@ -251,6 +251,22 @@ const {selection,text}=withHermesConfigLock(file,()=>{
    if(!/^  notebook:/m.test(text))text=text.replace(/^  godspeed:\s*$/m,'  notebook:');
    // Re-running setup with a new local port must not retain the old endpoint.
    text=text.replace(/(^  notebook:\s*\n\s+url: )http:\/\/127\.0\.0\.1:\d+\/mcp/m,`$1http://127.0.0.1:${port}/mcp`);
+   // The retired hosted notebook (mcp.menerio.com, its key never set) as the notebook tool left the chat
+   // with no notebook tools at all (#1571). It is replaced by this installation's own notebook, with a
+   // copy of the old file kept first in .godspeed/backups/. Any other address the owner made themselves
+   // stays as it is and is only named.
+   if(!text.endsWith('\n'))text+='\n';
+   const entry=text.match(/^  notebook:[ \t]*\r?\n(?:[ \t]{4,}[^\n]*\r?\n)*/m)?.[0];
+   const entryUrl=entry?.match(/^[ \t]+url:[ \t]*["']?([^\s"'#]+)/m)?.[1];
+   if(entry&&entryUrl&&!/^https?:\/\/(127\.0\.0\.1|localhost)(:\d+)?\//i.test(entryUrl+'/')){
+     if(/^https?:\/\/([^/:@]+\.)?menerio\.com(?=[:/]|$)/i.test(entryUrl)||/MENERIO_API_KEY/.test(entry)){
+       const copies=path.join(store.state,'backups');fs.mkdirSync(copies,{recursive:true});
+       const copy=path.join(copies,'config-before-notebook-wiring-'+new Date().toISOString().replace(/[:.]/g,'-')+'.yaml');
+       atomic(copy,fs.readFileSync(file,'utf8'),{mode:0o600});
+       text=text.replace(entry,'');
+       console.error('Your assistant was connected to the retired hosted notebook, so it had no notebook tools. It is connected to this notebook now; the old settings are kept in '+copy+'.');
+     }else console.error('Your assistant takes its notebook tools from '+entryUrl.replace(/\/\/[^/@]*@/,'//')+', an address that is not this notebook, so it was left as it is.');
+   }
    // A section without the notebook gets it added inside. On a Mac or Linux the shared installer
    // adds the mail tool to ~/.hermes first, which makes this section holding only mc-mail, and
    // until 18 October 2026 the notebook was added only when there was no section at all: that
