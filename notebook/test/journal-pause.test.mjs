@@ -22,7 +22,7 @@ const fixture=(t,{cleanup=true}={})=>{
  saveSettings(root,{...loadSettings(root),git_sync:'off',timezone:'UTC'});
  return root;
 };
-const run=(root,...args)=>spawnSync(process.execPath,[bin,...args,'--godspeed',root],{encoding:'utf8',windowsHide:true,env:{...process.env,GODSPEED_NOW:at.toISOString(),GODSPEED_JOURNAL_GIT_SYNC:'off'}});
+const run=(root,...args)=>spawnSync(process.execPath,[bin,...args,'--godspeed',root],{encoding:'utf8',windowsHide:true,env:{...process.env,GODSPEED_NOW:at.toISOString(),GODSPEED_JOURNAL_NOTEBOOK_WRITER:'1'}});
 const files=root=>{
  const dir=path.join(root,'routines','journal','entries');
  return fs.existsSync(dir)?fs.readdirSync(dir,{recursive:true}).filter(p=>p.endsWith('.md')).map(p=>[p,fs.readFileSync(path.join(dir,p),'utf8')]):[];

@@ -15,6 +15,7 @@ import {createRequire} from 'node:module';
 import {fileURLToPath} from 'node:url';
 import {machineDevice,LEGACY_DEVICE} from '../device-id.mjs';
 import {normalized} from '../packaged-skills.mjs';
+import {retireLegacyJournalQueue} from './legacy-journal-queue.mjs';
 const {quietGit,signInMissing,signInNotice}=createRequire(import.meta.url)('../../../tools/unattended-git.cjs');
 
 // What sync never puts in a repository, whichever repository it is: build
@@ -87,7 +88,9 @@ export const GIT_LIMITS=Object.freeze({fetch:120000,push:600000,heavy:300000});
 export function folderPaths(paths){
   const list=paths===undefined?[recordsFolder]:paths;
   if(!Array.isArray(list)||!list.length||list.some(p=>typeof p!=='string'||!(p==='*'||p===recordsFolder||durableRoots.includes(p)||syncedFiles.includes(p))))throw new Error('Invalid sync configuration');
-  return [...new Set(list)];
+  // Existing installs that asked the notebook to sync its files must also
+  // carry its journal. The journal no longer runs a second Git sync.
+  return [...new Set(list.includes(recordsFolder)&&!list.includes('*')?[...list,'routines/journal']:list)];
 }
 
 // Switches a mission control that is its own repository to carry the notebook
@@ -135,8 +138,7 @@ export async function useFolderRepository(store,paths,{branch='main',remote='ori
 // computer was set up from a mission control that is already on GitHub. Two
 // kinds of repository arrive here. An owner's own mission control repository
 // tracks its programs and settings beside the notebook, and sessions and jobs
-// commit there (two of the developer's computers): it carries the notebook in
-// folder mode, which commits only notebook/. A copy a notebook made through
+// commit there: it carries the notebook and journal in folder mode. A copy a notebook made through
 // Settings (Connect record sync), on the server or on a first computer, tracks
 // nothing but what that connection syncs, and nothing else commits all of it.
 // Until 8 October 2026 the installer joined that copy in folder mode too: it
@@ -177,8 +179,8 @@ export class FileSync {
     if(!/^[\w/.-]+$/.test(branch)||branch.startsWith('-')||!/^\w+$/.test(remote))throw new Error('Invalid sync configuration');
     this.store=store;this.branch=branch;this.remote=remote;this.largeFile=largeFile;this.last=null;this.limits={...GIT_LIMITS,...limits};
     // A mission control that is already its own repository, cloned to the
-    // owner's machines, can carry the notebook in that same repository: one
-    // folder (notebook/) committed by the notebook, everything else committed
+    // owner's machines, can carry the notebook in that same repository. The
+    // notebook and journal are committed by the notebook, everything else
     // by whoever owns it there (sessions, scheduled jobs, other machines). One
     // carrier means a file never reaches a machine twice by two routes.
     const config=readSyncConfig(store.state);
@@ -876,6 +878,7 @@ export class FileSync {
     if(busy)throw Object.assign(new Error('Git is busy in this folder ('+busy+'); the notebook syncs on the next round'),{code:'GIT_BUSY'});
     let branch;try{branch=this.git(['symbolic-ref','--quiet','--short','HEAD']);}catch{branch='';}
     if(branch!==this.branch)throw new Error('This folder is not on its '+this.branch+' branch; the notebook syncs only there');
+    return gitDir;
   }
   // Whether the owner's Git checks notebook pages out exactly as the notebook
   // stores them. Git for Windows ships core.autocrlf=true, which writes every
@@ -1214,7 +1217,10 @@ export class FileSync {
   }
   reconcileFolder(){
     try{
-      this.folderReady();
+      const gitDir=this.folderReady();
+      if(this.inScope('routines/journal/entries/Page.md')&&!retireLegacyJournalQueue(this.store.state,gitDir,{gitRunning:this.gitRunning})){
+        throw Error('Waiting for the previous journal sync to finish before the notebook takes over');
+      }
       let networkError=null;
       let empty=false;
       try{this.git(['fetch','--no-tags',this.remote,this.branch],undefined,{timeout:this.limits.fetch});}catch(error){networkError=error;}

@@ -13,7 +13,7 @@ function mcDir() {
   fs.writeFileSync(path.join(d, "routines", "journal", "settings.json"), JSON.stringify({ timezone: "Europe/Berlin", git_sync: "off", nudge: { enabled: true } }));
   return d;
 }
-const run = (h, now, ...a) => spawnSync(process.execPath, [BIN, ...a, "--godspeed", h], { encoding: "utf8", env: { ...process.env, GODSPEED_NOW: now } });
+const run = (h, now, ...a) => spawnSync(process.execPath, [BIN, ...a, "--godspeed", h], { encoding: "utf8", env: { ...process.env, GODSPEED_JOURNAL_NOTEBOOK_WRITER: "1", GODSPEED_NOW: now } });
 
 test("start, define, done round trip with the definition handed back", () => {
   const h = mcDir();
@@ -40,9 +40,10 @@ test("tick prints the nudge once and writes the record", () => {
 });
 
 test("context and tick never fail, even with no mission control folder", () => {
-  const r = spawnSync(process.execPath, [BIN, "context", "--godspeed", os.tmpdir()], { encoding: "utf8" });
+  const options = { encoding: "utf8", env: { ...process.env, GODSPEED_JOURNAL_NOTEBOOK_WRITER: "1" } };
+  const r = spawnSync(process.execPath, [BIN, "context", "--godspeed", os.tmpdir()], options);
   assert.equal(r.status, 0); assert.equal(r.stdout, "");
-  const t = spawnSync(process.execPath, [BIN, "tick", "--godspeed", os.tmpdir()], { encoding: "utf8" });
+  const t = spawnSync(process.execPath, [BIN, "tick", "--godspeed", os.tmpdir()], options);
   assert.equal(t.status, 0); assert.equal(t.stdout, "");
 });
 
@@ -81,14 +82,11 @@ test("done with an ambiguous word dies naming both matches", () => {
   assert.match(r.stderr, /Several open tasks match "video": Edit video A \/ Edit video B\. Say which one\./);
 });
 
-test("an unrecognised GODSPEED_JOURNAL_GIT_SYNC value is ignored, with one warning, and settings still apply", () => {
+test("the notebook owns journal sync even with a legacy git_sync setting", () => {
   const h = mcDir();
-  fs.writeFileSync(path.join(h, "routines", "journal", "settings.json"), JSON.stringify({ timezone: "Europe/Berlin", git_sync: "off" }));
-  const r = spawnSync(process.execPath, [BIN, "note", "still on it", "--godspeed", h], {
-    encoding: "utf8", env: { ...process.env, GODSPEED_NOW: "2026-09-22T08:40:00Z", GODSPEED_JOURNAL_GIT_SYNC: "comit" },
-  });
-  assert.equal(r.status, 0, r.stderr);
-  assert.match(r.stderr, /GODSPEED_JOURNAL_GIT_SYNC is "comit", expected auto, commit or off; using settings\./);
+  const r = run(h, "2026-09-22T08:00:00Z", "config", "set", "git_sync", "auto");
+  assert.equal(r.status, 1);
+  assert.match(r.stderr, /The notebook manages journal sync now/);
 });
 
 test("config set and show", () => {

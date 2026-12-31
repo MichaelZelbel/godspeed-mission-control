@@ -342,6 +342,11 @@ export async function settle({root,made,now=()=>new Date(),chat=restartChat}){
   fs.rmSync(path.join(state,'source'),{recursive:true,force:true});
   const version=installedVersion({root});
   const status=writeStatus(root,{...readStatus(root),state:'updated',to:version,message:'Updated to '+version+'.'},now);
+  const journal=path.join(state,'versions',current,'third-party','addons','godspeed-journal');
+  if(process.platform!=='win32'&&fs.existsSync(path.join(journal,'bin','godspeed-journal.mjs'))){
+    try { (await import('./journal-launchers.mjs')).updateJournalLaunchers(journal); }
+    catch { console.error('Godspeed Mission Control: the installed journal launchers could not be updated.'); }
+  }
   // Never a reason for an update that worked to say it failed.
   try{await chat({root});}catch{}
   return status;

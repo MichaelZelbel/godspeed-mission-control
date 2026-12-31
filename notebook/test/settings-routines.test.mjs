@@ -1222,7 +1222,7 @@ const hermesDelivers=(configText,job,out)=>{
 };
 const COACH_JOB='Coach reminders and habit check',NOTICE_JOB='Godspeed notices';
 const journalBin=fileURLToPath(new URL('../../third-party/addons/godspeed-journal/bin/godspeed-journal.mjs',import.meta.url));
-const journalEnv=home=>isolatedEnv(home,{GODSPEED_JOURNAL_GIT_SYNC:'off'});
+const journalEnv=home=>isolatedEnv(home,{GODSPEED_JOURNAL_NOTEBOOK_WRITER:'1'});
 // An adopted mission control with the journal's check-ins and the coach's reminders switched on, after
 // the notice sender's first start: the owner's config.yaml is left as it is, so Hermes wraps.
 async function adoptedWithCheckIns(t){
@@ -1260,7 +1260,7 @@ test('a journal check-in on an adopted mission control keeps its own stop hint a
  queueNotice(store,{id:'backup-1',text:'Last night\'s backup failed.'});
  execFileSync(process.execPath,[journalBin,'start','Edit video','--godspeed',root],{env:{...journalEnv(home),GODSPEED_NOW:'2026-09-22T08:40:00Z'},windowsHide:true});
  const python=['python3','python'].find(p=>{try{execFileSync(p,['--version'],{stdio:'ignore'});return true;}catch{return false;}});
- const checkin=execFileSync(python,[path.join(home,'scripts','godspeed-journal-checkins.py')],{cwd:path.join(home,'scripts'),encoding:'utf8',env:isolatedEnv(home,{GODSPEED_JOURNAL_GIT_SYNC:'off',GODSPEED_NOW:'2026-09-22T11:45:00Z'}),windowsHide:true}).trim();
+ const checkin=execFileSync(python,[path.join(home,'scripts','godspeed-journal-checkins.py')],{cwd:path.join(home,'scripts'),encoding:'utf8',env:{...journalEnv(home),GODSPEED_NOW:'2026-09-22T11:45:00Z'},windowsHide:true}).trim();
  assert.match(checkin,/^From your journal: today at 10:40 you started "Edit video"/);
  const delivered=hermesDelivers(config,job(JOURNAL_JOB),checkin);
  assert.ok(delivered.endsWith(`stop reminder ${JOURNAL_JOB}").`),delivered);

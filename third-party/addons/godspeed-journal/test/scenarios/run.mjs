@@ -49,7 +49,7 @@ for (const c of cases.filter((x) => !only || x.name.includes(only))) {
   fs.writeFileSync(path.join(bin, "godspeed-journal.cmd"), `@echo off\r\nnode "${script}" %* --godspeed "${mcDir}"\r\n`);
   const t0 = "2026-09-22T08:40:00.000Z";
   const tNow = new Date(Date.parse(t0) + (c.now_offset_min || 5) * 60000).toISOString();
-  const env = { ...process.env, PATH: bin + path.delimiter + process.env.PATH, GODSPEED_JOURNAL_DIR: mcDir };
+  const env = { ...process.env, PATH: bin + path.delimiter + process.env.PATH, GODSPEED_JOURNAL_DIR: mcDir, GODSPEED_JOURNAL_NOTEBOOK_WRITER: "1" };
   const cli = (args, now) => spawnSync(process.execPath, [script, ...args, "--godspeed", mcDir], { encoding: "utf8", env: { ...env, GODSPEED_NOW: now } });
   for (const [k, v] of c.config || []) cli(["config", "set", k, v], t0);
   for (const s of c.setup || []) cli(s, t0);

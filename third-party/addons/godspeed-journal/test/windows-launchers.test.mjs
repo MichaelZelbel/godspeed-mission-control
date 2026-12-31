@@ -29,7 +29,7 @@ function sandbox() {
   const wordsFile = path.join(d, "words.txt"); fs.writeFileSync(wordsFile, WORDS);
   // A cut command line loses --godspeed too; the mission control folder then comes from the
   // environment, so it points at this sandbox and never at a real journal.
-  const env = { ...process.env, GODSPEED_JOURNAL_DIR: mc, HOME: home, USERPROFILE: home, GODSPEED_JOURNAL_GIT_SYNC: "off" };
+  const env = { ...process.env, GODSPEED_JOURNAL_DIR: mc, HOME: home, USERPROFILE: home, GODSPEED_JOURNAL_NOTEBOOK_WRITER: "1" };
   return { d, bin, mc, wordsFile, env };
 }
 const entries = (mc) => readEntries(mc, SETTINGS, { days: 2 });

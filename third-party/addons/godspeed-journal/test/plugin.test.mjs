@@ -20,7 +20,7 @@ spec=importlib.util.spec_from_file_location("p", r"${path.join(ROOT, "hermes", "
 m=importlib.util.module_from_spec(spec); spec.loader.exec_module(m)
 m._bin=lambda: r"${bin}"
 print(repr(m.on_pre_llm_call(session_id="s", user_message="hi")))`;
-  const env = { ...process.env, GODSPEED_JOURNAL_DIR: h, GODSPEED_NOW: "2026-09-22T09:00:00Z" };
+  const env = { ...process.env, GODSPEED_JOURNAL_DIR: h, GODSPEED_JOURNAL_NOTEBOOK_WRITER: "1", GODSPEED_NOW: "2026-09-22T09:00:00Z" };
   assert.match(spawnSync(py, ["-c", probe], { encoding: "utf8", env }).stdout, /None/);
   spawnSync(process.execPath, [path.join(ROOT, "bin", "godspeed-journal.mjs"), "start", "Edit video", "--godspeed", h], { env: { ...env, GODSPEED_NOW: "2026-09-22T08:40:00Z" } });
   assert.match(spawnSync(py, ["-c", probe], { encoding: "utf8", env }).stdout, /Edit video/);
@@ -38,7 +38,7 @@ spec=importlib.util.spec_from_file_location("p", r"${path.join(ROOT, "hermes", "
 m=importlib.util.module_from_spec(spec); spec.loader.exec_module(m)
 m._bin=lambda: r"${path.join(h, "no-launcher-here")}"
 print(repr(m.on_pre_llm_call(session_id="s", user_message="hi")))`;
-  const env = { ...process.env, GODSPEED_JOURNAL_DIR: h, GODSPEED_NOW: "2026-09-22T09:00:00Z", GODSPEED_NODE: process.execPath, GODSPEED_JOURNAL_SCRIPT: script };
+  const env = { ...process.env, GODSPEED_JOURNAL_DIR: h, GODSPEED_JOURNAL_NOTEBOOK_WRITER: "1", GODSPEED_NOW: "2026-09-22T09:00:00Z", GODSPEED_NODE: process.execPath, GODSPEED_JOURNAL_SCRIPT: script };
   spawnSync(process.execPath, [script, "start", "Edit video", "--godspeed", h], { env: { ...env, GODSPEED_NOW: "2026-09-22T08:40:00Z" } });
   assert.match(spawnSync(py, ["-c", probe], { encoding: "utf8", env }).stdout, /Edit video/);
   const { GODSPEED_JOURNAL_SCRIPT, GODSPEED_NODE, ...withoutScript } = env;

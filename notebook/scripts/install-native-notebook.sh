@@ -951,6 +951,11 @@ if [ -n "$started" ]; then
   # The new notebook answers, so the update worked: the copy it made before stays, older ones
   # go. A notebook that did not answer ended the installation above.
   prune_update_copies
+  # A failed upgrade restores the earlier version above. Only an activated
+  # notebook may take over the terminal commands an older Journal installed.
+  if ! "$node" --input-type=module -e 'import path from "node:path";import {pathToFileURL} from "node:url";const kit=process.argv[1];if(process.platform!=="win32"){const {updateJournalLaunchers}=await import(pathToFileURL(path.join(kit,"notebook/core/journal-launchers.mjs")));updateJournalLaunchers(path.join(kit,"third-party/addons/godspeed-journal"));}' "$version"; then
+    echo 'The installed journal launchers could not be updated.' >&2
+  fi
   # Now that the notebook answers, the chat may start again with the add-ons wired above and find the
   # notebook's tools. An update from inside the service does this in its last step (core/update.mjs).
   restart_chat

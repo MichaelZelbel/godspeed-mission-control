@@ -134,7 +134,7 @@ if(command==='init'){
 }else if(['coach','journal','charm'].includes(command)){
   const addon='godspeed-'+command;
   const executable=fileURLToPath(new URL('../../third-party/addons/'+addon+'/bin/'+addon+'.mjs',import.meta.url));
-  process.stdout.write(execFileSync(process.execPath,[executable,verb,...rest,'--godspeed',root],{encoding:'utf8',windowsHide:true,env:{...process.env,GODSPEED_COACH_GIT_SYNC:'off',GODSPEED_JOURNAL_GIT_SYNC:'off'}}));process.exit(0);
+  process.stdout.write(execFileSync(process.execPath,[executable,verb,...rest,'--godspeed',root],{encoding:'utf8',windowsHide:true,env:{...process.env,GODSPEED_COACH_GIT_SYNC:'off'}}));process.exit(0);
 }else if(command==='assistant'&&verb==='profiles')result=assistantProfiles(store);
 else if(command==='assistant'&&verb==='select')result=selectAssistantProfile(store,rest[0]);
 else if(command==='record'){

@@ -97,7 +97,7 @@ function mcDir() {
   return d;
 }
 const SETTINGS = { timezone: "Europe/Berlin" };
-const run = (h, ...a) => spawnSync(process.execPath, [BIN, ...a, "--godspeed", h], { encoding: "utf8", env: { ...process.env, GODSPEED_NOW: "2026-10-11T14:38:00Z" }, windowsHide: true });
+const run = (h, ...a) => spawnSync(process.execPath, [BIN, ...a, "--godspeed", h], { encoding: "utf8", env: { ...process.env, GODSPEED_JOURNAL_NOTEBOOK_WRITER: "1", GODSPEED_NOW: "2026-10-11T14:38:00Z" }, windowsHide: true });
 
 test("--words-file saves the words verbatim, for a note, a start and a done, with every flag after it", () => {
   const h = mcDir();

@@ -48,7 +48,7 @@ export function scopedQuery(query,scopes){
 }
 export function toolScope(name,args){
   if(['list_contact_topics','get_contact_topic_history','create_contact_topic','update_contact_topic','discuss_contact_topic','archive_contact_topic','reopen_contact_topic','undo_contact_topic_event'].includes(name))return 'contacts';
-  if(name==='personal_operation')return 'actions';
+  if(name==='personal_operation'||name==='journal_ingest')return 'actions';
   if(['search_knowledge','validate_knowledge','get_stats'].includes(name))return 'stats';
   // Menerio's names (server/memory-tools.mjs).
   if(['search_brain','list_recent','list_recent_notes','trash_note'].includes(name))return 'notes';
