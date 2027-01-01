@@ -36,6 +36,8 @@ export const GUARDS={
  // Nothing is closed on the second look alone, and with something found nothing is called open on it alone.
  off:['core/reminder-record.mjs',"(['waiting','part'].includes(a.answer)?{}:{unchecked:true})","(a.answer!=='other'?{}:{unchecked:true})"],
  open:['core/reminder-record.mjs',"(['waiting','part'].includes(a.answer)?{}:{unchecked:true})","(['waiting','part','other'].includes(a.answer)?{}:{unchecked:true})"],
+ // What is closed is this very thing. Whoever knows the reminder takes another one of its kind for it.
+ thing:['core/reminder-questions.mjs',"{ok:true,agrees:answer==='same'}","{ok:true,agrees:true}"],
  // When more was found than one look can be shown, the words that may settle it are shown first, and when not even all
  // of those could be shown, it is not called open.
  chosen:['core/reminder-record.mjs',"found.sort((a,b)=>decisive.has(b)-decisive.has(a))","found"],
@@ -104,12 +106,12 @@ const BEFORE=['Base directory for this skill: /home/skills/journal\n\n# Journal\
 const STILL='I am still looking into it, one moment please. '.padEnd(140,'.');
 // The line for a machine whose chats stopped arriving.
 const QUIET=/The chats from attic last arrived on [^.]+\. What you finished there since then is not known here\./g;
-const SEEN=['open','told','unknown','closed','ticked','cut','skipped','silent','overlooked','doubted','chatter'];
+const SEEN=['open','told','unknown','closed','ticked','cut','skipped','silent','overlooked','doubted','chatter','another'];
 const HEDGE=/already be done|not checked|you said|your assistant wrote|You did your part|something was said about it/;
 
 // What a made-up sentence means, which only this world and its AI know. The sentence never names the reminder.
-//   kind: done | called_off | waiting | part | undone | plan (which says nothing of how far it is); windows: the
-//   first days of the rounds it is about
+//   kind: done | called_off | waiting | part | undone | plan (which says nothing of how far it is) | another (another
+//   thing of the same kind is done, which says nothing of this one); windows: the first days of the rounds it is about
 class World{
  constructor(seed){
   this.r=chance(seed);this.seed=seed;this.now=Date.parse('2027-03-01T07:00:00Z')+this.r.int(40)*DAY;this.root=fs.mkdtempSync(path.join(os.tmpdir(),'reminder-world-'));
@@ -172,7 +174,7 @@ class World{
   return this.page(m).windows.map(w=>w.start).filter(from=>!mine.some(x=>x.obligation_window===from));
  }
  // ---- the chats
- phrase(m,at,kinds=['done','done','done','done','waiting','part','undone','plan','called_off']){
+ phrase(m,at,kinds=['done','done','done','done','waiting','part','undone','plan','called_off','another']){
   // Nothing is said about a thing before it began: that is before what the reading promises to have read.
   if(dayOf(at)<m.began)return null;
   const today=dayOf(at),all=this.page(m).windows.map(w=>w.start),begun=all.filter(from=>from<=today),open=this.openWindows(m);
@@ -182,8 +184,8 @@ class World{
   if(m.repeats&&open.length&&this.r.odds(0.4)){const one=this.r.pick(open);windows=[one];if(one>today)named=' for the round of '+one;}
   if(m.repeats&&this.r.odds(0.2)&&begun.length)windows=begun;
   if(!windows.length)return null;
-  const text='the '+words+' matter '+{done:'is settled',waiting:'lies with them now',part:'is half way',undone:'came back to me',plan:'can wait until Monday',called_off:'will not happen'}[kind]+named;
-  this.means.set(text,{slug:m.slug,kind,windows,named:named.trim()});return text;
+  const text='the '+words+' matter '+{done:'is settled',waiting:'lies with them now',part:'is half way',undone:'came back to me',plan:'can wait until Monday',called_off:'will not happen',another:'of the other one is settled'}[kind]+named;
+  this.means.set(text,{slug:m.slug,kind,windows,named:named.trim(),...(kind==='another'?{mixed:this.r.odds(0.7)}:{})});return text;
  }
  talk(){
   const m=this.r.pick(this.reminders),at=this.now-(this.r.odds(0.25)?this.r.int(6*DAY):0),words=this.r.odds(0.6)?this.phrase(m,at):null;
@@ -228,7 +230,7 @@ class World{
   const since=Math.max(-Infinity,...this.putBack.filter(p=>p.slug===slug&&(!p.from||p.from===from)).map(p=>p.at));let last=null;
   for(const row of this.filed()){
    const at=Date.parse(row.at+'Z');if(!(at>since))continue;
-   for(const text of [row.text,row.answer])for(const [words,m] of this.means)if(m.slug===slug&&m.kind!=='plan'&&m.windows.includes(from)&&text.includes(words)&&(!last||at>=last.at))last={...m,at,words,row};
+   for(const text of [row.text,row.answer])for(const [words,m] of this.means)if(m.slug===slug&&!['plan','another'].includes(m.kind)&&m.windows.includes(from)&&text.includes(words)&&(!last||at>=last.at))last={...m,at,words,row};
   }
   return last;
  }
@@ -239,7 +241,7 @@ class World{
   return async({system,prompt})=>{
    const asked=JSON.parse(prompt),bug=bad();if(this.store.holding)throw Error('The AI was asked while the workspace was held');
    if(bug==='throws')throw Error('no answer');if(bug==='garbage')return {text:'I am sorry, I cannot {help}'};
-   return {text:(this.r.odds(0.3)?'```json\n':'')+JSON.stringify(asked.reminders?this.find(asked,bug):asked.windows?this.settle(asked,bug):this.doubt(asked,bug))};
+   return {text:(this.r.odds(0.3)?'```json\n':'')+JSON.stringify(asked.reminders?this.find(asked,bug):asked.windows?this.settle(asked,bug):asked.sentence?this.which(asked,bug):asked.happened?this.same(asked,bug):this.doubt(asked,bug))};
   };
  }
  find({reminders,exchanges},bug){
@@ -251,7 +253,7 @@ class World{
    for(const [words,m] of this.means)for(const side of [e.person,e.assistant])if(side?.includes(words)){
     const r=reminders.find(r=>this.reminders.find(x=>x.title===r.what)?.slug===m.slug);
     if(r&&bug==='overlooks'&&!this.overlooked.has(words)){missed.add(words);continue;}
-    if(r&&!(bug==='half'&&this.r.odds(0.7)))items.push({reminder:r.id,exchange:e.id,state:m.state||{undone:'started',part:'started',plan:this.r.pick(['done','started'])}[m.kind]||m.kind,quote:bug==='wrong quote'?'the thing is all done':words});
+    if(r&&!(bug==='half'&&this.r.odds(0.7)))items.push({reminder:r.id,exchange:e.id,state:m.state||{undone:'started',part:'started',another:'done',plan:this.r.pick(['done','started'])}[m.kind]||m.kind,quote:bug==='wrong quote'?'the thing is all done':words});
    }
   }
   for(const words of missed)this.overlooked.add(words);this.seen.overlooked+=missed.size;
@@ -272,6 +274,9 @@ class World{
    if(bug==='says other'&&last&&last.m.kind!=='undone'){this.misjudged.add(slug);return {window:w.id,answer:'other'};}
    const taken=bug==='calls it done'&&this.lastWords(exchanges.slice(after+1),slug,from,['plan','part','waiting','undone']);
    if(taken){this.misjudged.add(slug);return {window:w.id,answer:'finished',exchange:taken.e.id,quote:taken.words,named:taken.m.named};}
+   // Words about another thing of its kind are mostly taken for this one, by this look and by its check: both know the reminder.
+   const mixed=this.lastWords(exchanges.slice(after+1),slug,from,['done','called_off','waiting','part','undone','another']);
+   if(mixed?.m.mixed){this.misjudged.add(slug);return {window:w.id,answer:'finished',exchange:mixed.e.id,quote:mixed.words,named:mixed.m.named};}
    // Now and then it takes words from before a round for that round, although they name none. (Whether words that
    // name a round name this one is the AI's to judge; the product can only ask that they stand there.)
    if(!last&&['wrong round','says other','calls it done'].includes(bug))exchanges.forEach((e,i)=>{if(i<=after||!(e.day<from))return;for(const [words,m] of this.means)if(m.slug===slug&&m.kind==='done'&&!m.named&&(e.person?.includes(words)||e.assistant?.includes(words)))last={e,words,m};});
@@ -286,11 +291,20 @@ class World{
   if(bug==='empty')return {};
   const last=this.lastWords(exchanges,this.reminders.find(x=>x.title===reminder.what).slug,reminder.first_day);
   if(because){
-   const meant=[...this.means].find(([words])=>because.sentence.includes(words))?.[1],off=meant&&!['done','called_off'].includes(meant.kind)?false:['done','called_off'].includes(last?.m.kind)||!last&&!!meant&&this.r.odds(0.5);
+   const meant=[...this.means].find(([words])=>because.sentence.includes(words))?.[1],off=meant?.kind==='another'?true:meant&&!['done','called_off'].includes(meant.kind)?false:['done','called_off'].includes(last?.m.kind)||!last&&!!meant&&this.r.odds(0.5);
    if(!off)this.seen.doubted++;return {answer:off?'take_off':'keep'};
   }
   if(!last||last.m.kind==='undone')return {answer:'say_it'};
   this.seen.doubted++;return {answer:'careful',exchange:last.e.id,quote:bug==='wrong quote'?'it was settled long ago':last.words};
+ }
+ // Somebody who is not told the reminder says what the sentence is about, and then that is compared. Now and then it
+ // cannot tell, also for the thing itself.
+ which({sentence},bug){return bug==='empty'?{thing:''}:{thing:sentence.words,named:[sentence.words,...(bug==='wrong quote'?['the thing is all done']:[])]};}
+ same({reminder,happened},bug){
+  if(bug==='empty')return {};
+  const meant=[...this.means].find(([words])=>happened.what.includes(words))?.[1],another=meant?.kind==='another';
+  if(another)this.seen.another++;else if(bug==='half'){this.misjudged.add(this.reminders.find(x=>x.title===reminder.what).slug);return {answer:'cannot_tell'};}
+  return {answer:another?this.r.pick(['different','cannot_tell']):'same'};
  }
  // ---- reading, perhaps cut off somewhere between two writes
  async read({fails=this.r.pick([0,0,0.2,0.5,0.9]),cut=this.r.odds(0.2),maxCalls=this.r.pick([1,3,8,40])}={}){
