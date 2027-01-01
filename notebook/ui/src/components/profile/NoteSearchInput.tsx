@@ -10,6 +10,10 @@ interface NoteSearchInputProps {
   selectedNoteId: string | null;
   selectedNoteTitle?: string;
   onSelect: (noteId: string | null, title: string | null) => void;
+  /** The words around the box, for a screen that picks a note for something other than linking. */
+  placeholder?: string;
+  searchLabel?: string;
+  clearLabel?: string;
 }
 
 interface NoteResult {
@@ -17,7 +21,14 @@ interface NoteResult {
   title: string;
 }
 
-export function NoteSearchInput({ selectedNoteId, selectedNoteTitle, onSelect }: NoteSearchInputProps) {
+export function NoteSearchInput({
+  selectedNoteId,
+  selectedNoteTitle,
+  onSelect,
+  placeholder = "Search notes to link...",
+  searchLabel = "Search notes to link",
+  clearLabel = "Unlink note",
+}: NoteSearchInputProps) {
   const { user } = useAuth();
   const [query, setQuery] = useState("");
   const [results, setResults] = useState<NoteResult[]>([]);
@@ -73,7 +84,7 @@ export function NoteSearchInput({ selectedNoteId, selectedNoteTitle, onSelect }:
       <div className="flex items-center gap-2 rounded-md border border-input bg-background px-3 py-2 text-sm">
         <FileText className="h-3.5 w-3.5 text-muted-foreground shrink-0" />
         <span className="truncate flex-1">{resolvedTitle || "Linked note"}</span>
-        <button aria-label="Unlink note"
+        <button aria-label={clearLabel}
           type="button"
           onClick={() => {
             onSelect(null, null);
@@ -89,8 +100,8 @@ export function NoteSearchInput({ selectedNoteId, selectedNoteTitle, onSelect }:
 
   return (
     <div ref={ref} className="relative">
-      <Input aria-label="Search notes to link"
-        placeholder="Search notes to link..."
+      <Input aria-label={searchLabel}
+        placeholder={placeholder}
         value={query}
         onChange={(e) => setQuery(e.target.value)}
         onFocus={() => results.length > 0 && setOpen(true)}
