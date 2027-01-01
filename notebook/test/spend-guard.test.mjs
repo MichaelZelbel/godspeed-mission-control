@@ -147,3 +147,27 @@ test('the day log still sees an over-limit reading after a later check failed',a
  assert.equal(overSpendLimit(store,new Date(at+31*60000)),true,'the reading from half an hour ago still counts');
  assert.equal(overSpendLimit(store,new Date(at+3*3600000)),false,'a reading older than two hours is unknown');
 });
+
+// 1 January 2027: OpenRouter connected only as Hermes' backup, naming no key, was never checked.
+test('a backup entry that names no key uses the standard OpenRouter key, as Hermes does',()=>{
+ const keysFor=(config,env)=>{const store=setup(),home=fs.mkdtempSync(path.join(os.tmpdir(),'godspeed-hermes-'));if(config!==null)atomic(path.join(home,'config.yaml'),config);atomic(path.join(home,'.env'),env);return spendGuardKeys({state:store.state,hermesHome:home});};
+ const bare='fallback_providers: [{"provider":"openrouter","model":"x/y"}]\n';
+ assert.deepEqual(keysFor(bare,'OPENROUTER_API_KEY=standard-key\n'),['standard-key']);
+ assert.deepEqual(keysFor('fallback_providers: [{"provider":"openrouter","model":"x/y","key_env":"NOT_SET"}]\n','OPENROUTER_API_KEY=standard-key\n'),['standard-key']);
+ assert.deepEqual(keysFor('fallback_providers: [{"provider":"openrouter","model":"x/y","api_key":"own-key"}]\n','OPENROUTER_API_KEY=standard-key\n'),['own-key']);
+ assert.deepEqual(keysFor('fallback_providers: [{"provider":"other","model":"x/y"}]\n','OPENROUTER_API_KEY=standard-key\n'),[]);
+ assert.deepEqual(keysFor(bare+'fallback_model:\n  provider: openrouter\n  model: a/b\n','OPENROUTER_API_KEY=standard-key\n'),['standard-key'],'the same key twice counts once');
+});
+
+test('the hourly check starts at launch for a Hermes backup that names no key',async t=>{
+ const env={GODSPEED_ORIGINAL_RUNTIME:'on'};
+ const root=fs.mkdtempSync(path.join(os.tmpdir(),'godspeed-spend-server-')),home=path.join(root,'.hermes-home');fs.mkdirSync(home,{recursive:true});
+ atomic(path.join(home,'config.yaml'),'model:\n  default: x\nfallback_providers: [{"provider":"openrouter","model":"x/y"}]\n');atomic(path.join(home,'.env'),'OPENROUTER_API_KEY=sk-or-standard-secret\n');
+ const assistant=path.join(root,'assistant-test.json');fs.writeFileSync(assistant,JSON.stringify({verified:true,executable:'hermes',home}));env.GODSPEED_ASSISTANT_CONFIG=assistant;
+ for(const [name,value] of Object.entries(env)){const was=process.env[name];process.env[name]=value;t.after(()=>{if(was===undefined)delete process.env[name];else process.env[name]=was;});}
+ const {createService}=await import('../server/main.mjs');
+ const service=await createService({root,port:0,provider:async()=>'{}'});
+ t.after(async()=>{await service.close();fs.rmSync(root,{recursive:true,force:true,maxRetries:5,retryDelay:200});});
+ const job=service.store.get('jobs','spend-guard');assert.deepEqual([job?.kind,job?.interval_ms,job?.paused],['spend-guard',3600000,false]);
+ assert.equal(JSON.stringify(job).includes('sk-or-standard-secret'),false);
+});
