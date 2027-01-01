@@ -30,7 +30,10 @@
  *   mc-prompt-harvest              harvest, commit, pull, push. Quiet unless something is wrong.
  *   mc-prompt-harvest --verbose    say what happened
  *   mc-prompt-harvest --no-push    harvest and commit only
- *   mc-prompt-harvest --once-a-day do nothing if it already ran today on this computer
+ *   mc-prompt-harvest --once-a-day do nothing if it already ran today on this computer, when you
+ *                                  type it yourself. A scheduled run (nobody at a terminal) ignores
+ *                                  it and works every hour, and takes the flag out of the schedule
+ *                                  an earlier installer wrote (see unhourlySchedule below).
  *   node prompt-harvest.js --collector <args>   run mc-prompt-archive with a Python that works
  *                                  here (what `mc-prompt-archive` and its .cmd do; see below)
  */
@@ -65,7 +68,11 @@ if (ARGS[0] === '--collector') {
 }
 const VERBOSE = ARGS.includes('--verbose') || ARGS.includes('-v');
 const NO_PUSH = ARGS.includes('--no-push');
-const ONCE_A_DAY = ARGS.includes('--once-a-day');
+const ONCE_A_DAY_FLAG = ARGS.includes('--once-a-day');
+/* GODSPEED_HARVEST_AS_SCHEDULED=1 or 0 says which it is, for the tests: a test has no terminal to give or withhold. */
+const SCHEDULED_RUN = ONCE_A_DAY_FLAG && (process.env.GODSPEED_HARVEST_AS_SCHEDULED
+  ? process.env.GODSPEED_HARVEST_AS_SCHEDULED === '1' : (!process.stdin.isTTY && !process.stdout.isTTY));
+const ONCE_A_DAY = ONCE_A_DAY_FLAG && !SCHEDULED_RUN;
 const STAMP = path.join(os.homedir(), '.godspeed', 'prompt-harvest-last');
 
 /* Per-device non-secret overrides, the same file scripts/secrets.{sh,ps1} read. Loaded here
@@ -246,6 +253,51 @@ function deviceEnvValue(name) {
 
 function today() { return new Date().toISOString().slice(0, 10); }
 
+/* CHATS REACH THE MISSION CONTROL EVERY HOUR (2.0.13).
+ * The schedule the installers wrote starts this program every hour, but with --once-a-day, so
+ * a chat typed after the day's first run waited up to a day for the other machines, and a
+ * reminder finished that evening was still open on the server the next morning. The installers
+ * are a separate program from the one that runs here, so an update of this file is what reaches
+ * a schedule that already exists: a run that nobody started at a terminal (the schedule) no
+ * longer honours --once-a-day and takes the flag out of its own schedule entry. Typed by hand
+ * at a terminal, --once-a-day still does what it says. A run with nothing new still commits at
+ * most one receipt a day (receiptOnlyAndSavedToday). An entry the person changed (another time,
+ * another command) does not have the installer's shape and is left alone. */
+const SCHEDULED_TASK_NAME = process.env.GODSPEED_HARVEST_TASK || 'Godspeed prompt archive';
+/* Takes the flag out of one crontab line, only when it is the installer's own line:
+ * `17 * * * * <this program, quoted or not> --once-a-day [>> log 2>&1]`. Returns null when the
+ * line is not that. */
+function unhourlyCronLine(line) {
+  const m = /^(\d+ \* \* \* \* .*prompt-harvest(?:\.js)?"?) --once-a-day((?: >>.*)?)\s*$/.exec(line);
+  return m ? m[1] + m[2] : null;
+}
+function unhourlySchedule() {
+  const changed = [];
+  try {
+    if (process.platform === 'win32' && !process.env.GODSPEED_HARVEST_FORCE_CRON) {
+      const ps = "$t=Get-ScheduledTask -TaskName $env:GH_TASK -ErrorAction SilentlyContinue;"
+        + "if($t -and $t.Actions[0].Arguments -match 'prompt-harvest\\.js\"?\\s+--once-a-day\\s*$'){"
+        + "$a=$t.Actions[0];$a.Arguments=($a.Arguments -replace '\\s+--once-a-day\\s*$','');"
+        + "Set-ScheduledTask -TaskName $env:GH_TASK -Action $a | Out-Null; 'changed' }";
+      const r = spawnSync('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', ps],
+        { encoding: 'utf8', windowsHide: true, timeout: 30000, env: Object.assign({}, process.env, { GH_TASK: SCHEDULED_TASK_NAME }) });
+      if (r.status === 0 && /changed/.test(r.stdout || '')) changed.push('scheduled task');
+    } else {
+      const cron = process.env.KB_CRONTAB || 'crontab';
+      const sh = /\.cmd$/i.test(cron);   // the tests' stand-in on Windows
+      const cur = spawnSync(cron, ['-l'], { encoding: 'utf8', timeout: 15000, shell: sh });
+      if (cur.status !== 0 || !cur.stdout) return changed;
+      let any = false;
+      const out = cur.stdout.split('\n').map((l) => { const n = unhourlyCronLine(l); if (n !== null) { any = true; return n; } return l; });
+      if (any) {
+        const w = spawnSync(cron, ['-'], { input: out.join('\n'), encoding: 'utf8', timeout: 15000, shell: sh });
+        if (w.status === 0) changed.push('crontab');
+      }
+    }
+  } catch (_) { /* a schedule we cannot rewrite is still a schedule; this run just works every time */ }
+  return changed;
+}
+
 function alreadyRanToday() {
   try { return fs.readFileSync(STAMP, 'utf8').trim().slice(0, 10) === today(); } catch (_) { return false; }
 }
@@ -355,6 +407,10 @@ function main() {
   /* A day this already ran is not a day nothing happened: the earlier run filed the receipt
    * and it still stands. Leaving it alone keeps `at` meaning "when this machine last did the
    * work", which is what the check on the other side reads. */
+  if (SCHEDULED_RUN) {
+    const done = unhourlySchedule();
+    if (done.length) say('the schedule no longer says --once-a-day (' + done.join(', ') + '): chats are filed every hour');
+  }
   if (ONCE_A_DAY && alreadyRanToday()) { say('already harvested today'); return 0; }
 
   /* A scheduled run that needs the folder to stay at one commit (the morning brief) sets
