@@ -5,6 +5,7 @@ import {topicDefinitions,topicToolNames,topicTool} from './topic-tools.mjs';
 import {assistantMutationContext,assertAssistantTable} from '../core/assistant-mutations.mjs';
 import {memoryDefinitions,memoryToolNames,memoryTool,searchNotes,relatedTo,readFile} from './memory-tools.mjs';
 import {notebookAddress} from '../core/notebook-address.mjs';
+import {ingestJournalEntry,journalIngestDefinition} from '../core/journal-ingest.mjs';
 import {VERSION} from '../core/version.mjs';
 import {contextStatus,markContext,setTimezone,keepAbout} from '../core/context-setup.mjs';
 import {linkTargets} from '../core/graph.mjs';
@@ -65,6 +66,7 @@ export const listableTypes=new Set(['notes','note_folders','contacts','contact_g
 const definitions=[
   ...topicDefinitions,
   ...memoryDefinitions,
+  journalIngestDefinition,
   // The getting-to-know-you chat after the technical setup (core/context-setup.mjs, recipe
   // context-setup): what is known already, where the chat stands, and the three things it keeps.
   {name:'context_setup',description:'The getting-to-know-you chat that follows the setup; use it only as the context-setup recipe says. action "status": what is known already (where the chat stands, the time zone and whether it came from their computer or an answer, whether they told you about themselves, their goals) and where they see it in the notebook. "start", "done", "skip": where the chat stands (skip when they skipped all of it). "timezone" with city: their city, or a time zone name like Asia/Kolkata, as your clock and the notebook\'s; when it answers found false, ask for the nearest big city or pass the zone name. "about" with text and words: keeps what they told you about themselves where you read it before you help; text is their own words, a file they sent, or the summary they confirmed. "goal" with title and words: files what they want help with first as their first goal. words is their latest message copied exactly.',inputSchema:{type:'object',properties:{action:{type:'string',enum:['status','start','done','skip','timezone','about','goal']},city:{type:'string'},text:{type:'string'},title:{type:'string'},words:{type:'string'}},required:['action']}},
@@ -155,6 +157,10 @@ export async function mcp(input,{store,query,index,domains,scopes,delegated=fals
           :action==='rules_setting'?{new_rules:shelf.newRules()}:(()=>{throw Error('Choose an action: overview, read, history, save, add_rule, remove_rule, undo, restore or rules_setting.');})();
       }
       else if(topicToolNames.includes(name))value=topicTool(name,a,{store,query});
+      else if(name==='journal_ingest'){
+        if(scopes&&!scopes.includes('actions'))throw Error('This API key does not grant journal access');
+        value=ingestJournalEntry(owner,a);
+      }
       // Each machine's notebook knows its own address (core/notebook-address.mjs); the server passes the port it listens on.
       else if(name==='get_notebook_link')value=(domains.notebookAddress||notebookAddress)();
       else if(name==='context_setup'){

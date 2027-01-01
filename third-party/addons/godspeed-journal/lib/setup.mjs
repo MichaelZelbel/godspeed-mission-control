@@ -8,7 +8,6 @@ import path from "node:path";
 import readline from "node:readline/promises";
 import { fileURLToPath } from "node:url";
 import * as P from "./paths.mjs";
-import { gitEnv } from "./sync.mjs";
 import { loadSettings, saveSettings, settingsFile, setSetting, validateSettings, DEFAULTS } from "./settings.mjs";
 import { readEntries } from "./store.mjs";
 import { recordNeeds, readRecord } from "./evidence.mjs";
@@ -21,9 +20,6 @@ const ok = (m) => console.log(`✓ ${m}`);
 const warn = (m) => console.log(`! ${m}`);
 const say = (m) => console.log(`\n${m}`);
 const run = (cmd, args, opts = {}) => spawnSync(cmd, args, { encoding: "utf8", shell: isWin, windowsHide: true, ...opts });
-// git is a real executable everywhere (never a .cmd shim), so it never needs the shell wrapper;
-// running it through one breaks quoting for any multi-word argument, such as a commit message.
-const git = (mcDir, args) => run("git", ["-C", mcDir, ...args], { shell: false, env: gitEnv() });
 
 // The bare form only ever appears in the manual-fix message now; a bare hook still counts as
 // "already there" so setup never doubles up on a hook a reader added by hand or an older
@@ -217,34 +213,20 @@ function stepClaude(mcDir, f) {
   let merged;
   try { merged = claudeHookMerge(text, command); } catch { warn(`${file} is not valid JSON; add this hook by hand: {"type":"command","command":"${command}"} under hooks.UserPromptSubmit`); return []; }
   if (merged === null) { ok("hook already there"); return []; }
-  const isRepo = fs.existsSync(path.join(mcDir, ".git"));
-  const dirty = isRepo && git(mcDir, ["status", "--porcelain", "--", ".claude/settings.json"]).stdout.trim() !== "";
   fs.writeFileSync(file, merged);
-  if (dirty) { ok(`hook added to ${file}; it had your own uncommitted changes, so it is left for you to commit`); return []; }
   ok(`hook added to ${file}`); return [file];
-}
-
-function stepGit(mcDir, paths) {
-  if (!paths.length || !fs.existsSync(path.join(mcDir, ".git"))) return;
-  const rel = paths.map((p) => path.relative(mcDir, p)).filter((p) => !p.startsWith(".."));
-  git(mcDir, ["add", "--", ...rel]);
-  if (git(mcDir, ["diff", "--cached", "--quiet", "--", ...rel]).status === 1) {
-    git(mcDir, ["commit", "-m", `Install godspeed-journal ${VERSION}`, "--", ...rel]);
-    ok("saved in mission control's history");
-  }
 }
 
 export async function setup(f) {
   const mcDir = P.findMissionControl({ arg: f.godspeed });
   if (!mcDir) { console.error("Could not find your mission control folder. Run this again from inside it, or add --godspeed <folder>."); return 1; }
   console.log(`godspeed-journal ${VERSION} into ${mcDir}`);
-  const recipes = stepRecipe(mcDir, f["extra-skills-dir"]);
+  stepRecipe(mcDir, f["extra-skills-dir"]);
   const st = await stepSettings(mcDir, f);
   if (st.failed) return 1;
   const bin = stepCommand();
   await stepHermes(mcDir, f, bin);
-  const claude = stepClaude(mcDir, f);
-  stepGit(mcDir, [...recipes, ...st.written, ...claude]);
+  stepClaude(mcDir, f);
   return check(mcDir, f);
 }
 

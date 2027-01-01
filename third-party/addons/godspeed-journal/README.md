@@ -173,13 +173,16 @@ Say what you want in your own words; your assistant runs `godspeed-journal confi
   "I don't want to say journal first."
 - **Moments** (`save_as_moments`): on by default, each finished task becomes a moment in the
   notebook's timeline. "Don't put my tasks in the timeline."
-- **Syncing** (`git_sync`): `auto` (the default) commits and pushes each entry, `commit` only
-  commits, `off` leaves git alone. It works per mission control folder in effect: one push sends
-  every local commit, so what an add-on set to `commit` saved goes out with the next push of one
-  set to `auto`. An entry that cannot be committed or pushed straight away (another program in
-  the middle of a pull, git busy, no network) waits in git's own folder, and one sync stays and
-  tries again until it goes out, at pauses of up to a quarter of an hour. The next save, or the next
-  check-in round on the computer that sends them, tries it too.
+- **Syncing** is handled by the notebook. The journal sends each entry to the notebook's MCP
+  endpoint. Offline entries stay here and are sent automatically when the notebook is reachable.
+  You can keep starting and finishing tasks while entries wait. `godspeed-journal sync` shows
+  whether any entries are waiting.
+
+The journal uses the local notebook automatically. For a remote notebook, set
+`GODSPEED_JOURNAL_NOTEBOOK_URL` to its HTTPS MCP address and `GODSPEED_JOURNAL_NOTEBOOK_TOKEN`
+to its API token if required. The journal also accepts `GODSPEED_NOTEBOOK_URL` and
+`GODSPEED_NOTEBOOK_API_KEY` from the shared notebook connection. Each queued entry keeps the
+address selected when it was saved.
 
 ## What a check-in looks like
 
@@ -254,7 +257,7 @@ you do.
 
 - `bin/`: the `godspeed-journal` command (Node, no dependencies).
 - `lib/`: storage, settings, tasks, what is already on record, the check-in and evening timers,
-  reports and git sync.
+  reports and delivery to the notebook.
 - `skill/interstitial-journal/`: the recipe the setup copies into your mission control.
 - `hermes/plugin/godspeed-journal/`: the plugin that shows open tasks before each turn.
 - `test/`: network-free tests, `npm test`.

@@ -46,12 +46,21 @@ export function parse(text) {
   return e;
 }
 
-export function writeEntry(mcDir, settings, entry, at = now()) {
+export function prepareEntry(mcDir, settings, entry, at = now()) {
   // Re-read the person's switch at the write boundary. Chat commands and background
   // workers can still hold settings loaded before Settings paused capture.
-  if (settings.capture_enabled === false || loadSettings(mcDir).capture_enabled === false) {
+  const current = loadSettings(mcDir);
+  if (settings.capture_enabled === false || current.capture_enabled === false) {
     throw new Error("Journal capture is paused. Resume it in Settings before saving an entry.");
   }
+  // Decide whether a close becomes a moment when it is recorded, even offline.
+  const moment = entry.kind === "done" && entry.moment === undefined ? { moment: current.save_as_moments === false ? "no" : "yes" } : {};
+  return { ...entry, ...moment, at: at.toISOString() };
+}
+
+// Used by the notebook itself, which owns both the Markdown and its sync.
+export function writeEntry(mcDir, settings, entry, at = now()) {
+  const full = prepareEntry(mcDir, settings, entry, at);
   const p = localParts(at, settings.timezone);
   const rel = path.join("routines", "journal", "entries", p.y, p.m, p.d);
   fs.mkdirSync(path.join(mcDir, rel), { recursive: true });
@@ -59,19 +68,16 @@ export function writeEntry(mcDir, settings, entry, at = now()) {
   const base = `${p.hms}-${entry.kind}-${slugify(label).slice(0, 24).replace(/-+$/, "")}`;
   let name = `${base}.md`;
   for (let n = 2; fs.existsSync(path.join(mcDir, rel, name)); n++) name = `${base}-${n}.md`;
-  // A close says whether it becomes a moment in the notebook's timeline, decided by the switch as
-  // it is now, so turning the switch on later does not bring back closes made while it was off,
-  // and turning it off does not lose a close made while it was on (issue #457).
-  const moment = entry.kind === "done" && entry.moment === undefined ? { moment: loadSettings(mcDir).save_as_moments === false ? "no" : "yes" } : {};
-  const full = { ...entry, ...moment, at: at.toISOString() };
   fs.writeFileSync(path.join(mcDir, rel, name), serialize(full));
   return { file: path.join(rel, name).replace(/\\/g, "/"), entry: full };
 }
 
-export function readEntries(mcDir, settings, { days = 8, until = now() } = {}) {
+export function readEntries(mcDir, settings, { days = 8, until = now(), queued = [] } = {}) {
   const out = [];
+  const dates = new Set();
   for (let i = days - 1; i >= 0; i--) {
     const p = localParts(new Date(until.getTime() - i * 86400000), settings.timezone);
+    dates.add(p.date);
     const dir = path.join(mcDir, "routines", "journal", "entries", p.y, p.m, p.d);
     let names = [];
     try { names = fs.readdirSync(dir).filter((n) => n.endsWith(".md")); } catch { continue; }
@@ -79,6 +85,9 @@ export function readEntries(mcDir, settings, { days = 8, until = now() } = {}) {
       const e = parse(fs.readFileSync(path.join(dir, n), "utf8"));
       if (e && e.at && new Date(e.at) <= until) out.push(e);
     }
+  }
+  for (const {date, entry} of queued) {
+    if (dates.has(date) && new Date(entry.at) <= until) out.push(entry);
   }
   const seen = new Set();
   return out.filter((e) => { const k = e.at + e.kind + (e.task || "") + e.words; if (seen.has(k)) return false; seen.add(k); return true; })

@@ -187,7 +187,7 @@ test('two clones of an owner\'s repository that ignores only FULL-ALPHA.md are r
     assert.equal(read(dir,'NOTEBOOK.md'),notebookNoteText);assert.equal(has(dir,'FULL-ALPHA.md'),false);
     assert.equal(read(dir,'.gitignore'),ignore,'the owner\'s ignore file is untouched');
     const joined=await joinRepository(new Store(dir));
-    assert.equal(joined.repository,'folder');assert.deepEqual(joined.paths,['notebook']);
+    assert.equal(joined.repository,'folder');assert.deepEqual(joined.paths,['notebook','routines/journal']);
     assert.ok(!w.run(dir,'status','--porcelain','--untracked-files=all').split('\n').some(line=>/NOTEBOOK\.md|\.gitignore/.test(line)),'Git sees nothing of the note and no change to a tracked file');
     clones.push(dir);
   }

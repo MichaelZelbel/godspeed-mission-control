@@ -82,7 +82,7 @@ test('an owner\'s own mission control repository still joins in folder mode and 
   w.git(seed,'init','-q','-b','main');w.git(seed,'add','-A');w.git(seed,'-c','user.name=Owner','-c','user.email=owner@localhost','commit','-qm','Owner');w.git(seed,'push','-q',address,'main');
   const dir=path.join(w.base,'envy');w.git(w.base,'clone','-q',address,dir);
   const joined=await joinRepository(new Store(dir));
-  assert.equal(joined.repository,'folder');assert.deepEqual(joined.paths,['notebook']);
+  assert.equal(joined.repository,'folder');assert.deepEqual(joined.paths,['notebook','routines/journal']);
   assert.equal(fs.readFileSync(path.join(dir,'.gitignore'),'utf8'),ignore,'the owner\'s ignore file is untouched');
   const plain=path.join(w.base,'plain');fs.mkdirSync(plain);
   await assert.rejects(joinRepository(new Store(plain)),/no repository of its own/);

@@ -127,7 +127,10 @@ export function addonInvocation(store,{addon,args},{judge=false,wordsFile=null,m
  fs.mkdirSync(path.join(store.root,'observations'),{recursive:true});
  if(!fs.existsSync(path.join(store.root,'AGENTS.md')))atomic(path.join(store.root,'AGENTS.md'),'# Personal workspace\n\nKeep durable state in user files. Outward actions require exact approval.\n');
  const script=fileURLToPath(new URL('../../third-party/addons/godspeed-'+addon+'/bin/godspeed-'+addon+'.mjs',import.meta.url));
- const env={...process.env,GODSPEED_COACH_APP:path.join(store.state,'coach-app'),GODSPEED_JOURNAL_APP:path.join(store.state,'journal-app'),GODSPEED_COACH_GIT_SYNC:'off',GODSPEED_JOURNAL_GIT_SYNC:'off',GODSPEED_HEADACHE_GIT_SYNC:'off'};delete env.GODSPEED_HEADACHE_DAILY_ROWS;delete env.GODSPEED_HEADACHE_DAILY_TABLE_REQUIRED;
+ const env={...process.env,GODSPEED_COACH_APP:path.join(store.state,'coach-app'),GODSPEED_JOURNAL_APP:path.join(store.state,'journal-app'),GODSPEED_COACH_GIT_SYNC:'off',GODSPEED_HEADACHE_GIT_SYNC:'off'};delete env.GODSPEED_HEADACHE_DAILY_ROWS;delete env.GODSPEED_HEADACHE_DAILY_TABLE_REQUIRED;
+ // This invocation is itself part of the notebook. Its synchronous child
+ // cannot call back into the server and must never start another Git sync.
+ if(addon==='journal')env.GODSPEED_JOURNAL_NOTEBOOK_WRITER='1';
  if(addon==='headache'&&args[0]==='patterns'&&settings.daily_table&&fs.existsSync(settings.daily_table))env.GODSPEED_HEADACHE_DAILY_TABLE_REQUIRED='1';
  if(addon==='headache'&&args[0]==='patterns'&&!(settings.daily_table&&fs.existsSync(settings.daily_table))){
   const at=args.indexOf('--days'),requested=at===-1?90:Number(args[at+1]),days=Number.isFinite(requested)&&requested>0?requested:90;
@@ -140,7 +143,8 @@ export function addonInvocation(store,{addon,args},{judge=false,wordsFile=null,m
 }
 export function addonCommand(store,{addon,args},{wordsFile=null}={}){
  const {command,argv,cwd,env}=addonInvocation(store,{addon,args},{wordsFile});
- const run=spawnSync(command,argv,{cwd,windowsHide:true,shell:false,timeout:15000,encoding:'utf8',env});
+ const invoke=()=>spawnSync(command,argv,{cwd,windowsHide:true,shell:false,timeout:15000,encoding:'utf8',env});
+ const run=addon==='journal'?store.withLock(invoke):invoke();
  if(addon==='charm'&&run.status===2){let said=null;try{said=JSON.parse(run.stdout.trim());}catch{}if(said&&said.ok===false&&typeof said.reply==='string')throw refusal(said.reply,said.state??null,run.stdout.trim());}
  if(run.status!==0)throw Error('Personal command failed: '+String(run.stderr||'No result').slice(0,300));return {result:run.stdout.trim()};
 }

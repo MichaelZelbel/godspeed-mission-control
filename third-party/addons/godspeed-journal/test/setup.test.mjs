@@ -10,7 +10,6 @@ import * as P from "../lib/paths.mjs";
 
 const BIN = path.join(path.dirname(fileURLToPath(import.meta.url)), "..", "bin", "godspeed-journal.mjs");
 const isWin = process.platform === "win32";
-const VERSION = JSON.parse(fs.readFileSync(path.join(path.dirname(BIN), "..", "package.json"), "utf8")).version;
 
 test("claude hook merges into existing settings once, writing whatever command it is given", () => {
   const abs = '"/opt/godspeed-journal/bin/godspeed-journal.cmd" context --hook claude';
@@ -73,7 +72,7 @@ test("setup with no Hermes and no git: recipe, settings, command, and it is repe
   assert.equal(JSON.parse(fs.readFileSync(path.join(mcDir, "routines", "journal", "settings.json"), "utf8")).length, "long");
 });
 
-test("a person's own uncommitted .claude/settings.json edits never ride into the install commit", () => {
+test("setup preserves existing hook settings and leaves Git to the notebook", () => {
   const git = (cwd, ...a) => spawnSync("git", a, { cwd, encoding: "utf8" });
   const home = fs.mkdtempSync(path.join(os.tmpdir(), "hj-setup3-"));
   const mcDir = path.join(home, "godspeed"); fs.mkdirSync(mcDir);
@@ -95,8 +94,8 @@ test("a person's own uncommitted .claude/settings.json edits never ride into the
   assert.match(claudeText, /godspeed-journal/);
   assert.doesNotMatch(claudeText, /\.cmd/);
   assert.match(claudeText, /"permissions"/);
-  assert.equal(git(mcDir, "log", "-1", "--format=%s").stdout.trim(), `Install godspeed-journal ${VERSION}`);
-  assert.doesNotMatch(git(mcDir, "show", "--name-only", "--format=", "HEAD").stdout, /\.claude[\\/]settings\.json/);
+  assert.equal(git(mcDir, "log", "-1", "--format=%s").stdout.trim(), "init");
+  assert.equal(git(mcDir, "diff", "--cached", "--name-only").stdout.trim(), "");
   assert.notEqual(git(mcDir, "status", "--porcelain", "--", ".claude/settings.json").stdout.trim(), "");
 });
 

@@ -6,6 +6,7 @@ import path from 'node:path';
 import { execFileSync } from 'node:child_process';
 import { Store, atomic } from '../core/records/store.mjs';
 import { FileSync, useFolderRepository } from '../core/sync/git.mjs';
+import { ingestJournalEntry } from '../core/journal-ingest.mjs';
 const git=(cwd,...args)=>execFileSync('git',args,{cwd,encoding:'utf8',windowsHide:true,stdio:['ignore','pipe','pipe']}).trim();
 const read=(...parts)=>fs.readFileSync(path.join(...parts),'utf8');
 
@@ -41,6 +42,38 @@ test('the notebook commits only its own folder and leaves the owner work, index 
   assert.equal(git(envy.dir,'diff','--name-only'),'AGENTS.md','The unsaved edit stays as it was');
   assert.equal(read(envy.dir,'.gitignore'),ignore);
   assert.equal(fs.existsSync(path.join(envy.store.state,'sync.git')),false);
+});
+
+test('an existing notebook-only sync configuration carries journal entries after the handoff',()=>{
+  const {machine,root}=fixture(),laptop=machine('journal-laptop'),server=machine('journal-server');
+  try{
+    const oldQueue=path.join(laptop.dir,'.git','godspeed-addons-sync');
+    const oldLock=path.join(laptop.dir,'.git','godspeed-addons-sync.lock');
+    atomic(path.join(oldQueue,'journal.json'),JSON.stringify({folder:'routines/journal',mode:'auto'}));
+    atomic(path.join(oldQueue,'coach.json'),JSON.stringify({folder:'coach',mode:'auto'}));
+    const claim=pid=>JSON.stringify({pid,host:os.hostname(),token:'legacy-add-on'});
+    const old=new Date(Date.now()-16*60000);
+    atomic(oldLock,claim(process.pid));
+    fs.utimesSync(oldLock,old,old);
+    const request_id='25855455-de15-4222-b9c3-932c9bd68ee2';
+    const {file}=ingestJournalEntry(laptop.store,{request_id,date:'2026-12-30',entry:{at:'2026-12-30T16:30:00.000Z',kind:'note',words:'Saved by the notebook'}});
+    assert.match(laptop.sync.reconcile().detail,/previous journal sync/);
+    assert.ok(fs.existsSync(path.join(oldQueue,'journal.json')),'do not take over a running helper');
+    assert.equal(read(oldLock),claim(process.pid),'a live owner keeps an old lock');
+    atomic(oldLock,claim(2147483647));
+    fs.utimesSync(oldLock,old,old);
+    laptop.sync.gitRunning=()=>false;
+    assert.equal(laptop.sync.reconcile().state,'synced');
+    assert.equal(server.sync.reconcile().state,'synced');
+    assert.match(read(server.dir,file),/Saved by the notebook/);
+    assert.match(git(laptop.dir,'show','-s','--format=%an','origin/main'),/^Godspeed Mission Control/);
+    assert.deepEqual(fs.readdirSync(oldQueue),['coach.json']);
+    const archive=path.join(laptop.store.state,'retired-journal-git-queue');
+    const archiveDir=fs.readdirSync(archive,{withFileTypes:true}).find(item=>item.isDirectory()).name;
+    const archived=read(archive,archiveDir,'journal.json');
+    assert.equal(JSON.parse(archived).folder,'routines/journal');
+    assert.deepEqual(JSON.parse(read(laptop.store.state,'sync-config.json')).paths,['notebook'],'the pre-existing configuration remains valid');
+  }finally{fs.rmSync(root,{recursive:true,force:true});}
 });
 
 test('notes travel both ways through the one repository and arrive tracked',()=>{
@@ -166,7 +199,7 @@ test('switching to the folder repository checks the ignore file and sets the old
     assert.equal(fs.existsSync(path.join(store.state,'sync-config.json')),false);
     fs.writeFileSync(path.join(dir,'.gitignore'),ignore);
     const config=await useFolderRepository(store,[]);
-    assert.deepEqual(config.paths,['notebook']);assert.equal(fs.existsSync(path.join(store.state,'sync.git')),false);
+    assert.deepEqual(config.paths,['notebook','routines/journal']);assert.equal(fs.existsSync(path.join(store.state,'sync.git')),false);
     assert.ok(fs.readdirSync(store.state).some(n=>n.startsWith('retired-sync.git-')));
     assert.ok(new FileSync(store).folder);
   }finally{FileSync.prototype.verifyRemote=original;}

@@ -35,11 +35,13 @@ import {BackupRunner} from '../core/backup-runner.mjs';
 import {BackupSchedule} from '../core/backup-schedule.mjs';
 import {FactClosing} from '../core/fact-closing.mjs';
 import {JournalMoments} from '../core/journal-moments.mjs';
+import {installedWindowsJournalWorkspace,updateJournalLaunchers} from '../core/journal-launchers.mjs';
 import {saveConversationState,retainCompletedConversation,bindConversationSession,conversationRuntimeId} from '../core/conversation-state.mjs';
 import { importExport,exportRecords } from '../core/import.mjs';
 import { kinds,setupResults } from '../core/jobs/scheduler.mjs';
 import { MediaSync } from '../core/sync/media.mjs';
 import { mcp } from './mcp.mjs';
+import {startJournalDelivery} from '../../third-party/addons/godspeed-journal/lib/delivery.mjs';
 import {notebookTotals} from './memory-tools.mjs';
 import { spawn } from 'node:child_process';
 import {ApiKeys,toolScope} from '../core/api-keys.mjs';
@@ -1615,6 +1617,24 @@ export async function createService({ root, mediaRoot, host = '127.0.0.1', port 
     upgradeFor(localServer, false, localAuth);
     try { await listen(localServer, Number(localPort), '127.0.0.1'); }
     catch (error) { await close(); throw error; }
+  }
+  try {
+    const journalDoor=localServer||(!remote&&server);
+    if(journalDoor){
+      const {address,port:journalPort}=journalDoor.address();
+      const journalHost=address.includes(':')?'['+address+']':address;
+      atomic(path.join(store.state,'journal-notebook.json'),JSON.stringify({url:'http://'+journalHost+':'+journalPort+'/mcp'})+'\n');
+    }
+    // An entry queued while this notebook was down must get its next attempt
+    // when the notebook comes back, even if nobody opens the journal first.
+    startJournalDelivery(store.root);
+  } catch {
+    console.error('Godspeed Mission Control: the journal could not start delivering queued entries. They will be retried on the next journal command.');
+  }
+  const journalKit=fileURLToPath(new URL('../..',import.meta.url));
+  if(installedWindowsJournalWorkspace(store.root,journalKit)){
+    try { updateJournalLaunchers(path.join(journalKit,'third-party','addons','godspeed-journal')); }
+    catch { console.error('Godspeed Mission Control: the installed journal launchers could not be updated.'); }
   }
   pages.start();
   if(originalRuntime&&!assistantMissing){

@@ -13,7 +13,7 @@ import { T } from "../lib/text.mjs";
 import { contextBlock } from "../lib/context.mjs";
 import { checkRecord, recordNeeds } from "../lib/evidence.mjs";
 import { dayReport, weekReport, renderWeek, wordsReport, renderWords } from "../lib/report.mjs";
-import { commitJournal, syncInBackground, syncQueued, pullQuietly } from "../lib/sync.mjs";
+import { deliverJournalQueue, journalDeliveryStatus, journalEntries, queueJournalEntry, startJournalDelivery } from "../lib/delivery.mjs";
 import { decodeArgv, readWordsFile, restoreShellEnv, startedFromGitBash, gitBashPath, LAUNCHER_ENV, CMDLINE_ENV } from "../lib/argv.mjs";
 
 const REPEATABLE = new Set(["done-means", "met", "missed"]);
@@ -71,27 +71,30 @@ if (f["words-file"] !== undefined) {
 const mcDir = findMissionControl({ arg: f.godspeed });
 if (!mcDir && cmd !== "help" && cmd !== "setup") die("Could not find your mission control folder. Run this from inside it, or add --godspeed <folder>.");
 const s = mcDir ? loadSettings(mcDir) : { ...DEFAULTS };
-// A machine can override how entries sync without changing the shared settings file, for a
-// computer whose pushes are slow (set GODSPEED_JOURNAL_GIT_SYNC=commit in ~/.godspeed/device.env).
-// A value that is not one of the three known ones is ignored rather than trusted, since git
-// mode controls whether other machines ever see an entry at all.
-const rawSync = process.env.GODSPEED_JOURNAL_GIT_SYNC;
-const SYNC_MODES = ["auto", "commit", "off"];
-let syncMode = s.git_sync;
-if (rawSync) {
-  if (SYNC_MODES.includes(rawSync)) syncMode = rawSync;
-  else if (!QUIET) console.error(`GODSPEED_JOURNAL_GIT_SYNC is "${rawSync}", expected auto, commit or off; using settings.`);
-}
+// The notebook itself may invoke this CLI while it holds its writer lock.
+// Its own child writes directly; external clients submit through MCP.
+const notebookWriter = process.env.GODSPEED_JOURNAL_NOTEBOOK_WRITER === "1";
 const at = now();
-const entries = () => readEntries(mcDir, s, { days: 8, until: at });
-const out = (human, json) => console.log(f.json ? JSON.stringify(json) : human);
+const journalRequests = new Set();
+let captureReply;
+const entries = (options = {}) => (notebookWriter ? readEntries : journalEntries)(mcDir, s, { days: 8, until: at, ...options });
+function saveEntry(entry, time = at) {
+  if (notebookWriter) return writeEntry(mcDir, s, entry, time);
+  const saved = queueJournalEntry(mcDir, s, entry, time);
+  journalRequests.add(saved.request_id);
+  return saved;
+}
+const deliverInBackground = () => { if (!notebookWriter) startJournalDelivery(mcDir); };
+const print = (human, json) => console.log(f.json ? JSON.stringify(json) : human);
+const out = (human, json) => {
+  if (journalRequests.size) captureReply = { human, json };
+  else print(human, json);
+};
 
 // An entry told with a time of its own is filed at that time, and keeps when it was written.
-function save(entry, label, happened = null) {
+function save(entry, happened = null) {
   const full = { source: f.source || "cli", ...entry, ...(happened ? { written: at.toISOString() } : {}) };
-  const { file, entry: e } = writeEntry(mcDir, s, full, happened || at);
-  syncInBackground(mcDir, `journal: ${label}`, syncMode);
-  return { file, e };
+  return saveEntry(full, happened || at);
 }
 
 const said = (date) => whenSaid(new Date(date).toISOString(), at, s.timezone, s.language);
@@ -153,10 +156,10 @@ const commands = {
     if (impact && !r?.end) die('--impact goes with a finish: on done, or on a start told with a span such as "from 9 to 10".');
     const started = r?.start || r?.at || null;
     const id = taskId(started || at, s.timezone, title);
-    save({ kind: "start", task: id, title, done_means: f["done-means"], words: f.words || title }, `start ${title}`, started);
+    save({ kind: "start", task: id, title, done_means: f["done-means"], words: f.words || title }, started);
     // A whole task told after the fact ("wrote the report from 9 to 10:30") is a start and a finish.
     if (r?.end) {
-      save({ kind: "done", task: id, met: f.met, missed: f.missed, impact, words: f.words || title }, `done ${title}`, r.end);
+      save({ kind: "done", task: id, met: f.met, missed: f.missed, impact, words: f.words || title }, r.end);
       const task = tasksFrom(entries()).find((t) => t.id === id);
       return out(`Saved: "${title}" from ${said(r.start)} to ${said(r.end)} (${id})`,
         { ok: true, task, recorded: { start: r.start.toISOString(), end: r.end.toISOString(), said: `${said(r.start)} - ${said(r.end)}` } });
@@ -167,7 +170,7 @@ const commands = {
   define() {
     const t = needTask(pos.join(" "));
     if (!f["done-means"].length) die('Add what done means: --done-means "thumbnail made"');
-    save({ kind: "define", task: t.id, done_means: f["done-means"], words: f.words || "" }, `define ${t.title}`);
+    save({ kind: "define", task: t.id, done_means: f["done-means"], words: f.words || "" });
     out(`Saved: done for "${t.title}" now means ${[...t.done_means, ...f["done-means"]].join("; ")}`, { ok: true, task: resolveTask(entries(), t.id) });
   },
   note() {
@@ -177,20 +180,20 @@ const commands = {
     if (!words) die("A note needs words.");
     const t = f.task ? needTask(f.task) : null;
     const time = oneTime();
-    save({ kind: "note", task: t?.id, words }, "note", time);
+    save({ kind: "note", task: t?.id, words }, time);
     out(`Saved${saidAt(time)}.`, { ok: true, task: t?.id || null, ...recorded(time) });
   },
   done() {
     const impact = f.impact === undefined ? undefined : impactFlag(f.impact);
     const t = needTask(pos.join(" "));
     const time = finishTime(t);
-    save({ kind: "done", task: t.id, met: f.met, missed: f.missed, impact, words: f.words || "" }, `done ${t.title}`, time);
+    save({ kind: "done", task: t.id, met: f.met, missed: f.missed, impact, words: f.words || "" }, time);
     out(`Saved: done "${t.title}"${saidAt(time)}`, { ok: true, task: resolveTask(entries(), t.id, { includeClosed: true }), ...recorded(time) });
   },
   drop() {
     const t = needTask(pos.join(" "));
     const time = finishTime(t, true);
-    save({ kind: "drop", task: t.id, words: f.words || "" }, `drop ${t.title}`, time);
+    save({ kind: "drop", task: t.id, words: f.words || "" }, time);
     out(`Saved: dropped "${t.title}"${saidAt(time)}`, { ok: true, task: t.id, ...recorded(time) });
   },
   // How much a finished task mattered, when the person answers the one question after the finish.
@@ -201,7 +204,7 @@ const commands = {
     const t = resolveDone(entries(), ref);
     if (!t) die(ref ? `No finished task matches "${ref}".` : "No finished task yet.");
     if (t.ambiguous) die(`Several finished tasks match "${ref}": ${t.ambiguous.join(" / ")}. Say which one.`);
-    save({ kind: "impact", task: t.id, impact: level, words: f.words || "" }, `impact ${t.title}`);
+    save({ kind: "impact", task: t.id, impact: level, words: f.words || "" });
     out(`Saved: "${t.title}" is ${IMPACT_NAMES[level]}.`, { ok: true, task: tasksFrom(entries()).find((x) => x.id === t.id) });
   },
   // Undoes a close, most often one the record made that the person says is wrong. The proof it
@@ -211,7 +214,7 @@ const commands = {
     const t = resolveClosed(entries(), ref);
     if (!t) die(ref ? `No closed task matches "${ref}".` : "No task was closed from the record. Say which one: godspeed-journal reopen <task>");
     if (t.ambiguous) die(`Several closed tasks match "${ref}": ${t.ambiguous.join(" / ")}. Say which one.`);
-    save({ kind: "reopen", task: t.id, words: f.words || "" }, `reopen ${t.title}`);
+    save({ kind: "reopen", task: t.id, words: f.words || "" });
     out(`Reopened "${t.title}"${t.evidence ? `; ${t.evidence.url || "that proof"} will not close it again` : ""}.`, { ok: true, task: resolveTask(entries(), t.id) });
   },
   // Something a finish left out happened after all ("the letter's signed now", or "done" to an
@@ -228,14 +231,14 @@ const commands = {
     const met = [...new Set(items.map((x) => x.item))];
     const time = oneTime(new Date(t.ended));
     if (time && time < new Date(t.ended)) ask(T(s).askBeforeFinish(t.title, said(t.ended)));
-    save({ kind: "met", task: t.id, met, words: f.words || "" }, `met ${t.title}`, time);
+    save({ kind: "met", task: t.id, met, words: f.words || "" }, time);
     out(`Saved: ${met.join("; ")} happened after all ("${t.title}")${saidAt(time)}.`, { ok: true, task: tasksFrom(entries()).find((x) => x.id === t.id), ...recorded(time) });
   },
   mark() {
     const [ref, flag] = pos;
     if (!ref || !flag) die("godspeed-journal mark <task> <flag>");
     const t = needTask(ref, { includeClosed: true });
-    save({ kind: "mark", task: t.id, words: flag }, `mark ${flag}`);
+    save({ kind: "mark", task: t.id, words: flag });
     out("Saved.", { ok: true });
   },
   open() {
@@ -249,17 +252,15 @@ const commands = {
     if (c) process.stdout.write(c + "\n");
   },
   tick() {
+    deliverInBackground();
     if (s.capture_enabled === false) return;
-    pullQuietly(mcDir, syncMode);
-    if (loadSettings(mcDir).capture_enabled === false) return;
     let es = entries();
     const { verdicts, closes } = checkRecord(mcDir, s, es, at);
-    for (const c of closes) writeEntry(mcDir, s, c, at);
+    for (const c of closes) saveEntry(c);
     if (closes.length) es = entries();
     const { messages, records } = dueMessages(es, s, at, verdicts);
-    for (const r of records) writeEntry(mcDir, s, { source: "tick", ...r }, at);
-    const kinds = [...(closes.length ? ["closed from the record"] : []), ...records.map((r) => r.kind)];
-    commitJournal(mcDir, kinds.length ? `journal: ${kinds.join(", ")}` : "journal: pending entries", syncMode);
+    for (const r of records) saveEntry({ source: "tick", ...r });
+    if (closes.length || records.length) deliverInBackground();
     if (messages.length) process.stdout.write(messages.join("\n\n") + "\n");
   },
   // Closes what the record shows finished, now, without waiting for the next check-in: run by
@@ -272,12 +273,10 @@ const commands = {
       if (n) console.log(JSON.stringify(n));
       return;
     }
-    pullQuietly(mcDir, syncMode);
-    if (loadSettings(mcDir).capture_enabled === false) return;
     const es = entries();
     const { closes } = checkRecord(mcDir, s, es, at);
-    for (const c of closes) writeEntry(mcDir, s, c, at);
-    if (closes.length) commitJournal(mcDir, "journal: closed from the record", syncMode);
+    for (const c of closes) saveEntry(c);
+    deliverInBackground();
     const titleOf = (id) => tasksFrom(es).find((t) => t.id === id)?.title || id;
     const closed = closes.map((c) => ({ task: c.task, title: titleOf(c.task), evidence: c.evidence, words: c.words }));
     if (f.json) console.log(JSON.stringify({ closed }));
@@ -290,7 +289,7 @@ const commands = {
     // A named day can be long past "now", so it is read on its own window (the day itself, the
     // day before, and the two days before that) instead of the fixed 8-day window entries()
     // keeps for "today", which would miss anything outside it.
-    const es = arg ? readEntries(mcDir, s, { days: 4, until: new Date(Date.parse(date + "T00:00:00Z") + 2 * 86400000) }) : entries();
+    const es = arg ? entries({ days: 4, until: new Date(Date.parse(date + "T00:00:00Z") + 2 * 86400000) }) : entries();
     const r = dayReport(es, s, date, at);
     const time = (t) => t.minutes == null ? "" : t.at_least && !t.minutes ? ", time unknown (open through a long silence)" : `, ${t.at_least ? "at least " : ""}${t.minutes} min`;
     out(r.tasks.map((t) => `${t.title}: ${t.state}${time(t)}${t.missed.length ? `, missed: ${t.missed.join("; ")}` : ""}`).join("\n") || "Nothing that day.", r);
@@ -303,7 +302,7 @@ const commands = {
   words() {
     const days = f.days === undefined ? 7 : Number(f.days);
     if (!Number.isInteger(days) || days < 1 || days > 31) die("--days is a whole number from 1 to 31.");
-    const list = wordsReport(readEntries(mcDir, s, { days: days + 1, until: at }), s, at, days);
+    const list = wordsReport(entries({ days: days + 1 }), s, at, days);
     out(renderWords(list, s), list);
   },
   config() {
@@ -315,15 +314,22 @@ const commands = {
     }
     if (sub === "set") {
       if (!key || !v.length) die("godspeed-journal config set <key> <value>");
+      if (key === "git_sync") die("The notebook manages journal sync now.");
       try { setSetting(mcDir, key, v.join(" ")); } catch (e) { die(e.message); }
-      syncInBackground(mcDir, `journal: setting ${key}`, syncMode);
       return console.log(`Changed: ${key} = ${v.join(" ")}`);
     }
     die("godspeed-journal config [show | get <key> | set <key> <value>]");
   },
   async setup() { const { setup } = await import("../lib/setup.mjs"); process.exitCode = await setup(f); },
   async check() { const { check } = await import("../lib/setup.mjs"); process.exitCode = await check(mcDir, f); },
-  _sync() { syncQueued(mcDir); },
+  sync() {
+    const status = journalDeliveryStatus(mcDir);
+    deliverInBackground();
+    if (!status.pending) return out("No journal entries waiting for the notebook.", status);
+    const detail = status.rejected ? ` The notebook declined ${status.rejected}. The journal will retry them.` : "";
+    out(`${status.pending} waiting for the notebook.${detail}`, status);
+  },
+  _sync() { if (!notebookWriter) return deliverJournalQueue(mcDir, { retry: true }); },
   help() {
     console.log(fs.readFileSync(new URL("../README.md", import.meta.url), "utf8").split("## Use")[1]?.split("\n## ")[0] || "See README.md");
   },
@@ -332,6 +338,14 @@ const commands = {
 try {
   if (!commands[cmd]) die(`Unknown command "${cmd}". Try: godspeed-journal help`);
   await commands[cmd]();
+  if (captureReply) {
+    await deliverJournalQueue(mcDir, { stop: AbortSignal.timeout(1_200) });
+    const status = journalDeliveryStatus(mcDir, journalRequests);
+    if (status.pending) deliverInBackground();
+    const suffix = status.pending ? "\nQueued for the notebook." : "";
+    print(captureReply.human + suffix, { ...captureReply.json, delivery: status.pending ? "queued" : "notebook" });
+  }
 } catch (e) {
+  if (journalRequests.size) deliverInBackground();
   die(`godspeed-journal: ${e.message}`);
 }

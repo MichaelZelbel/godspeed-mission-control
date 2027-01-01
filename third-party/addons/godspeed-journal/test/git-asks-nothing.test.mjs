@@ -3,12 +3,11 @@ import assert from "node:assert/strict";
 import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import { gitEnv } from "../lib/sync.mjs";
+import { gitEnv } from "../lib/git-read.mjs";
 
 const root = path.join(path.dirname(fileURLToPath(import.meta.url)), "..");
 
-// A background push with no GitHub sign-in must fail quietly, never open a sign-in window (2026-11-03).
-test("every git call of the background sync runs with no way to ask for a sign-in", () => {
+test("journal evidence reads Git without making changes or asking for a sign-in", () => {
   const env = gitEnv({ KEEP: "me", Gcm_Interactive: "Always", GIT_TERMINAL_PROMPT: "1" });
   assert.equal(env.GIT_TERMINAL_PROMPT, "0");
   assert.equal(env.GCM_INTERACTIVE, "Never");
@@ -23,6 +22,7 @@ test("every git call of the background sync runs with no way to ask for a sign-i
       if (!/(spawnSync|spawn|execFileSync|execFile|run)\(\s*"git"/.test(line)) return;
       seen++;
       assert.match(line + (lines[i + 1] || ""), /gitEnv\(/, `lib/${name}:${i + 1}: ${line.trim().slice(0, 100)}`);
+      assert.match(line, /"log"/, `lib/${name}:${i + 1} must only read Git history`);
     });
   }
   assert.ok(seen >= 1);

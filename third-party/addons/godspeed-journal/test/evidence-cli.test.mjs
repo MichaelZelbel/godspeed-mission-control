@@ -32,7 +32,7 @@ function mcDir(record = "post") {
   fs.writeFileSync(path.join(d, "record.mjs"), body);
   return d;
 }
-const run = (h, now, ...a) => spawnSync(process.execPath, [BIN, ...a, "--godspeed", h], { encoding: "utf8", env: { ...process.env, GODSPEED_NOW: now } });
+const run = (h, now, ...a) => spawnSync(process.execPath, [BIN, ...a, "--godspeed", h], { encoding: "utf8", env: { ...process.env, GODSPEED_JOURNAL_NOTEBOOK_WRITER: "1", GODSPEED_NOW: now } });
 const startSubstack = (h) => run(h, "2026-09-28T20:09:27Z", "start", "Substack post for yesterday's video",
   "--done-means", "all Substack texts in the Planino Studio project", "--done-means", "post page open, ready to post tomorrow morning");
 const ASKED = "2026-09-29T14:15:06Z";
