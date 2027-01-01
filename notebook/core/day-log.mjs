@@ -1,8 +1,8 @@
-import fs from 'node:fs';
-import path from 'node:path';
 import {hash} from './records/store.mjs';
 import {MACHINE_BANNER} from '../../tools/prompt-machine-openers.mjs';
-import {privateMaterial,employerTerms,redactionTerms} from './memory-daily.mjs';
+import {privateMaterial,employerTerms} from './memory-daily.mjs';
+import {archiveRows,instant,redactionTerms} from './prompt-archive.mjs';
+export {archiveRows,instant};
 import {briefLanguage,LANGUAGES} from './brief-language.mjs';
 import {words} from './brief-words.mjs';
 import {spendGuardSettings} from './spend-guard.mjs';
@@ -39,7 +39,6 @@ const isDay=value=>typeof value==='string'&&/^\d{4}-\d{2}-\d{2}$/.test(value);
 const validZone=zone=>{try{new Intl.DateTimeFormat('en',{timeZone:zone});return zone;}catch{return 'UTC';}};
 export const localDay=(date,timeZone='UTC')=>new Intl.DateTimeFormat('en-CA',{timeZone:validZone(timeZone)}).format(date);
 export const addDays=(day,n)=>new Date(Date.parse(day+'T12:00:00Z')+n*86400000).toISOString().slice(0,10);
-const field=value=>typeof value==='string'?value:'';
 
 // Keeps the beginning and the end of a long text, so what was asked and how it ended both survive.
 export function squeeze(text,max){
@@ -49,28 +48,6 @@ export function squeeze(text,max){
  return value.slice(0,head).trimEnd()+' ... '+value.slice(-tail).trimStart();
 }
 
-// Every row of the archive, the later line of the same id winning (as past-chats.mjs does).
-export function archiveRows(root){
- const folder=path.join(root,'prompts','archive'),rows=new Map();
- let names=[];try{names=fs.readdirSync(folder).filter(n=>/^[^.][^/]*\.jsonl$/.test(n)).sort();}catch{}
- for(const name of names){
-  let text='';try{text=fs.readFileSync(path.join(folder,name),'utf8').replace(/^\uFEFF/,'');}catch{continue;}
-  let line=0;
-  for(const raw of text.split(/\r?\n/)){
-   line++;if(!raw.trim())continue;
-   let item;try{item=JSON.parse(raw);}catch{continue;}
-   if(!item||typeof item!=='object'||Array.isArray(item))continue;
-   if(/memory-bench/i.test(field(item.project)))continue;
-   const question=field(item.text),answer=field(item.answer);
-   if(!question.trim()&&!answer.trim())continue;
-   const id=typeof item.id==='string'&&/^[\w-]{1,64}$/.test(item.id)?item.id:hash([name,line,item.at,question]).slice(0,32);
-   rows.delete(id);rows.set(id,{id,at:field(item.at),text:question,answer});
-  }
- }
- return [...rows.values()];
-}
-// The archive writes `at` as UTC with no zone mark (2026-12-01T23:30:00): read it as UTC, never as this machine's time.
-export const instant=at=>Date.parse(/(?:Z|[+-]\d\d:?\d\d)$/i.test(String(at))?at:at+'Z');
 const rowDay=(row,timeZone)=>{const at=instant(row.at);return Number.isFinite(at)?localDay(new Date(at),timeZone):null;};
 const usable=(row,terms)=>!MACHINE_BANNER.test(row.text.trim())&&![row.text,row.answer].some(value=>{const low=value.toLowerCase();return terms.some(term=>low.includes(term));});
 // The exchanges of one local day, oldest first: both the person's words and the reply shown.

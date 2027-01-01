@@ -110,23 +110,25 @@ test('a failed model piece remains eligible for the next night',async t=>{
  const store=new Store(root),query=new QueryService(store),done=await rememberWhatYouSaid({root,store,query,domains:new Domains(query),now,model:async()=>answer(row)});assert.equal(done.completed,1);assert.equal(query.rows('claims').length,1);
 });
 
-test('a refused deadline leaves its prepared piece unread and recovery does not ask the model again',async t=>{
- const root=workspace(t),store=new Store(root),query=new QueryService(store),domains=new Domains(query),row={id:'done',at:'2026-11-02T12:00:00Z',text:'I filed the tax return today; keep this private detail out of the receipt'};archive(root,[row]);
- const reply={facts:[{subject:self,kind:'home-city',value:'Hamburg',date:'2026-11-02',citation:{id:'done',quote:'I filed the tax return today'}}],events:[{what:'Filed the tax return',day:'2026-11-02',participants:[],deadline_id:'tax',deadline_complete:true,citation:{id:'done',quote:'I filed the tax return today'}}]};let calls=0;
- const first=await rememberWhatYouSaid({root,store,query,domains,notebook:true,now,deadlines:[{slug:'tax',title:'Tax return',doneWhen:'I filed the tax return today'}],model:async()=>{calls++;return reply;},due:async()=>false});
+// A notebook that is busy takes nothing at that moment; the prepared answer waits for the next night.
+const busyOnce=domains=>{let tries=0;return {writeDailyMemory(plan){if(tries++===0)throw Error('The notebook is still being written');return domains.writeDailyMemory(plan);}};};
+
+test('a piece the notebook could not take stays unread and recovery does not ask the model again',async t=>{
+ const root=workspace(t),store=new Store(root),query=new QueryService(store),domains=busyOnce(new Domains(query)),row={id:'done',at:'2026-11-02T12:00:00Z',text:'I moved to Hamburg on 1 November; keep this private detail out of the receipt'};archive(root,[row]);
+ const reply={facts:[{subject:self,kind:'home-city',value:'Hamburg',date:'2026-11-01',citation:{id:'done',quote:'I moved to Hamburg on 1 November'}}]};let calls=0;const model=async()=>{calls++;return reply;};
+ const first=await rememberWhatYouSaid({root,store,query,domains,notebook:true,now,model});
  assert.equal(first.completed,0);assert.equal(query.rows('claims').length,0);assert.deepEqual(JSON.parse(fs.readFileSync(path.join(root,'routines','remember-what-you-said','state.json'))).consumed,[]);
  assert.doesNotMatch(fs.readFileSync(path.join(root,'routines','remember-what-you-said','pending',fs.readdirSync(path.join(root,'routines','remember-what-you-said','pending'))[0]),'utf8'),/private detail/,'the pending receipt retains IDs and quotes only');
- const second=await rememberWhatYouSaid({root,store,query,domains,notebook:true,now,deadlines:[{slug:'tax',title:'Tax return',doneWhen:'I filed the tax return today'}],model:async()=>{calls++;return reply;},due:async()=>true});
+ const second=await rememberWhatYouSaid({root,store,query,domains,notebook:true,now,model});
  assert.equal(second.completed,1);assert.equal(calls,1);assert.equal(query.rows('claims').length,1);
 });
 
-test('a later deadline refusal leaves every selected piece unconsumed until recovery',async t=>{
- const root=workspace(t),store=new Store(root),query=new QueryService(store),domains=new Domains(query),rows=Array.from({length:16},(_,index)=>({id:'deadline-piece-'+String(index).padStart(2,'0'),at:'2026-11-02T12:'+String(index).padStart(2,'0')+':00Z',text:index===15?'I filed the tax return today. '+'.'.repeat(2870):'I recorded item '+index+' '+'.'.repeat(2900)}));archive(root,rows);let calls=0,dueCalls=0;
- const model=async input=>{calls++;const ids=JSON.parse(input.prompt).messages.map(message=>message.id);return ids.includes(rows[15].id)?{events:[{what:'Filed the tax return',day:'2026-11-02',participants:[],deadline_id:'tax',deadline_complete:true,citation:{id:rows[15].id,quote:'I filed the tax return today'}}]}:{facts:[],events:[]};};
- const deadline={slug:'tax',title:'Tax return',doneWhen:'I filed the tax return today'},first=await rememberWhatYouSaid({root,store,query,domains,notebook:true,now,deadlines:[deadline],model,due:async()=>{dueCalls++;return false;}});
- assert.equal(first.completed,1);assert.equal(first.failed,1);assert.equal(calls,2);assert.deepEqual(JSON.parse(fs.readFileSync(path.join(root,'routines','remember-what-you-said','state.json'))).consumed,[]);
- const second=await rememberWhatYouSaid({root,store,query,domains,notebook:true,now,deadlines:[deadline],model,due:async()=>{dueCalls++;return true;}});
- assert.equal(second.completed,2);assert.equal(calls,2,'recovery uses both prepared receipts');assert.equal(dueCalls,2);assert.deepEqual(JSON.parse(fs.readFileSync(path.join(root,'routines','remember-what-you-said','state.json'))).consumed.sort(),rows.map(row=>row.id).sort());
+test('a prepared piece from a version that closed deadlines is filed, and its deadline is left alone',async t=>{
+ const root=workspace(t),store=new Store(root),query=new QueryService(store),domains=new Domains(query),row={id:'older',at:'2026-11-02T12:00:00Z',text:'I filed the tax return today'},piece=archivePieces([{...row,ok:true}])[0];archive(root,[row]);
+ const pending=path.join(root,'routines','remember-what-you-said','pending');fs.mkdirSync(pending,{recursive:true});
+ fs.writeFileSync(path.join(pending,piece.id+'.json'),JSON.stringify({id:piece.id,message_ids:[row.id],plan:{people:[],things:[],effects:[{type:'event',what:'Filed the tax return',day:'2026-11-02',participants:[],citation:{id:row.id,quote:row.text},deadline_id:'tax'}]}}));
+ const done=await rememberWhatYouSaid({root,store,query,domains,notebook:true,now,model:async()=>{throw Error('the prepared answer is enough');}});
+ assert.equal(done.completed,1);assert.deepEqual(query.rows('moments').map(m=>[m.title,m.deadline_id]),[['Filed the tax return',undefined]]);
 });
 
 test('a malformed persisted plan is never passed to daily-memory recovery',async t=>{
@@ -135,11 +137,11 @@ test('a malformed persisted plan is never passed to daily-memory recovery',async
  assert.equal(query.rows('claims').length,1);assert.throws(()=>domains.writeDailyMemory({people:[],things:[],effects:[{type:'fact'}]}),/invalid plan/);
 });
 
-test('a message read before a refused deadline is not sent again when a newer message arrives',async t=>{
- const root=workspace(t),store=new Store(root),query=new QueryService(store),domains=new Domains(query),first={id:'read-a',at:'2026-11-02T12:00:00Z',text:'I filed the tax return today. As promised.'},second={id:'read-b',at:'2026-11-03T12:00:00Z',text:'I moved to Hamburg on 1 November'},sent=[];
- const deadline={slug:'tax',title:'Tax return',doneWhen:'I filed the tax return today'},model=async input=>{const ids=JSON.parse(input.prompt).messages.map(message=>message.id);sent.push(ids);return ids.includes('read-a')&&!sent.some((_,index)=>index>0)?{events:[{what:'Filed the tax return',day:'2026-11-02',participants:[],deadline_id:'tax',deadline_complete:true,citation:{id:'read-a',quote:'I filed the tax return today'}}]}:{events:[]};};
- archive(root,[first]);const refused=await rememberWhatYouSaid({root,store,query,domains,notebook:true,now,deadlines:[deadline],model,due:async()=>false});assert.equal(refused.completed,0);
- archive(root,[first,second]);const later=await rememberWhatYouSaid({root,store,query,domains,notebook:true,now,deadlines:[deadline],model,due:async()=>true});
+test('a message whose answer could not be filed is not sent again when a newer message arrives',async t=>{
+ const root=workspace(t),store=new Store(root),query=new QueryService(store),domains=busyOnce(new Domains(query)),first={id:'read-a',at:'2026-11-02T12:00:00Z',text:'I filed the tax return today. As promised.'},second={id:'read-b',at:'2026-11-03T12:00:00Z',text:'I moved to Hamburg on 1 November'},sent=[];
+ const model=async input=>{const ids=JSON.parse(input.prompt).messages.map(message=>message.id);sent.push(ids);return ids.includes('read-a')?{events:[{what:'Filed the tax return',day:'2026-11-02',participants:[],citation:{id:'read-a',quote:'I filed the tax return today'}}]}:{events:[]};};
+ archive(root,[first]);const busy=await rememberWhatYouSaid({root,store,query,domains,notebook:true,now,model});assert.equal(busy.completed,0);
+ archive(root,[first,second]);const later=await rememberWhatYouSaid({root,store,query,domains,notebook:true,now,model});
  assert.deepEqual(sent,[['read-a'],['read-b']],'the recovered message goes to the AI once, and only the new one is sent');assert.equal(later.completed,2);
 });
 
@@ -154,15 +156,6 @@ test('an impossible model date refuses that item and files the rest',async t=>{
  const store=new Store(root),query=new QueryService(store),result=await rememberWhatYouSaid({root,store,query,domains:new Domains(query),now,model:async()=>({facts:[bad,good]})});
  assert.equal(result.completed,1);assert.equal(result.failed,0);assert.equal(query.rows('claims').length,1);
  const logs=fs.readdirSync(path.join(root,'routines','remember-what-you-said','runs','2026-11-07')).map(n=>fs.readFileSync(path.join(root,'routines','remember-what-you-said','runs','2026-11-07',n),'utf8')).join('');assert.match(logs,/private-or-invalid/);
-});
-
-test('messages of an applied receipt whose deadline piece was refused are not sent again',async t=>{
- const root=workspace(t),store=new Store(root),query=new QueryService(store),domains=new Domains(query),rows=Array.from({length:16},(_,index)=>({id:'p-'+String(index).padStart(2,'0'),at:'2026-11-02T12:'+String(index).padStart(2,'0')+':00Z',text:index===15?'I filed the tax return today. '+'.'.repeat(2870):'I recorded item '+index+' '+'.'.repeat(2900)}));archive(root,rows);const sent=[];
- const model=async input=>{const ids=JSON.parse(input.prompt).messages.map(m=>m.id);sent.push(ids);return ids.includes('p-15')?{events:[{what:'Filed the tax return',day:'2026-11-02',participants:[],deadline_id:'tax',deadline_complete:true,citation:{id:'p-15',quote:'I filed the tax return today'}}]}:{events:[]};};
- const deadline={slug:'tax',title:'Tax return',doneWhen:'I filed the tax return today'},go=due=>rememberWhatYouSaid({root,store,query,domains,notebook:true,now,deadlines:[deadline],model,due});
- await go(async()=>false);const earlier=sent.length;
- archive(root,[...rows,{id:'p-new',at:'2026-11-03T12:00:00Z',text:'A new note today'}]);await go(async()=>true);
- assert.deepEqual(sent.slice(earlier),[['p-new']]);
 });
 
 test('the request names a doctor as a fixed fact, so "my new doctor is" becomes a dated fact',t=>{
@@ -331,16 +324,6 @@ test('a quick failure waits for proof that the AI answers, and an unusable answe
  await rememberWhatYouSaid({root,now,model:async()=>{throw Error('offline');}});assert.ok(!fs.existsSync(file)||Object.keys(JSON.parse(fs.readFileSync(file))).length===0);
  let n=0;await rememberWhatYouSaid({root,now,model:async()=>{if(n++<3)throw Error('offline');return 'not json';}});
  assert.equal(Object.keys(JSON.parse(fs.readFileSync(file))).length,3,'every piece is held against once an answer, even an unusable one, came back');
-});
-
-test('a refused deadline keeps the failure counts of pieces it did not reach (#1656)',async t=>{
- const root=workspace(t),store=new Store(root),query=new QueryService(store),domains=new Domains(query),start=Date.parse('2026-11-04T00:00:00Z');
- const rows=Array.from({length:28},(_,i)=>({id:'r-'+String(i).padStart(3,'0'),at:new Date(start+i*1000).toISOString(),text:i===0?'I filed the tax return today. '+'.'.repeat(2870):'I recorded item '+i+' '+'.'.repeat(2900)}));archive(root,rows);
- const folder=path.join(root,'routines','remember-what-you-said'),file=path.join(folder,'failures.json');
- fs.mkdirSync(folder,{recursive:true});const pieces=archivePieces(rows.map(r=>({...r,ok:true}))),second=pieces[1].id;fs.writeFileSync(file,JSON.stringify({[second]:2}));
- const model=async input=>{const ids=JSON.parse(input.prompt).messages.map(m=>m.id);return ids[0]==='r-000'?{events:[{what:'Filed the tax return',day:'2026-11-04',participants:[],deadline_id:'tax',deadline_complete:true,citation:{id:'r-000',quote:'I filed the tax return today'}}]}:{facts:[],events:[]};};
- await rememberWhatYouSaid({root,store,query,domains,notebook:true,now,deadlines:[{slug:'tax',title:'Tax',doneWhen:'I filed the tax return today'}],model,due:async()=>false});
- assert.equal(JSON.parse(fs.readFileSync(file))[second],2);
 });
 
 test('the run limit is one number in the program, the job and the Hermes wrapper (#1656)',()=>{

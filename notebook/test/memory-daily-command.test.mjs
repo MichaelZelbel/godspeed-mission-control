@@ -20,7 +20,6 @@ import {main,resultExitCode} from '../scripts/memory-daily.mjs';
 // first test starts have their own clock, so their message is dated from the real one.
 const realNow=Date.now();mock.timers.enable({apis:['Date'],now:Date.parse('2026-11-04T12:00:00Z')});
 const model=fileURLToPath(new URL('./fixtures/memory-daily-model.mjs',import.meta.url));
-const due=fileURLToPath(new URL('./fixtures/memory-daily-due.mjs',import.meta.url));
 const memoryScript=fileURLToPath(new URL('../scripts/memory-daily.mjs',import.meta.url));
 const workspace=(t,{notebook=true}={})=>{const root=fs.mkdtempSync(path.join(os.tmpdir(),'godspeed-memory-command-'));t.after(()=>fs.rmSync(root,{recursive:true,force:true}));fs.mkdirSync(path.join(root,'prompts','archive'),{recursive:true});if(notebook)fs.writeFileSync(path.join(root,'NOTEBOOK.md'),notebookNoteText);return root;};
 const archive=(root,rows)=>fs.writeFileSync(path.join(root,'prompts','archive','fixture.jsonl'),rows.map(JSON.stringify).join('\n')+'\n');
@@ -28,7 +27,7 @@ const response=value=>JSON.stringify(value);
 const self={kind:'self'};
 const run=async(root,{env={},...options}={})=>{
  const before={};for(const [key,value] of Object.entries(env)){before[key]=process.env[key];if(value===undefined)delete process.env[key];else process.env[key]=value;}
- try{return await main({root,modelCommand:model,dueCommand:due,...options});}finally{for(const [key,value] of Object.entries(before)){if(value===undefined)delete process.env[key];else process.env[key]=value;}}
+ try{return await main({root,modelCommand:model,...options});}finally{for(const [key,value] of Object.entries(before)){if(value===undefined)delete process.env[key];else process.env[key]=value;}}
 };
 const runScript=root=>new Promise((resolve,reject)=>{const child=spawn(process.execPath,[memoryScript],{cwd:root,env:{...process.env,GODSPEED_WORKSPACE:root},stdio:['ignore','ignore','pipe'],windowsHide:true});let stderr='';child.stderr.on('data',chunk=>stderr+=chunk);child.once('error',reject);child.once('close',code=>code===0?resolve():reject(Error(stderr)));});
 const fact=(id,quote,value='Hamburg')=>({facts:[{subject:self,kind:'home-city',value,date:'2026-11-01',one_or_many:'one',citation:{id,quote}}]});
@@ -96,23 +95,20 @@ test('the notebook files response-local people and things in equivalent events o
  }
 });
 
-test('deadline evidence closes only a complete assertion of the stated done-when and refusal keeps its row unread',async t=>{
- const root=workspace(t),modelLog=path.join(root,'model.log'),dueLog=path.join(root,'due.log'),row={id:'tax',at:'2026-11-02T12:00:00Z',text:'I have filed the tax return today.'};archive(root,[row]);
- const state=JSON.stringify([{slug:'tax',state:'open',title:'Tax return',doneWhen:'I filed the tax return today'}]),answer={events:[{what:'Filed the tax return',day:'2026-11-02',participants:[],deadline_id:'tax',deadline_complete:true,citation:{id:row.id,quote:row.text}}]};
- const env={FIXTURE_MEMORY_MODEL_LOG:modelLog,FIXTURE_MEMORY_DUE_LOG:dueLog,FIXTURE_MEMORY_DUE_STATE:state,FIXTURE_MEMORY_MODEL_RESPONSE:response(answer),FIXTURE_MEMORY_DUE_REFUSE:'1'};const refused=await run(root,{env});assert.equal(refused.completed,0);assert.deepEqual(JSON.parse(fs.readFileSync(path.join(root,'routines','remember-what-you-said','state.json'),'utf8')).consumed,[]);
- assert.match(fs.readFileSync(modelLog,'utf8'),/deadline_complete\?:true/);
- delete env.FIXTURE_MEMORY_DUE_REFUSE;const completed=await run(root,{env});assert.equal(completed.completed,1);assert.deepEqual(fs.readFileSync(dueLog,'utf8').trim().split('\n').map(JSON.parse),[['done','tax','--evidence',row.text,'--godspeed',root],['done','tax','--evidence',row.text,'--godspeed',root]]);assert.equal(fs.readFileSync(modelLog,'utf8').trim().split('\n').length,1);
- const promiseState=JSON.stringify([{slug:'tax',state:'open',title:'Tax return',doneWhen:'submit the tax return'}]);for(const quote of ['I promise I will submit the tax return tomorrow','I planned to submit the tax return']){const unsafe=workspace(t),unsafeDue=path.join(unsafe,'due.log'),plan={events:[{what:'Plan to submit tax return',day:'2026-11-02',participants:[],deadline_id:'tax',deadline_complete:true,citation:{id:row.id,quote}}]};archive(unsafe,[{...row,text:quote}]);await run(unsafe,{env:{FIXTURE_MEMORY_DUE_STATE:promiseState,FIXTURE_MEMORY_DUE_LOG:unsafeDue,FIXTURE_MEMORY_MODEL_RESPONSE:response(plan)}});assert.ok(!fs.existsSync(path.join(unsafe,'world','events')),quote+' cannot close or file a completed event');assert.ok(!fs.existsSync(unsafeDue),quote+' never reaches the irreversible deadline command');}
- const future=workspace(t),futureDue=path.join(future,'due.log'),futureQuote='I will file the tax return tomorrow',futurePlan={events:[{what:'Future tax return',day:'2026-11-02',participants:[],deadline_id:'tax',deadline_complete:true,citation:{id:'future',quote:futureQuote}}]};archive(future,[{id:'future',at:'2026-11-02T12:00:00Z',text:futureQuote}]);await run(future,{env:{FIXTURE_MEMORY_DUE_STATE:JSON.stringify([{slug:'tax',state:'open',title:'Tax return',doneWhen:futureQuote}]),FIXTURE_MEMORY_DUE_LOG:futureDue,FIXTURE_MEMORY_MODEL_RESPONSE:response(futurePlan)}});assert.ok(!fs.existsSync(path.join(future,'world','events')),'a future promise matching done-when does not become an event');assert.ok(!fs.existsSync(futureDue),'a future promise matching done-when never reaches the irreversible deadline command');
- const shortCondition=workspace(t),shortDue=path.join(shortCondition,'due.log'),shortRow={id:'fence',at:'2026-11-02T12:00:00Z',text:'I plan to get it painted this weekend.'},shortPlan={events:[{what:'Plan to paint the fence',day:'2026-11-02',participants:[],deadline_id:'fence',deadline_complete:true,citation:{id:shortRow.id,quote:'painted'}}]};archive(shortCondition,[shortRow]);await run(shortCondition,{env:{FIXTURE_MEMORY_DUE_STATE:JSON.stringify([{slug:'fence',state:'open',title:'Paint the fence',doneWhen:'painted'}]),FIXTURE_MEMORY_DUE_LOG:shortDue,FIXTURE_MEMORY_MODEL_RESPONSE:response(shortPlan)}});assert.ok(!fs.existsSync(path.join(shortCondition,'world','events')),'a partial citation cannot turn a plan into an event');assert.ok(!fs.existsSync(shortDue),'a partial citation never reaches due');
- for(const deadline_complete of [undefined,false]){const missing=workspace(t),missingDue=path.join(missing,'due.log'),event={what:'Filed the tax return',day:'2026-11-02',participants:[],deadline_id:'tax',citation:{id:'missing',quote:'I filed the tax return today'}};if(deadline_complete!==undefined)event.deadline_complete=deadline_complete;archive(missing,[{id:'missing',at:'2026-11-02T12:00:00Z',text:'I filed the tax return today'}]);await run(missing,{env:{FIXTURE_MEMORY_DUE_STATE:state,FIXTURE_MEMORY_DUE_LOG:missingDue,FIXTURE_MEMORY_MODEL_RESPONSE:response({events:[event]})}});assert.ok(!fs.existsSync(path.join(missing,'world','events')),'a missing or false completion signal files no event');assert.ok(!fs.existsSync(missingDue),'a missing or false completion signal never reaches due');}
+// Until 1 January 2027 this routine closed a reminder when the person's words equalled its DONE-WHEN line.
+// What the chats say about a reminder is read by core/reminder-record.mjs now.
+test('remember what you said files the event and leaves the reminder alone',async t=>{
+ const root=workspace(t),log=path.join(root,'model.log'),row={id:'tax',at:'2026-11-02T12:00:00Z',text:'I filed the tax return today'};archive(root,[row]);
+ new Store(root).save('deadlines',{id:'due-tax',native_slug:'tax',title:'Tax return',due_at:'2026-11-30',done_when:row.text});
+ const done=await run(root,{env:{FIXTURE_MEMORY_MODEL_LOG:log,FIXTURE_MEMORY_MODEL_RESPONSE:response({events:[{what:'Filed the tax return',day:'2026-11-02',participants:[],deadline_id:'tax',deadline_complete:true,citation:{id:row.id,quote:row.text}}]})}});
+ assert.equal(done.completed,1);assert.doesNotMatch(fs.readFileSync(log,'utf8'),/deadline/);
+ const moments=new QueryService(new Store(root)).rows('moments');assert.deepEqual(moments.map(m=>[m.title,m.deadline_id,m.obligation_kind]),[['Filed the tax return',undefined,undefined]]);
 });
 
-test('failed model and deadline-state commands do not consume archive rows, while no AI remains quiet',async t=>{
+test('a failed model command does not consume archive rows, while no AI remains quiet',async t=>{
  const routine=STARTING_ROUTINES.find(item=>item.key==='memory-daily');assert.deepEqual({name:routine?.name,schedule:routine?.schedule},{name:'Remember what you said',schedule:'40 3 * * *'});
  const root=workspace(t),row={id:'retry',at:'2026-11-02T12:00:00Z',text:'I moved to Hamburg on 1 November'};archive(root,[row]);const log=path.join(root,'model.log');
  const failed=await run(root,{env:{FIXTURE_MEMORY_MODEL_FAIL:'1',FIXTURE_MEMORY_MODEL_LOG:log}});assert.equal(failed.failed,1);assert.equal(resultExitCode(failed),1,'no piece could be read');assert.equal(fs.readFileSync(log,'utf8').trim().split('\n').length,3);assert.deepEqual(JSON.parse(fs.readFileSync(path.join(root,'routines','remember-what-you-said','state.json'),'utf8')).consumed,[]);
- await assert.rejects(run(root,{env:{FIXTURE_MEMORY_DUE_STATE_FAIL:'1',FIXTURE_MEMORY_MODEL_LOG:log}}),/deadline state/);assert.equal(fs.readFileSync(log,'utf8').trim().split('\n').length,3);
  const noAi=workspace(t);archive(noAi,[row]);const skipped=await run(noAi,{env:{FIXTURE_MEMORY_MODEL_CHECK_FAIL:'1'}});assert.equal(skipped.skipped,true);assert.ok(!fs.existsSync(path.join(noAi,'routines','remember-what-you-said','state.json')));
  fs.mkdirSync(path.join(noAi,'.godspeed'),{recursive:true});fs.writeFileSync(path.join(noAi,'.godspeed','assistant.json'),'{}');const unconfigured=await run(noAi,{env:{FIXTURE_MEMORY_MODEL_UNCONFIGURED:'1'}});assert.equal(unconfigured.skipped,true);assert.ok(!fs.existsSync(path.join(noAi,'routines','remember-what-you-said','state.json')));
 });
@@ -135,14 +131,6 @@ test('a Windows external assistant configuration is checked instead of silently 
  const root=workspace(t),external=path.join(root,'notebook-state'),config=path.join(external,'assistant.json'),row={id:'external',at:'2026-11-02T12:00:00Z',text:'I moved to Hamburg on 1 November'},log=path.join(root,'model.log');fs.mkdirSync(external);fs.writeFileSync(config,'{}');recordRunningNotebook({root,assistantConfig:config,platform:'win32'});archive(root,[row]);
  await assert.rejects(run(root,{env:{FIXTURE_MEMORY_MODEL_CHECK_FAIL:'1'}}),/configured Godspeed model/);
  const result=await run(root,{env:{FIXTURE_MEMORY_MODEL_LOG:log,FIXTURE_MEMORY_MODEL_RESPONSE:response(fact(row.id,row.text))}});assert.equal(result.completed,1);assert.equal(fs.readFileSync(log,'utf8').trim().split('\n').length,1);
-});
-
-test('malformed successful deadline state stops before a model request or cursor write',async t=>{
- for(const state of ['{}','not json']){
-  const root=workspace(t),row={id:'deadline-'+state,at:'2026-11-02T12:00:00Z',text:'I moved to Hamburg on 1 November'},log=path.join(root,'model.log');archive(root,[row]);
-  await assert.rejects(run(root,{env:{FIXTURE_MEMORY_DUE_STATE:state,FIXTURE_MEMORY_MODEL_LOG:log}}),/deadline state/);
-  assert.ok(!fs.existsSync(log));assert.ok(!fs.existsSync(path.join(root,'routines','remember-what-you-said','state.json')));
- }
 });
 
 test('the command refuses a fact naming a redacted term the cited message does not contain',async t=>{
