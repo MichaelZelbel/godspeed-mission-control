@@ -31,7 +31,7 @@ test('in '+WORLDS+' made-up histories nothing is called open that the chats call
  t.diagnostic('from seed '+SEED+': '+JSON.stringify(saw));
  for(const {wrong} of walks)assert.equal(wrong,undefined,wrong&&'seed '+wrong.seed+', step '+wrong.step+': '+wrong.what+'\n'+JSON.stringify(wrong.more||wrong.stack,null,1)+'\n'+again(wrong.seed));
  // A walk that never meets these cases would prove nothing.
- for(const key of ['open','told','unknown','closed','ticked','cut','skipped','silent'])assert.ok(saw[key]>WORLDS/100,'the walk met too few of: '+key+' ('+saw[key]+')');
+ for(const key of ['open','told','unknown','closed','ticked','cut','skipped','silent','overlooked','doubted'])assert.ok(saw[key]>WORLDS/100,'the walk met too few of: '+key+' ('+saw[key]+')');
 });
 
 // Without each of these the walk must fail. They stop at the first failure, so they are quick.

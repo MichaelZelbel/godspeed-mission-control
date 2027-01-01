@@ -152,7 +152,9 @@ likeliest reason is that you did it and forgot to say so. The full list keeps sh
 People finish things while they talk to an assistant, and nobody writes the closing. So before your
 mission control calls something open, it reads what your chats say about it: every exchange with any
 of your assistants since the reminder began, your words and the answers, whatever words were used.
-Your own AI does the reading, and then this is said:
+Your own AI does the reading, and reads everything twice, because one reading overlooks something now
+and then. When it finds something, it is asked how far the reminder is, and then once more to look for
+the mistake in that answer. Then this is said:
 
 - **Nothing in your chats says otherwise:** the reminder, as always.
 - **It was done, or you called it off:** it is closed with your words as its evidence, and the next
@@ -160,6 +162,8 @@ Your own AI does the reading, and then this is said:
   me and I put it back.` `mc-due reopen <name>` puts it back, and the same words never close it again.
 - **Your part is done, or only some of it is:** you read what you said, and what is left. Something
   that waits for an answer from somebody else is mentioned at most once a week.
+- **You said something that does not settle it**, a plan for example: the reminder stays, and you read
+  what you said.
 - **Your chats could not be read this time** (the AI did not answer, or your daily spending limit was
   reached): the reminder says so, because it may already be done.
 - **The chats from one of your computers stopped arriving** (it is off, or what collects them there

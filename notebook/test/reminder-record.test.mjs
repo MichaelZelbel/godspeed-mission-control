@@ -60,15 +60,22 @@ function home(t,{now='2027-03-10T07:00:00Z',ai=true,archive=true}={}){
  return mc.at(now);
 }
 // An AI that knows what some sentences mean: [{words, about: the reminder's title, state?, answer?, rounds?, left?,
-// named?}], the last one said counting. `asked` collects every question.
+// named?, check?}], the last one said counting. `check` is what the question that looks for the mistake says of an
+// answer that rests on these words: 'keep', or the passage it holds against calling the reminder open (else it agrees).
+// `asked` collects every question.
 function ai(knows,{asked=[]}={}){
- const model=async({prompt})=>{
-  const q=JSON.parse(prompt);asked.push(q);const has=(e,words)=>e.person?.includes(words)||e.assistant?.includes(words);
+ const model=async({system,prompt})=>{
+  const q=JSON.parse(prompt);asked.push({...q,system});const has=(e,words)=>e.person?.includes(words)||e.assistant?.includes(words);
   if(q.reminders)return {text:JSON.stringify({items:q.exchanges.flatMap(e=>{
    const probe=PROBES.find(p=>p.says===e.person);
    if(probe)return [{reminder:q.reminders.find(r=>r.what===probe.title).id,exchange:e.id,state:'done',quote:probe.says.split(' ').slice(0,5).join(' ')}];
    return knows.filter(k=>has(e,k.words)).flatMap(k=>{const r=q.reminders.find(r=>r.what===k.about);return r?[{reminder:r.id,exchange:e.id,state:k.state||'done',quote:k.misquote||k.words}]:[];});
   })})};
+  if(!q.windows){
+   const k=knows.find(k=>k.check&&k.about===q.reminder.what&&q.exchanges.some(e=>has(e,k.words)&&(!q.because||q.because.exchange===e.id)));
+   if(q.because)return {text:JSON.stringify({answer:k?k.check:'take_off',why:'so it is'})};
+   const e=k&&q.exchanges.find(e=>has(e,k.words));return {text:JSON.stringify(k?{answer:'careful',exchange:e.id,quote:k.check,why:'that was done'}:{answer:'say_it',why:'nothing was done'})};
+  }
   return {text:JSON.stringify({answers:q.windows.map(w=>{
    let found=null;const after=w.last_exchange_before_that?q.exchanges.findIndex(e=>e.id===w.last_exchange_before_that):-1;
    q.exchanges.forEach((e,i)=>{if(i>after)for(const k of knows)if(k.about===q.reminder.what&&has(e,k.words)&&(!k.rounds||k.rounds.includes(w.first_day)))found={e,k};});
@@ -234,7 +241,97 @@ test('a quote that is not in the exchange closes nothing, and what was found is 
 test('an AI that answers without reading is found out by the made-up exchange, and nothing counts as read',async t=>{
  const mc=home(t).add('fence',FENCE,{to:'2027-03-14'});mc.chat('Good morning.','Good morning.');let calls=0;
  const result=await mc.read(async()=>{calls++;return {text:'{"items":[]}'};});
- assert.equal(calls,3,'it is asked three times');assert.equal(result.complete,0);assert.match(mc.row('fence').sentence,COULD_NOT);
+ assert.equal(calls,6,'three times in each of the two readings');assert.equal(result.complete,0);assert.match(mc.row('fence').sentence,COULD_NOT);
+});
+
+// ================================================================ two readings, and the check of a verdict
+
+test('what one reading overlooks the other one finds, and after one reading alone nothing is called open',async t=>{
+ for(const blind of [0,1]){
+  const mc=home(t).add('fence',FENCE,{to:'2027-03-14'});for(const text of ['Good morning.','Sort these names, please.','What is a good knot? Oh, and the slats are green now.','Thank you.'])mc.chat(text,'Yes.');
+  const honest=ai([{words:'the slats are green now',about:FENCE}]),probes=[];
+  const model=async input=>{
+   const q=JSON.parse(input.prompt),probe=PROBES.findIndex(p=>q.reminders?.some(r=>r.what===p.title));
+   if(q.reminders)probes.push([q.exchanges.length-1,probe%2]);
+   const reply=await honest(input);if(!q.reminders||(probe%2===0)!==(blind===0))return reply;
+   const made=q.reminders.find(r=>r.what===PROBES[probe].title).id;return {text:JSON.stringify({items:JSON.parse(reply.text).items.filter(i=>i.reminder===made)})};
+  };
+  const once=await mc.read(model,{maxCalls:1,concurrency:1});assert.deepEqual([once.complete,mc.row('fence',true).claim],[0,blind?'unknown':'told']);
+  await mc.read(model,{concurrency:1});
+  assert.deepEqual(probes.map(([size])=>size),[4,2,2],'whole, and then in two halves');assert.equal(new Set(probes.slice(1).map(p=>p[1])).size,1);assert.notEqual(probes[0][1],probes[1][1],'with another made-up exchange');
+  assert.match(mc.closings('fence')[0]?.evidence||'not closed',/"the slats are green now"/);
+ }
+});
+
+test('the same passage found by both readings is one thing',async t=>{
+ const mc=home(t).add('fence',FENCE,{to:'2027-03-14'}),honest=ai([{words:'the slats are green now',about:FENCE,check:'keep'}]);mc.chat('Oh, and the slats are green now.','Good.');
+ await mc.read(async input=>{const reply=await honest(input),q=JSON.parse(input.prompt);return q.reminders&&PROBES.findIndex(p=>q.reminders.some(r=>r.what===p.title))%2?{text:reply.text.replace('the slats are green now','slats are green')}:reply;});
+ assert.equal(readLedger(mc.root).reminders.fence.items.length,1);
+});
+
+test('both readings of the newest chats come before the older ones, and a cut-off reading goes on where it was',async t=>{
+ const mc=home(t).add('fence',FENCE,{to:'2027-03-14'});for(let i=0;i<100;i++)mc.chat('Number '+i+'.','Yes.',{at:'2027-03-10T06:'+String(i%60).padStart(2,'0')+':'+(i<60?'00':'30')});
+ const model=ai([]),sizes=()=>model.asked.splice(0).map(q=>q.exchanges.length-1);
+ await mc.read(model,{concurrency:1,maxCalls:2});assert.deepEqual(sizes(),[20,10]);
+ await mc.read(model,{concurrency:1,maxCalls:2});assert.deepEqual(sizes(),[10,80]);assert.equal(mc.row('fence',true).claim,'unknown');
+ await mc.read(model,{concurrency:1});assert.deepEqual(sizes(),[40,40]);assert.equal(mc.row('fence',true).claim,'open');
+});
+
+test('a plan that the second look takes for done is caught by the check: it is told, and the reminder stays',async t=>{
+ const mc=home(t).add('fence',FENCE,{to:'2027-03-14'}),words='First we look at the colours once more, and then we paint it';mc.chat(words+'.','Good.');
+ const model=ai([{words,about:FENCE,check:'keep'}]);await mc.read(model);
+ assert.deepEqual(mc.closings('fence'),[]);assert.equal(mc.row('fence').claim,'told');
+ assert.equal(mc.row('fence',true).sentence,FENCE+': the last day is 2027-03-14. On 10 March you said: "'+words+'".');
+ const [look]=model.asked.filter(q=>q.windows),[check]=model.asked.filter(q=>q.because);
+ assert.equal(look.reminder.made_on,'2027-03-10');assert.deepEqual(check.reminder,{what:FENCE,done_when:'It is finished.',first_day:'2027-03-10',last_day:'2027-03-14',made_on:'2027-03-10'});
+ assert.deepEqual(check.because,{exchange:'e1',day:'2027-03-10',said_by:'person',sentence:words});assert.deepEqual(check.exchanges,[{id:'e1',day:'2027-03-10',person:words+'.',assistant:'Good.'}]);
+ // Nothing is asked twice until something new is found.
+ const before=model.asked.length;mc.at('2027-03-11T07:00:00Z');await mc.read(model);assert.equal(model.asked.length,before);
+ const done='the last slat is painted';mc.chat('By the way, '+done+'.','Good.');const later=ai([{words,about:FENCE,check:'keep'},{words:done,about:FENCE}]);await mc.read(later);
+ assert.equal(later.asked.filter(q=>!q.reminders).length,2);assert.match(mc.closings('fence')[0].evidence,/the last slat is painted/);
+});
+
+test('something was found and the second look says it is nothing: it is called open only when the check agrees',async t=>{
+ const words='we put a hedge there and sold the slats',start=()=>{const mc=home(t).add('fence',FENCE,{to:'2027-03-14'});mc.chat('In the end '+words+'.','Good.');return mc;};
+ let mc=start(),model=ai([{words,about:FENCE,rounds:['none'],check:words}]);await mc.read(model);
+ assert.deepEqual([mc.closings('fence').length,mc.row('fence',true).claim],[0,'told']);
+ assert.equal(mc.row('fence',true).sentence,FENCE+': the last day is 2027-03-14. On 10 March you said: "'+words+'". So this may already be done.');
+ const before=model.asked.length;await mc.read(model);assert.equal(model.asked.length,before,'it is not asked again');
+ mc=start();model=ai([{words,about:FENCE,rounds:['none']}]);await mc.read(model);assert.equal(model.asked.filter(q=>!q.reminders&&!q.windows).length,1);
+ assert.equal(mc.row('fence',true).claim,'open');
+ // A passage that does not stand there is no answer, and without an answer it is worded as what was heard.
+ mc=start();model=ai([{words,about:FENCE,rounds:['none'],check:'the fence is gone'}]);await mc.read(model);
+ const checks=model.asked.filter(q=>!q.reminders&&!q.windows);assert.equal(checks.length,3);assert.match(checks[1].your_last_reply_was_refused,/letter for letter/);
+ assert.match(mc.row('fence',true).sentence,/you said: "we put a hedge there and sold the slats"\. So this may already be done\./);
+});
+
+test('a "done" whose check failed closes nothing, and the next reading asks only the check',async t=>{
+ const words='the slats are green now',mc=home(t).add('fence',FENCE,{to:'2027-03-14'}),honest=ai([{words,about:FENCE}]);mc.chat('By the way, '+words+'.','Good.');
+ await mc.read(async input=>JSON.parse(input.prompt).because?{text:'I think so.'}:honest(input));
+ assert.deepEqual(mc.closings('fence'),[]);assert.match(mc.row('fence',true).sentence,/you said: "the slats are green now"\. So this may already be done\./);
+ const before=honest.asked.length;await mc.read(honest);assert.deepEqual(honest.asked.slice(before).map(q=>!!q.because),[true]);assert.equal(mc.row('fence').state,'closed');
+});
+
+test('every round is checked by itself, and a new one asks nothing about those that are settled',async t=>{
+ const CARDS='Hand in the crossword cards',words='the puzzle sheets are half filled in',mc=home(t,{now:'2027-02-20T07:00:00Z'}).add('cards',CARDS,{from:'2027-02-01',to:'2027-02-28',repeats:'monthly'});mc.chat('By the way, '+words+'.','Good.');
+ const model=ai([{words,about:CARDS,rounds:['none']}]),later=()=>model.asked.splice(0).filter(q=>!q.reminders).map(q=>q.windows?'look':q.reminder.first_day);
+ await mc.read(model);assert.match(model.asked.at(-1).system,/only about its round from "first_day" on/);
+ assert.deepEqual(later(),['look','2027-02-01']);assert.equal(mc.row('cards',true).claim,'open');
+ mc.at('2027-03-02T07:00:00Z');mc.due('check');assert.equal(mc.row('cards',true).claim,'told','nobody asked about March yet');
+ await mc.read(model);assert.deepEqual(later(),['look','2027-03-01']);assert.equal(mc.row('cards',true).claim,'open');
+});
+
+test('a thing that cannot be started yet is checked as well: a list would say so although it is done',async t=>{
+ const words='the ferry people took our booking early',mc=home(t).add('ferry','Book the ferry to Vlissing',{from:'2027-03-20',to:'2027-04-14'});mc.chat('By the way, '+words+'.','Good.');
+ const model=ai([{words,about:'Book the ferry to Vlissing',rounds:['none'],check:words}]);await mc.read(model);
+ assert.equal(mc.row('ferry').claim,'told');assert.doesNotMatch(mc.due('list'),/you cannot start yet/);
+});
+
+test('what was said before it was put back is not given to the check',async t=>{
+ const mc=home(t).add('fence',FENCE,{to:'2027-03-20'}),old={words:'the slats are green',about:FENCE},fresh={words:'the slats have their last coat',about:FENCE};mc.chat('I think the slats are green.','Good.');
+ await mc.read(ai([old]));mc.at('2027-03-10T09:00:00Z');mc.due('reopen','fence');
+ mc.at('2027-03-12T09:00:00Z');mc.chat('Now the slats have their last coat.','Good.');const model=ai([old,fresh]);await mc.read(model);
+ assert.deepEqual(model.asked.find(q=>q.because).exchanges.map(e=>e.person),['Now the slats have their last coat.']);
 });
 
 test('a private word is replaced, and its exchange is read all the same',async t=>{
@@ -544,7 +641,7 @@ test('before it reads, the program has this computer file the chats of the last 
  const collect=options=>collectHere({...options,...here,env:{...plainly(),GODSPEED_MACHINE_RUN:'1'}});
  await readingProgram({root:mc.root,maxMs:20000,maxCalls:1,now:mc.now,modelCommand:model,collect});
  assert.deepEqual(here.started(),{args:['--no-push'],machine:os.hostname(),root:mc.root,job:''});
- assert.ok(readLedger(mc.root).blocks.some(b=>b.keys.some(key=>key.startsWith('just-now:'))),'the reading had the chat in it');
+ assert.ok(readLedger(mc.root).blocks.some(b=>b.keys.flat().some(key=>key.startsWith('just-now:'))),'the reading had the chat in it');
 });
 
 test('only a computer that files chats for this mission control collects, and never for a replayed moment',async t=>{

@@ -11,14 +11,16 @@
 // THREE PARTS, in this order below:
 //   1. What was read. Every exchange of the prompt archive has a mark (its id and a print of what both
 //      sides said). The ledger, .godspeed/reminder-record.json on this machine, keeps blocks of marks and for
-//      each block the reminders it was read for. What is not in there was not read, whatever its date.
+//      each block the reminders it was read for. What is not in there was not read, whatever its date. One
+//      reading overlooks something now and then, so a block counts as read after two: whole, and in two halves.
 //   2. The reading (readReminderRecord). Nothing is found by searching, because searching misses: each
 //      block goes to the AI whole, with a made-up probe in it that shows whether it was really read.
-//      What is found is looked at once more by itself, and a clear "done" closes the reminder with its
-//      quote, through the same door as `mc-due done`.
+//      What is found is looked at once more by itself. An answer that would close the reminder, or have it
+//      called open all the same, is checked by a question that looks for the mistake. A "done" that passes
+//      closes the reminder with its quote, through the same door as `mc-due done`.
 //   3. What may be said (createReminderGate). Every text about a reminder asks here first.
 //
-// The AI's two questions, and the check of its replies, are in reminder-questions.mjs. The AI is never
+// The AI's three questions, and the check of its replies, are in reminder-questions.mjs. The AI is never
 // asked while the workspace lock is held, and a missing or failing AI changes words, never stops a message.
 import fs from 'node:fs';
 import path from 'node:path';
@@ -27,7 +29,7 @@ import {fileURLToPath} from 'node:url';
 import {runChild} from './child-process.mjs';
 import {atomic,hash,withFileLockAsync} from './records/store.mjs';
 import {archiveMarks,archiveRows,instant,markOf,nameless,redactionTerms,silentMachines} from './prompt-archive.mjs';
-import {foundRequest,checkFound,settleRequest,checkSettled,placeOf} from './reminder-questions.mjs';
+import {foundRequest,checkFound,settleRequest,checkSettled,doubtRequest,checkDoubt,placeOf} from './reminder-questions.mjs';
 import {createDueRecords} from './due-records.mjs';
 import {assistantConfiguration} from './running-notebook.mjs';
 import {machineDevice} from './device-id.mjs';
@@ -47,8 +49,8 @@ const BLOCK_CHARS=60000,BLOCK_ROWS=80;
 // A long text is never cut, it is read in parts that overlap: [read whole up to, size of a part].
 const PERSON_PART=[6000,5700],ANSWER_PART=[3000,2700],OVERLAP=300;
 const PER_CALL=40,ATTEMPTS=3,CALL_MS=120000,LAST_CALL_MS=15000;
-// The second look: at most this many things found and windows, and this many characters of talk in all.
-const ITEMS_SHOWN=60,WINDOWS_ASKED=40,ABOUT_CHARS=100000,CONTEXT_CHARS=40000;
+// The second look: at most this many exchanges something was found in and windows, and this many characters of talk in all.
+const ABOUT_SHOWN=60,WINDOWS_ASKED=40,ABOUT_CHARS=100000,CONTEXT_CHARS=40000;
 export const SOURCE='the record of your chats';
 
 // What "now" is. GODSPEED_NOW (a moment written as 2027-03-12T08:00:00Z) replays another moment: what the
@@ -81,7 +83,7 @@ export function reminderSubject(o,reopened=[]){
  const first=o.strips.map(s=>s.from).filter(isDate).sort()[0],made=logDays(o)[0];
  const kind=String(o.head['SELF-CHECK']||'none').trim().toLowerCase();
  return {slug:o.slug,title:o.head['TITLE']||o.slug,doneWhen:String(o.head['DONE-WHEN']||'').trim(),repeats:!!repeatOf(o.head['REPEATS']),
-  start:[first,made].filter(Boolean).sort()[0]||'',
+  made:made||'',start:[first,made].filter(Boolean).sort()[0]||'',
   // A key's reminder (secrets/expires.txt) lives on that file's date: only a new date there may close it, or its next life would never be reminded of.
   closable:['none','secret-changed','connection-ok','file-newer'].includes(kind),
   open:!o.dropped&&!o.problem,windows:o.dropped||o.problem?[]:o.strips.filter(s=>s.state==='open').map(s=>({from:s.from||'',to:s.to||'',target:s.moved||s.target||''})),
@@ -110,12 +112,16 @@ function segmentsOf(mark){
   size:(k<person?mark.said/person:0)+(k<answer?mark.answer/answer:0)+(k?OVERLAP*2:0)}));
 }
 
-const emptyLedger=()=>({version:1,began:'',ai:true,next:1,blocks:[],reminders:{}});
+// A block: its keys in two halves, and the reminders it was read for, as a whole and each half by itself.
+const block=(keys,whole=[],half=[])=>{const middle=Math.ceil(keys.length/2);return {keys:[keys.slice(0,middle),keys.slice(middle)],read:[[...whole],[...half],[...half]]};};
+const keysOf=({keys},part=0)=>part?keys[part-1]:keys.flat();
+
+const emptyLedger=()=>({version:2,began:'',ai:true,next:1,blocks:[],reminders:{}});
 // A ledger that cannot be read is an empty one: it costs a new reading and nothing else.
 export function readLedger(root,text=null){
  let data=null;try{data=JSON.parse(text??fs.readFileSync(ledgerFile(root),'utf8'));}catch{return null;}
- if(data?.version!==1||!Array.isArray(data.blocks)||!data.reminders||typeof data.reminders!=='object'||!Number.isInteger(data.next))return null;
- if(!data.blocks.every(b=>Array.isArray(b?.keys)&&Array.isArray(b.read)))return null;
+ if(data?.version!==2||!Array.isArray(data.blocks)||!data.reminders||typeof data.reminders!=='object'||!Number.isInteger(data.next))return null;
+ if(!data.blocks.every(b=>[[b?.keys,2],[b?.read,3]].every(([lists,n])=>Array.isArray(lists)&&lists.length===n&&lists.every(Array.isArray))))return null;
  return data;
 }
 // The same for a reader that asks many times a minute (the screens of the notebook): read again only when it changed.
@@ -135,11 +141,14 @@ const saveLedger=(root,ledger)=>{fs.mkdirSync(path.dirname(ledgerFile(root)),{re
 // What of the archive was not read, asked for one reminder at a time. `marks` are the exchanges that exist now.
 // An exchange without a time that can be read counts for every reminder.
 function unreadIn(ledger,marks){
- const block=new Map();ledger.blocks.forEach((b,i)=>b.keys.forEach(key=>block.set(key,i)));
- const loose=[],times=ledger.blocks.map(()=>[]),read=ledger.blocks.map(b=>new Set(b.read));
+ const loose=[],times=[],read=[],readings=new Map();
+ for(const b of ledger.blocks)b.read.forEach((numbers,part)=>{
+  const i=read.push(new Set(numbers))-1;times.push([]);
+  for(const key of keysOf(b,part))readings.set(key,[...readings.get(key)||[],i]);
+ });
  for(const mark of marks)for(const {key} of segmentsOf(mark)){
-  const at=Number.isFinite(mark.at)?mark.at:Infinity,i=block.get(key);
-  (i===undefined?loose:times[i]).push(at);
+  const at=Number.isFinite(mark.at)?mark.at:Infinity,both=readings.get(key);
+  if(!both)loose.push(at);else for(const i of both)times[i].push(at);
  }
  for(const list of [loose,...times])list.sort((a,b)=>a-b);
  const earliest=(list,from)=>{let low=0,high=list.length;while(low<high){const mid=(low+high)>>1;if(list[mid]>=from)high=mid;else low=mid+1;}return list[low];};
@@ -181,16 +190,20 @@ const putBack=(subject,from)=>{
  return {at:Math.max(-Infinity,...mine.map(r=>r.at)),exchanges:new Set(mine.map(r=>r.exchange).filter(Boolean))};
 };
 const counts=(back,item)=>!back.exchanges.has(item.ex)&&(item.at===null||item.at>back.at);
-// What the record says about one window of a reminder: null (nothing), or what was found, with `answer`
-// 'heard' when the second look at it is still missing.
+// What the second look answered about a window, while it knew everything that was found and its words still count.
+function answerFor(entry,subject,from,back=putBack(subject,from)){
+ const look=entry.look,answer=look?.windows?.[from];
+ return answer&&entry.items.every(item=>look.covered.includes(item.id)||!counts(back,item))&&(answer.answer==='other'||counts(back,answer))?answer:null;
+}
+// What the record says about one window of a reminder: null (nothing), or what was found. `answer` is then
+// 'finished' or 'called_off' (looked at and checked), 'waiting' or 'part', 'kept' (the check found that it does not
+// finish it), 'careful' (the check found that it cannot be called open either), or 'heard' while the second look or
+// its check is still missing.
 function standing(entry,subject,from){
  const back=putBack(subject,from),heard=(entry?.items||[]).filter(item=>counts(back,item));
  if(!heard.length)return null;
- const look=entry.look,answer=look?.windows?.[from];
- if(answer&&heard.every(item=>look.covered.includes(item.id))){
-  if(answer.answer==='other')return null;
-  if(counts(back,answer))return answer;
- }
+ const answer=answerFor(entry,subject,from,back);
+ if(answer&&!answer.unchecked)return answer.answer==='other'?null:answer;
  const last=heard.reduce((a,b)=>(b.at??Infinity)>=(a.at??Infinity)?b:a);
  return {answer:'heard',state:last.state,ex:last.ex,at:last.at,day:last.day,who:last.who,quote:last.quote,left:''};
 }
@@ -208,8 +221,8 @@ const itemOf=({exchange:e,state,quote,who})=>({id:hash([e.row,state,quote,e.part
 
 // New segments go into new blocks, whatever their date, so a chat that arrives days late is read.
 function addBlocks(ledger,segments){
- const known=new Set(ledger.blocks.flatMap(b=>b.keys));let keys=[],size=0;
- const close=()=>{if(keys.length)ledger.blocks.push({keys,read:[]});keys=[];size=0;};
+ const known=new Set(ledger.blocks.flatMap(b=>keysOf(b)));let keys=[],size=0;
+ const close=()=>{if(keys.length)ledger.blocks.push(block(keys));keys=[];size=0;};
  for(const s of segments){
   if(known.has(s.key))continue;
   if(keys.length&&(size+s.size>BLOCK_CHARS||keys.length>=BLOCK_ROWS))close();
@@ -219,16 +232,20 @@ function addBlocks(ledger,segments){
 }
 // Neighbours that were read for the same reminders become one block again, so a year of short runs does not turn
 // into hundreds of questions when one reminder has to be read from the start. A block no reply could be used for
-// is halved, so that one exchange the AI cannot deal with does not keep seventy-nine others unread. Marks nobody
+// becomes two, so that one exchange the AI cannot deal with does not keep seventy-nine others unread. Marks nobody
 // asks about any more go.
 function tidyBlocks(ledger,segment){
- const alive=new Set(Object.values(ledger.reminders).map(r=>r.n)),out=[];
- const blocks=ledger.blocks.map(b=>({...b,keys:b.keys.filter(key=>segment.has(key)),read:b.read.filter(n=>alive.has(n)).sort((a,c)=>a-c)})).filter(b=>b.keys.length);
- const time=b=>Math.max(...b.keys.map(key=>segment.get(key).at)),size=b=>b.keys.reduce((sum,key)=>sum+segment.get(key).size,0);
+ const alive=new Set(Object.values(ledger.reminders).map(r=>r.n)),out=[],same=(a,b)=>JSON.stringify(a)===JSON.stringify(b);
+ const blocks=ledger.blocks.flatMap(b=>{
+  const [a,c]=b.keys.map(keys=>keys.filter(key=>segment.has(key))),[whole,first,second]=b.read.map(numbers=>numbers.filter(n=>alive.has(n)).sort((x,y)=>x-y));
+  if(!a.length||!c.length)return a.length||c.length?[{...block([...a,...c],whole,a.length?first:second),failed:b.failed}]:[];
+  if(b.failed)return [{...block(a,whole,first),failed:true},{...block(c,whole,second),failed:true}];
+  return [same(first,second)?block([...a,...c],whole,first):{keys:[a,c],read:[whole,first,second]}];
+ });
+ const time=b=>Math.max(...keysOf(b).map(key=>segment.get(key).at)),size=b=>keysOf(b).reduce((sum,key)=>sum+segment.get(key).size,0);
  for(const b of blocks.sort((a,c)=>time(a)-time(c))){
-  const last=out.at(-1),half=Math.ceil(b.keys.length/2);
-  if(b.failed&&half<b.keys.length)out.push({...b,keys:b.keys.slice(0,half)},{...b,keys:b.keys.slice(half),read:[...b.read]});
-  else if(last&&!last.failed&&!b.failed&&String(last.read)===String(b.read)&&last.keys.length+b.keys.length<=BLOCK_ROWS&&size(last)+size(b)<=BLOCK_CHARS)last.keys.push(...b.keys);
+  const last=out.at(-1);
+  if(last&&!last.failed&&!b.failed&&same(last.read,b.read)&&same(b.read[1],b.read[2])&&keysOf(last).length+keysOf(b).length<=BLOCK_ROWS&&size(last)+size(b)<=BLOCK_CHARS)out[out.length-1]=block([...keysOf(last),...keysOf(b)],b.read[0],b.read[1]);
   else out.push(b);
  }
  ledger.blocks=out;
@@ -274,8 +291,8 @@ const runsTheRoutines=(store,root)=>{const owner=store.get('settings','installat
 
 // READ WHAT WAS NOT READ YET, and close what the record shows to be done. `model({system,prompt,timeout_ms,
 // max_tokens})` resolves to the AI's reply or throws. At most `maxCalls` calls, `concurrency` at a time, and none
-// that could not end within `maxMs`. Everything it learns is in the ledger after each block, so a run that is cut
-// off loses nothing but the block it was in.
+// that could not end within `maxMs`. Everything it learns is in the ledger after each answer, so a run that is cut
+// off loses nothing but the question it was at.
 export async function readReminderRecord({root,store,model,now=clockNow(),timezone=zoneOf(store),rows=archiveRows(root),terms=redactionTerms(),maxCalls=40,maxMs=150000,concurrency=3,reminders=doors(store).reminders,close=doors(store).close,random=Math.random,clock=Date.now}){
  const deadline=clock()+maxMs;
  fs.mkdirSync(path.join(root,'.godspeed'),{recursive:true});
@@ -312,41 +329,63 @@ async function readLocked({root,store,model,now,timezone:zone,rows,terms,maxCall
  };
  const together=async(jobs,work)=>{const queue=[...jobs];await Promise.all(Array.from({length:concurrency},async()=>{while(queue.length)await work(queue.shift());}));};
 
- // ---- the first question, newest block first; one that failed before waits behind the others. What was asked three
- // times in vain in this run is not asked again before the next one.
- const inVain=new Set();
+ // ---- the first question, newest block first and both readings of it before the next one. What failed in the last run
+ // waits behind the others, and what was asked three times in vain in this run is not asked again in it.
+ const inVain=new Set(),late=new Set(ledger.blocks.filter(b=>b.failed));for(const b of late)delete b.failed;
  const readBlocks=until=>{
   const jobs=[];
-  for(const block of ledger.blocks)if(!inVain.has(block)){
-   const newest=Math.max(...block.keys.map(key=>segment.get(key).at));
-   const need=subjects.filter(s=>!block.read.includes(entryOf(s).n)&&newest>=startOf(s));
-   for(let i=0;i<need.length;i+=PER_CALL)jobs.push({block,newest,need:need.slice(i,i+PER_CALL)});
+  for(const b of ledger.blocks){
+   const newest=Math.max(...keysOf(b).map(key=>segment.get(key).at));
+   for(const part of [0,2,1]){
+    const keys=keysOf(b,part),upTo=Math.max(...keys.map(key=>segment.get(key).at)),need=!keys.length||inVain.has(b.read[part])?[]:subjects.filter(s=>!b.read[part].includes(entryOf(s).n)&&upTo>=startOf(s));
+    for(let i=0;i<need.length;i+=PER_CALL)jobs.push({b,part,keys,newest,need:need.slice(i,i+PER_CALL)});
+   }
   }
-  jobs.sort((a,b)=>(a.block.failed||0)-(b.block.failed||0)||b.newest-a.newest);
-  return together(jobs,async({block,need})=>{
+  jobs.sort((x,y)=>late.has(x.b)-late.has(y.b)||y.newest-x.newest);
+  return together(jobs,async({b,part,keys,need})=>{
    if(!room(until))return;
-   const exchanges=block.keys.map(key=>segment.get(key)).sort((a,b)=>a.at-b.at||a.k-b.k).map(s=>exchangeOf(rowOf.get(s.mark.id),s,zone,clean));
+   const exchanges=keys.map(key=>segment.get(key)).sort((x,y)=>x.at-y.at||x.k-y.k).map(s=>exchangeOf(rowOf.get(s.mark.id),s,zone,clean));
    const asked=need.map(s=>({...s,title:clean(s.title),doneWhen:clean(s.doneWhen),slug:s.slug}));
-   const found=await ask(options=>foundRequest({subjects:asked,exchanges,random,...options}),checkFound,until);
-   if(!found.ok){if(found.useless){inVain.add(block);block.failed=(block.failed||0)+1;saveLedger(root,ledger);}return;}
-   for(const one of found.items){const entry=entryOf(one.subject),item=itemOf(one);if(!entry.items.some(i=>i.id===item.id))entry.items.push(item);}
+   const found=await ask(options=>foundRequest({subjects:asked,exchanges,reading:part?2:1,random,...options}),checkFound,until);
+   if(!found.ok){if(found.useless){inVain.add(b.read[part]);b.failed=true;saveLedger(root,ledger);}return;}
+   for(const one of found.items){
+    const {items}=entryOf(one.subject),item=itemOf(one);
+    // Both readings mostly find the same passage, and then it is one thing that was found.
+    if(!items.some(i=>i.id===item.id||i.ex===item.ex&&i.state===item.state&&String(i.span)===String(item.span)&&(i.quote.includes(item.quote)||item.quote.includes(i.quote))))items.push(item);
+   }
    // The items and the mark are one write: a block is never "read" without what was found in it.
-   block.read.push(...need.map(s=>entryOf(s).n));delete block.failed;saveLedger(root,ledger);
+   b.read[part].push(...need.map(s=>entryOf(s).n));saveLedger(root,ledger);
   });
  };
- // ---- the second look, for every reminder with something found that was not settled for one of its windows
+ // ---- the second look and its check, for every reminder with something found that is not settled for one of its windows
  let byPlace=null;
- const lookAgain=until=>together(subjects.filter(s=>s.windows.some(w=>standing(entryOf(s),s,w.from)?.answer==='heard')),async s=>{
-  const entry=entryOf(s),question=s.slug+' '+entry.items.length;if(!room(until)||inVain.has(question))return;
+ const lookAgain=until=>together(subjects,async s=>{
+  const entry=entryOf(s),unsettled=()=>s.windows.filter(w=>standing(entry,s,w.from)?.answer==='heard'),question=s.slug+' '+entry.items.length;
+  if(!unsettled().length||!room(until)||inVain.has(question))return;
   if(!byPlace){byPlace=new Map();for(const row of [...rows].sort((a,b)=>(instant(a.at)||0)-(instant(b.at)||0))){if(!byPlace.has(row.place))byPlace.set(row.place,[]);byPlace.get(row.place).push(row);}}
-  const items=[...entry.items].sort((a,b)=>(b.at??Infinity)-(a.at??Infinity)).slice(0,ITEMS_SHOWN),covered=items.map(i=>i.id);
+  const newest=[...entry.items].sort((a,b)=>(b.at??Infinity)-(a.at??Infinity)),about=new Set([...new Set(newest.map(i=>i.ex))].slice(0,ABOUT_SHOWN)),items=newest.filter(i=>about.has(i.ex));
   const exchanges=talkAround(items,rowOf,byPlace,zone,clean);if(!exchanges.length)return;
-  const windows=s.windows.slice(-WINDOWS_ASKED).map(w=>{const back=putBack(s,w.from);return {...w,...(Number.isFinite(back.at)?{reopened:{at:back.at,day:dayAt(back.at,zone)}}:{})};});
-  const settled=await ask(options=>settleRequest({subject:{...s,title:clean(s.title),doneWhen:clean(s.doneWhen)},windows,exchanges,...options}),checkSettled,until);
-  if(!settled.ok){if(settled.useless)inVain.add(question);return;}
-  entry.look={covered,windows:Object.fromEntries(settled.answers.map(a=>[a.window.from,a.answer==='other'?{answer:'other'}:
-   {answer:a.answer,ex:a.exchange.row,at:a.exchange.at,day:a.exchange.day,who:a.who,quote:a.quote,left:a.left||'',...(a.forGood?{for_good:true}:{})}]))};
-  saveLedger(root,ledger);
+  const subject={...s,title:clean(s.title),doneWhen:clean(s.doneWhen)},words=({exchange:e,quote,who})=>({ex:e.row,at:e.at,day:e.day,who,quote});
+  const open=unsettled();
+  if(open.some(w=>!answerFor(entry,s,w.from))){
+   const windows=(s.windows.length>WINDOWS_ASKED?open:s.windows).slice(-WINDOWS_ASKED).map(w=>{const back=putBack(s,w.from);return {...w,...(Number.isFinite(back.at)?{reopened:{at:back.at,day:dayAt(back.at,zone)}}:{})};});
+   const settled=await ask(options=>settleRequest({subject,windows,exchanges,...options}),checkSettled,until);
+   if(!settled.ok){if(settled.useless)inVain.add(question);return;}
+   // It is asked about every round at once. What was settled for one of them before, and checked, stays.
+   const answers=Object.fromEntries(Object.entries(entry.look?.windows||{}).filter(([from])=>s.windows.some(w=>w.from===from)&&!open.some(w=>w.from===from)));
+   for(const a of settled.answers)if(open.some(w=>w.from===a.window.from))answers[a.window.from]={answer:a.answer,...(a.answer==='other'?{}:{...words(a),left:a.left}),...(a.forGood?{for_good:true}:{}),...(['waiting','part'].includes(a.answer)?{}:{unchecked:true})};
+   entry.look={covered:items.map(i=>i.id),windows:answers};saveLedger(root,ledger);
+  }
+  // Nothing is closed and nothing is called open on that one answer.
+  for(const w of unsettled()){
+   const back=putBack(s,w.from),answer=answerFor(entry,s,w.from);if(!answer||inVain.has(question+' '+w.from))continue;
+   const given=exchanges.filter(e=>counts(back,{ex:e.row,at:e.at}));if(!given.length||answer.ex&&!given.some(e=>e.row===answer.ex))continue;
+   const checked=await ask(options=>doubtRequest({subject,window:w,answer,exchanges:given,...options}),checkDoubt,until);
+   if(!checked.ok){if(checked.useless)inVain.add(question+' '+w.from);continue;}
+   const {unchecked:_,...sure}=answer;
+   entry.look.windows[w.from]=checked.agrees?sure:answer.answer==='other'?{answer:'careful',...words(checked),left:''}:{...sure,answer:'kept'};
+   saveLedger(root,ledger);
+  }
  });
  const began_=clock(),most=began_+(deadline-began_)*0.7;
  await readBlocks(most);await lookAgain(deadline);await readBlocks(deadline);await lookAgain(deadline);
@@ -464,7 +503,7 @@ export function createReminderGate({root,store=null,now=clockNow(),subject=null}
   const fresh=age>=-600000&&age<=(strict?MESSAGE_MS:SCREEN_MS),complete=fresh&&open===null;
   const left=what?.answer==='finished'&&s&&!s.closable?'put the new date into secrets/expires.txt, which is what ends this one':what?.left||'';
   if(what)return {claim:'told',told:{day:what.day,who:what.who,quote:what.quote,left},...(what.answer==='waiting'?{waiting:true}:{}),
-   ...(['finished','called_off'].includes(what.answer)||what.answer==='heard'&&['done','called_off','unclear'].includes(what.state)?{likely:true}:{}),...(off||complete?{}:{partly:true}),...quiet};
+   ...(['finished','called_off','careful'].includes(what.answer)||what.answer==='heard'&&['done','called_off','unclear'].includes(what.state)?{likely:true}:{}),...(off||complete?{}:{partly:true}),...quiet};
   if(off)return {claim:'off'};
   if(complete)return {claim:'open',...quiet};
   return {claim:'unknown',...(!strict&&fresh&&Number.isFinite(open)?{since:open}:{}),...quiet};
@@ -474,7 +513,7 @@ export function createReminderGate({root,store=null,now=clockNow(),subject=null}
   const dates=datesOf(strip,day),head=title+': '+(dates?dates+'.':'');
   if(claim.claim==='unknown'){
    if(claim.since===undefined)return head+' I could not check your chats, so this may already be done.';
-   zone??=zoneOf(store);const {date,hm}=localParts(new Date(claim.since),zone);
+   const {date,hm}=localParts(new Date(claim.since),zone??=zoneOf(store));
    return sentence+' Your chats since '+dayWords(date,day)+', '+hm+' are not read yet, so this may already be done.';
   }
   const {told}=claim,on=told.day?dayWords(told.day,day):'an earlier day',quote=said(told.quote),by=told.who==='assistant'?'your assistant wrote':'you said';
