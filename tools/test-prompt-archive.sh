@@ -1575,7 +1575,7 @@ else
   echo "  --   109 skipped: no node, or a Windows shell without a crontab"
 fi
 
-# --- 110 to 114: every word of a chat is kept (2.0.13). test-prompt-archive-property.js has the rest. ---
+# --- 110 to 116: every word of a chat is kept (2.0.13). test-prompt-archive-property.js has the rest. ---
 H110="$W/home110"; G110="$W/mc110"; C110="$H110/.claude/projects/p"; mkdir -p "$C110" "$H110/.codex/sessions" "$H110/.godspeed" "$G110/observations" "$G110/prompts/archive"
 printf 'GODSPEED_PROMPT_SOURCES=claude,codex\nGODSPEED_PROMPT_SINCE=2026-01-01T00:00:00Z\n' > "$H110/.godspeed/device.env"
 arc110() { ( export HOME="$H110" GODSPEED_HOME="$H110" USERPROFILE="$H110" GODSPEED_MACHINE=box110; cd "$W" && "$PY" "$ARC" --godspeed "$G110" "$@" 2>&1 ); }
@@ -1610,14 +1610,37 @@ def check(what, got, want):
 check("grown", m.completed("one", ["one", "two"], []), "one\n\ntwo")
 check("less", m.completed("one\n\ntwo", ["one"], []), "one\n\ntwo")
 check("another copy", m.completed("one\n\ntwo", ["one", "three"], []), "one\n\ntwo\n\nthree")
-check("moved", m.completed("one\n\ntwo", ["one"], [], {"one", "two"}), "one")
+check("moved", m.completed("one\n\ntwo", ["one"], [], ["two"]), "one")
+check("moved, and one that only the archive has", m.completed("one\n\ntwo\n\nDone.", ["one"], [], ["two"]), "one\n\nDone.")
+check("said twice", m.completed("Done.\n\none\n\nDone.", ["Done.", "one"], []), "Done.\n\none\n\nDone.")
+check("words that stand in others", m.completed("It is done. Good.", ["It is done. Good.", "It is done."], []), "It is done. Good.\n\nIt is done.")
 check("cut", m.completed("the long\n[answer truncated by mc-prompt-archive: kept 8 of 20 characters]", ["the long answer", "done"], []), "the long answer\n\ndone")
 edited = "I have asked [name removed] about the fence and the gate, and both are fine."
 check("edited", m.completed(edited, [edited.replace("[name removed]", "Sam"), "Anything else?"], []), edited + "\n\nAnything else?")
+whole = "The posts stand in a row along the lane, and every one of them is in concrete now. Nothing moves."
+check("edited, beside one that is new", m.completed(whole + "\n\n" + edited, [whole + "\n\nThe hinges are new.\n\n" + edited.replace("[name removed]", "Sam")], []),
+      whole + "\n\n" + edited + "\n\nThe hinges are new.")
+check("nearly the same words", m.completed("It is not done.", ["It is done."], []), "It is not done.\n\nIt is done.")
 check("a key at the end of a piece", m.answer_of(["Here is the key:", "Done."], []), "Here is the key:\n\nDone.")
 PYEOF
 )"
 [ -z "$P112" ] && ok "112 a stored answer is completed, never shortened, and gives back what belongs to another message" || bad "112 a stored answer came out wrong" "$P112"
+
+# 112b. Only what is now in the row right behind it leaves a stored answer. A "Done." that only the archive has stays there,
+#       whoever else says "Done." in another chat.
+ID112="$("$PY" -c 'import hashlib; print(hashlib.sha256(b"claude-code|is the juniper cut").hexdigest()[:16])')"
+printf '{"id": "%s", "at": "2026-12-04T09:00:00", "machine": "box110", "tool": "claude-code", "project": "p", "text": "is the juniper cut", "answer": "Half of it.\\n\\nThe quince is next.\\n\\nDone."}\n' "$ID112" >> "$G110/prompts/archive/box110-2026-12.jsonl"
+printf '%s\n' \
+  '{"type":"user","timestamp":"2026-12-04T09:00:00Z","promptId":"1","message":{"content":"is the juniper cut"}}' \
+  '{"type":"assistant","timestamp":"2026-12-04T09:00:02Z","message":{"content":[{"type":"text","text":"Half of it."}]}}' \
+  '{"type":"attachment","timestamp":"2026-12-04T09:00:03Z","attachment":{"type":"queued_command","commandMode":"prompt","prompt":"and then the quince"}}' \
+  '{"type":"assistant","timestamp":"2026-12-04T09:00:04Z","message":{"content":[{"type":"text","text":"The quince is next."}]}}' > "$C110/c.jsonl"
+printf '%s\n' \
+  '{"type":"user","timestamp":"2026-12-04T10:00:00Z","promptId":"1","message":{"content":"sweep the yard"}}' \
+  '{"type":"assistant","timestamp":"2026-12-04T10:00:02Z","message":{"content":[{"type":"text","text":"Done."}]}}' > "$C110/d.jsonl"
+arc110 archive >/dev/null
+A110 | grep "$ID112" | grep -qF '"answer": "Half of it.\n\nDone."' && A110 | grep '"and then the quince"' | grep -q '"answer": "The quince is next."' \
+  && ok "112b what belongs to the next message leaves the answer, and a Done. that another chat says too stays" || bad "112b a stored answer lost a paragraph of its own, or kept one of the next message" "$(A110 | grep "$ID112")"
 
 # 113. Rescrub: a message that now looks like a credential goes, what was answered stays.
 printf '{"id": "aaaa110", "at": "2026-12-02T09:00:00", "machine": "box110", "tool": "codex", "project": "", "text": "use Xq7ZmP2vLd8RtY4wNb1CfH6jGk3sVe9AuQ5oIrTzB0xM now", "answer": "The saffron box has it."}\n' >> "$G110/prompts/archive/box110-2026-12.jsonl"
@@ -1643,6 +1666,62 @@ if command -v node >/dev/null 2>&1; then
 else
   echo "  --   114 skipped: node is not on this machine"
 fi
+
+# 115. Hermes: the notebook's own hourly question to the chat is nobody's words, and the channel is cleaned like the project.
+H115="$W/home115"; G115="$W/mc115"; mkdir -p "$H115/.godspeed" "$G115/observations" "$G115/prompts/archive"
+"$PY" - "$H115/hermes" <<'PYEOF'
+import os, sqlite3, sys
+for bot, title in (("new", ", title TEXT"), ("old", "")):
+    d = os.path.join(sys.argv[1], "profiles", bot); os.makedirs(d)
+    c = sqlite3.connect(os.path.join(d, "state.db"))
+    c.execute("CREATE TABLE sessions (id TEXT, source TEXT%s)" % title)
+    c.execute("CREATE TABLE messages (session_id TEXT, role TEXT, content TEXT, timestamp REAL)")
+    for i, (sid, name, source) in enumerate((("s1", "godspeed-chat-check-2026-12-05", "local"), ("s2", "godspeed-chat-check-2026-12-05 #2", "local"), ("s3", None, "larkspur-bridge"))):
+        if bot == "old" and name:
+            continue
+        c.execute("INSERT INTO sessions VALUES (%s)" % ("?,?,?" if title else "?,?"), (sid, source, name) if title else (sid, source))
+        for j, (role, text) in enumerate((("user", "Reply with the single word OK." if name else "water the %s beds" % bot), ("assistant", "OK" if name else "They are wet."))):
+            c.execute("INSERT INTO messages VALUES (?,?,?,?)", (sid, role, text, 1796461200 + i * 60 + j))
+    c.commit(); c.close()
+PYEOF
+arc115() { ( export HOME="$H115" GODSPEED_HOME="$H115" USERPROFILE="$H115" GODSPEED_HERMES_HOME="$H115/hermes" GODSPEED_PROMPT_SOURCES=hermes GODSPEED_MACHINE=box115; cd "$W" && "$PY" "$ARC" --godspeed "$G115" "$@" 2>&1 ); }
+O115="$(arc115 archive)"; A115="$(cat "$G115/prompts/archive/"*.jsonl)"
+echo "$O115" | grep -q "archived 2 prompts" && ! echo "$A115" | grep -q "single word OK\|\"OK\"" && echo "$A115" | grep -q "water the new beds" && echo "$A115" | grep -q "water the old beds" \
+  && ok "115 the product's own check of the chat is left out, and a store without titles is read" || bad "115 the check was filed as the person's words, or a store was not read" "$O115 $A115"
+echo "$A115" | grep -q '"channel": "larkspur-bridge"' && printf 'Larkspur\n' > "$H115/.godspeed/redact.txt" && arc115 rescrub >/dev/null && ! grep -qi larkspur "$G115/prompts/archive/"*.jsonl \
+  && grep -q '"channel": "\[name removed\]-bridge"' "$G115/prompts/archive/"*.jsonl && ok "115b rescrub cleans the channel" || bad "115b a name stayed in the channel" "$(cat "$G115/prompts/archive/"*.jsonl)"
+rm -f "$G115/prompts/archive/"*.jsonl; arc115 archive >/dev/null
+[ "$(grep -c '"channel": "\[name removed\]-bridge"' "$G115/prompts/archive/box115-2026-12.jsonl")" = 2 ] && ok "115c and so does the harvest" || bad "115c a name reached the channel" "$(cat "$G115/prompts/archive/"*.jsonl)"
+
+# 116. Codex puts a long paste into a file. Its text is filed; one whose file is gone is said, in the row and in the
+#      output; one that was filed before its file went is neither lost, nor doubled, nor said.
+H116="$W/home116"; G116="$W/mc116"; X116="$H116/.codex/sessions/r.jsonl"; mkdir -p "$H116/.codex/sessions" "$H116/.codex/attachments/1" "$H116/.godspeed" "$G116/observations" "$G116/prompts/archive"
+arc116() { ( export HOME="$H116" GODSPEED_HOME="$H116" USERPROFILE="$H116" GODSPEED_PROMPT_SOURCES=codex GODSPEED_MACHINE=box116; cd "$W" && "$PY" "$ARC" --godspeed "$G116" archive 2>&1 ); }
+A116() { cat "$G116/prompts/archive/"*.jsonl; }
+codex116() { "$PY" - "$X116" "$H116/.codex/attachments/1" "$@" <<'PYEOF'
+import hashlib, json, sys
+chat, folder, minute, name, words = sys.argv[1:6]
+raw = "# Files pasted by the user:\n\n## \"The list: all of it\": %s/%s\n\nPasted text contains the user's request.\n\n## My request:\n%s" % (folder, name, words)
+with open(chat, "a", encoding="utf-8") as fh:
+    for role, text, second in (("user", raw, "00"), ("assistant", "I have the list.", "05")):
+        fh.write(json.dumps({"timestamp": "2026-12-06T09:%s:%sZ" % (minute, second), "type": "response_item", "payload": {"type": "message", "role": role, "content": [{"type": "input_text", "text": text}]}}) + "\n")
+if len(sys.argv) > 6:  # the row a collector from before 2.0.13 made of it
+    with open(sys.argv[6], "a", encoding="utf-8") as fh:
+        fh.write(json.dumps({"id": hashlib.sha256(("codex|" + raw).encode()).hexdigest()[:16], "at": "2026-12-06T09:%s:00" % minute, "machine": "box116", "tool": "codex", "project": "", "text": raw, "answer": "I have the list."}) + "\n")
+PYEOF
+}
+printf 'twelve hyacinths' > "$H116/.codex/attachments/1/a.txt"; printf 'nine foxgloves' > "$H116/.codex/attachments/1/b.txt"
+codex116 01 a.txt "order these"; codex116 02 b.txt "and these" "$G116/prompts/archive/box116-2026-12.jsonl"
+O116="$(arc116)"
+A116 | grep -qF '"text": "order these\n\ntwelve hyacinths"' && A116 | grep -qF '"text": "and these\n\nnine foxgloves"' && [ "$(A116 | wc -l)" -eq 2 ] && ! echo "$O116" | grep -q "NOT READ" \
+  && ok "116 a pasted text is filed, also in a row that only named its file" || bad "116 a pasted text is not in the archive" "$O116 $(A116)"
+rm "$H116/.codex/attachments/1/a.txt"; before116="$(A116)"; codex116 03 c.txt "these as well"
+O116="$(arc116)"; AGAIN116="$(arc116)"
+A116 | grep -qF '"text": "these as well\n\n[a text was pasted here, and the file it was put into could not be read]"' && [ "$(A116 | head -2)" = "$before116" ] && [ "$(A116 | wc -l)" -eq 3 ] \
+  && ok "116b one whose file is gone is said in the row, and what was filed before stays as it was, once" || bad "116b the row does not say that a text is missing, or an older one changed" "$(A116)"
+[ "$(echo "$O116" | grep -c "NOTE: could not read")" -eq 1 ] && echo "$O116" | grep -q "NOT READ: a text pasted into the chat r.jsonl" && echo "$AGAIN116" | grep -q "NOT READ: a text pasted into the chat r.jsonl" \
+  && ok "116c and the run says so, every time" || bad "116c nobody is told that a pasted text is missing" "$O116 $AGAIN116"
+touch -t 202601020000 "$X116"; ! arc116 | grep -q "NOT READ" && ok "116d but not for a chat that is long over" || bad "116d an old chat still counts as unread" ""
 
 # 108. No stand-in notebook is left running.
 [ -z "$STUB_LEAK" ] && ok "108 no stand-in notebook was left running" || bad "108 stand-in notebook still ran:$STUB_LEAK"

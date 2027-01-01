@@ -62,6 +62,7 @@ Options:
   --godspeed DIR · --since YYYY-MM-DD · --limit N (search results, default 12)
 """
 
+import difflib
 import glob
 import hashlib
 import io
@@ -406,8 +407,9 @@ def scrub(text, terms):
     return t, None
 
 
-def scrub_project(value, terms):
-    """Clean the archived `project` field. For Claude Code and OpenCode it is the
+def scrub_label(value, terms, field="project"):
+    """Clean the archived `project` field, and since 2.0.13 `channel`, which another program names
+    as well. For Claude Code and OpenCode `project` is the
     working-directory basename, so a path like "C--work-AcmeCorp-migration" carried an
     employer or client name straight into the one file built to keep such names out (the
     no-confidential-names rule). Until 2026-10-07 it was stored with no scrub at all. Run
@@ -420,7 +422,7 @@ def scrub_project(value, terms):
         t = rx.sub(rep, t)
     t = without_names(t, terms)
     if _looks_credential(t):
-        return "[project removed]"
+        return "[%s removed]" % field
     return t
 
 
@@ -470,31 +472,57 @@ def answer_of(pieces, terms):
 CUT = re.compile(r"\n\[answer truncated by mc-prompt-archive: [^\]\n]*\]$")
 
 
-def _triples(text):
-    words = text.split()
-    return set(zip(words, words[1:], words[2:]))
+def _reworded(a, b):
+    """Whether b is a with words changed in it, going by how it begins. Never for a short one: "It is not done."
+    is no other way to say "It is done."."""
+    same = difflib.SequenceMatcher(None, a[:300], b[:300], False)
+    return len(a) > 40 and all(how() > 0.7 for how in (same.real_quick_ratio, same.quick_ratio, same.ratio))
 
 
-def completed(stored, pieces, terms, shown=()):
+def _take(parts, part, begun=False):
+    """Takes this paragraph out of the list and returns it. begun: it may be stored without its end."""
+    at = next((i for i, p in enumerate(parts) if p == part), None)
+    if at is None and begun and part:
+        at = next((i for i, p in enumerate(parts) if p.startswith(part)), None)
+    return None if at is None else parts.pop(at)
+
+
+def completed(stored, pieces, terms, moved=()):
     """The answer a row should hold, now that the chat holds these pieces. A run in the middle of an
     answer saves what is there, and the next one completes it. It is never replaced by less: what is
     stored and no longer in the chat (or only in another copy of it) stays, and what it lacks is added.
     So it stays too when words in it were changed after it was stored, a name taken out for example, and
-    a piece that is there in other words (half of it or more is the same) is not added once more.
+    what the chat has in its place is not added.
+    Every paragraph counts, also one that says "Done." for the second time.
 
-    shown: every paragraph this run has put into a row. Until 2.0.13 what was said after a message that
-    was not recognised as the person's went to the one before it. It is in the right row now, so it
-    leaves the wrong one."""
+    moved: the paragraphs that are now in the rows right after this one (see _moved_on). Those, and
+    no others, leave it."""
     now, uncut = answer_of(pieces, terms), CUT.sub("", stored)
-    if uncut != stored and len(now) > len(uncut) \
-            or all(part in now or part in shown for part in uncut.split("\n\n")):
+    cut, have, lacking, moved = uncut != stored, uncut.split("\n\n"), now.split("\n\n"), list(moved)
+    if not stored:
         return now
-    there, lacking = _triples(stored), []
+    kept, only_here = [], []
+    for i, part in enumerate(have, 1):
+        here = _take(lacking, part, i == len(have))
+        if here is None and _take(moved, part, cut and i == len(have)) is not None:
+            continue
+        kept.append(part if here is None else here)
+        if here is None:
+            only_here.append(part)
+    if not only_here or cut and len(now) > len(uncut):
+        return now
+    for part in list(lacking):
+        other = next((p for p in only_here if _reworded(p, part)), None)
+        if other is not None:
+            only_here.remove(other)
+            lacking.remove(part)
     for piece in (answer_of([p], terms) for p in pieces):
-        said = _triples(piece)
-        if piece not in stored and len(said & there) * 2 <= len(said):
-            lacking.append(piece)
-    return join_answer([stored] + lacking)
+        new = [p for p in piece.split("\n\n") if p and _take(lacking, p) is not None]
+        # A piece was stored whole or not at all. When most of it is there, the rest is there too, changed.
+        changed = min(len(new), len(only_here)) if sum(map(len, new)) * 2 < len(piece) else 0
+        del only_here[:changed]
+        kept += new[changed:]
+    return "\n\n".join(kept) + stored[len(uncut):]
 
 
 # ------------------------------------------------------------------ whose words
@@ -630,14 +658,16 @@ class Chat(object):
 
     Of each turn: `at` as the tool wrote it, `text` the person's words ('' for a program's turn), `raw`
     the whole text that stood there, which is what a row was known by before 2.0.13, and `answers` the
-    pieces shown, each with its time."""
+    pieces shown, each with its time. `next` is the turn behind it. `unseen`: the person's words stand
+    where no collector looked before 2.0.13, so what was said to them went to the turn before."""
 
     def __init__(self, tool, project="", **more):
         self.same = dict(more, tool=tool, project=project)
         self.turns, self.now, self.person = [], None, None
 
-    def says(self, at, text, raw=None):
+    def says(self, at, text, raw=None, unseen=False):
         self.now = self.person = self._turn(at, text.strip(), raw, None)
+        self.now["unseen"] = unseen
 
     def program(self, at, raw=""):
         self.now = self._turn(at, "", raw, self.person)
@@ -651,8 +681,11 @@ class Chat(object):
         self.now["answers"].append((at, text))
 
     def _turn(self, at, text, raw, after):
-        self.turns.append(dict(self.same, at=at or "", text=text, raw=raw, answers=[], after=after))
-        return self.turns[-1]
+        turn = dict(self.same, at=at or "", text=text, raw=raw, answers=[], after=after, next=None)
+        if self.turns:
+            self.turns[-1]["next"] = turn
+        self.turns.append(turn)
+        return turn
 
 
 def at_of(stamp, per_second=1.0):
@@ -752,14 +785,14 @@ def human_turns_claude(path, is_row=lambda raw, at: False):
                 typed = [str(a) for a in given.values()] if isinstance(given, dict) else [refusal.group(1)] if refusal else []
                 typed = "\n".join(w for w in map(persons_words, typed) if w.strip())
                 if typed:
-                    chat.says(at, typed)
+                    chat.says(at, typed, unseen=True)
                 continue
             texts = [b.get("text") or "" for b in blocks if b.get("type") == "text"]
             raw = " ".join(texts).strip()
             words = "" if d.get("isMeta") or d.get("isCompactSummary") or origin in ("task-notification", "peer") \
                 else " ".join(w for w in map(persons_words, texts) if w.strip())
             if words.strip():
-                chat.says(at, words, raw)
+                chat.says(at, words, raw, unseen=typ == "attachment")
             elif typ == "user" and (not prompt or d.get("promptId") != prompt or is_row(raw, at)):
                 chat.program(at, raw)
             prompt = d.get("promptId") or prompt
@@ -808,18 +841,31 @@ def session_lines(path):
     return node.stdout.read(int(size)).split(b"\n")
 
 
+# How Codex begins the list of files it put a long paste into, and what is filed when one cannot be read.
+PASTED = "# Files pasted by the user:"
+PASTE_GONE = "[a text was pasted here, and the file it was put into could not be read]"
+
+
+def lacks_paste(row):
+    """Whether a row names a pasted text and does not have it. Those from before 2.0.13 name the file."""
+    return PASTE_GONE in row.get("text", "") or PASTED in row.get("text", "")
+
+
 def codex_pasted(raw):
-    """A long paste is put into a file beside the chat and only the file is named in the message. Its
-    text is the person's all the same. Nothing outside Codex' own folder for these is opened."""
-    out = []
-    for name in re.findall(r"^## .*?: (.+\.txt)\s*$", raw, re.M):
-        if "/.codex/attachments/" in name.replace("\\", "/") and ".." not in name:
-            try:
-                with io.open(name, encoding="utf-8", errors="replace") as fh:
-                    out.append(fh.read().strip())
-            except (IOError, OSError):
-                pass
-    return "\n\n".join(out)
+    """(text, why a part of it is missing). A long paste is put into a file beside the chat and only the
+    file is named in the message. Its text is the person's all the same. Nothing outside Codex' own
+    folder for these is opened."""
+    out, why = [], None
+    for name in re.findall(r"^## .*: (.+\.txt)\s*$", raw[raw.index(PASTED):], re.M):
+        try:
+            if "/.codex/attachments/" not in name.replace("\\", "/") or ".." in name:
+                raise OSError("it is not in Codex' own folder")
+            with io.open(name, encoding="utf-8", errors="replace") as fh:
+                out.append(fh.read().strip())
+        except (IOError, OSError) as e:
+            out.append(PASTE_GONE)
+            why = e.strerror or str(e)
+    return "\n\n".join(out), why
 
 
 def human_turns_codex(path, all_files=()):
@@ -888,8 +934,10 @@ def human_turns_codex(path, all_files=()):
         kinds = about.get("content_item_kinds") or []
         words = " ".join(w for w in (persons_words(p) for i, p in enumerate(parts)
                                      if not (i < len(kinds) and str(kinds[i]).split(".")[0] in CODEX_PROGRAM_PARTS)) if w.strip()).strip()
-        if "# Files pasted by the user:" in raw:
-            words = "\n\n".join(w for w in (words, codex_pasted(raw)) if w) or raw
+        pasted, gone = PASTED in raw and PASTED not in words, None  # in the words: the person wrote about it
+        if pasted:
+            text, gone = codex_pasted(raw)
+            words = "\n\n".join(w for w in (words, text) if w) or raw
         if meta and meta.get("thread_source") == "agent_created_thread" and not chat.person:
             words = ""  # an assistant began this conversation and wrote its first message
         if words and chat.now and chat.now["text"] == words and typ != form and not chat.now["answers"]:
@@ -897,6 +945,7 @@ def human_turns_codex(path, all_files=()):
         mine, form = about.get("turn_id"), typ
         if words and not (copy and words in copied):
             chat.says(at, words, raw)
+            chat.now.update(pasted=pasted, gone=gone)
         elif not (chat.now and mine and mine == turn):
             chat.program(at, raw)
         turn = mine
@@ -1119,6 +1168,8 @@ def hermes_stores(homes):
 # and what a person wrote on WhatsApp, Discord or Signal was lost without a word. "local" is the assistant's own
 # terminal, as Hermes itself describes it.
 HERMES_PROGRAM_SOURCES = ("api_server", "cron", "kanban", "msgraph_webhook", "oneshot", "subagent", "tool", "webhook")
+# The notebook asks the chat every hour whether it answers, in a session of this name (notebook/core/chat-health.mjs).
+HERMES_CHECK_TITLE = "godspeed-chat-check-"
 # A "user" row Hermes wrote itself says so in display_kind. 'steer' is what the person typed while it was working.
 HERMES_PERSON_KINDS = ("", "steer")
 # What the question tool puts in the place of an answer that never came.
@@ -1141,7 +1192,7 @@ def human_turns_hermes_store(homes, missed):
     sqlite database per bot, holding its conversations and their messages. A bot made
     tomorrow is covered tomorrow, with nothing to install and nothing to remember.
 
-    Only conversations a PERSON had are read (HERMES_PROGRAM_SOURCES says which are not).
+    Only conversations a PERSON had are read (HERMES_PROGRAM_SOURCES and HERMES_CHECK_TITLE say which are not).
 
     The bot's replies ride along as the answer of the turn they follow. Rows are ordered by
     session, then timestamp, then insertion order, because a busy bot writes several messages
@@ -1162,12 +1213,14 @@ def human_turns_hermes_store(homes, missed):
             has = {r[1] for r in con.execute("PRAGMA table_info(messages)")}
             optional = ", ".join("m." + c if c in has else "NULL" for c in ("display_kind", "_compressed_summary", "tool_name"))
             asked = " OR m.tool_name = 'clarify'" if "tool_name" in has else ""
+            titled = any(r[1] == "title" for r in con.execute("PRAGMA table_info(sessions)"))
+            check = " AND COALESCE(s.title, '') NOT LIKE '%s%%'" % HERMES_CHECK_TITLE if titled else ""
             rows = con.execute(
                 "SELECT m.session_id, m.timestamp, m.role, m.content, COALESCE(s.source, ''), %s FROM messages m "
                 "JOIN sessions s ON s.id = m.session_id "
-                "WHERE COALESCE(s.source, '') NOT IN (%s) AND (m.role IN ('user', 'assistant')%s) "
+                "WHERE COALESCE(s.source, '') NOT IN (%s) AND (m.role IN ('user', 'assistant')%s)%s "
                 "ORDER BY m.session_id, m.timestamp, m.rowid"
-                % (optional, ", ".join("'%s'" % s for s in HERMES_PROGRAM_SOURCES), asked)).fetchall()
+                % (optional, ", ".join("'%s'" % s for s in HERMES_PROGRAM_SOURCES), asked, check)).fetchall()
             con.close()
         except Exception as e:
             # Loud on purpose. A bot we cannot read is a bot whose prompts are being lost,
@@ -1210,7 +1263,7 @@ def human_turns_hermes_store(homes, missed):
                     given = q.get("user_response") or ""
                     given = ", ".join(map(str, given)) if isinstance(given, list) else str(given)
                     if given.strip() and not given.startswith(HERMES_NO_ANSWER):
-                        chat.says(at, given)
+                        chat.says(at, given, unseen=True)
         turns += chat.turns
     return turns
 
@@ -1384,8 +1437,19 @@ class Reading(object):
             return []
         self.files[name] = [stat.st_size, stat.st_mtime, {}]
         for t in turns:
-            t["file"] = name
+            t["file"], t["path"] = name, path
         return turns
+
+    def pastes_gone(self, godspeed, rows):
+        """Names the chats in which a text was pasted whose file is gone, when the archive does not have it
+        from before. They do not count as read, so the next run tries again and says so again."""
+        gone = {key: turn for key, (turn, _pieces) in rows.items() if turn.get("gone")}
+        for r in all_rows(godspeed) if gone else []:
+            if not lacks_paste(r):
+                gone.pop((r.get("id"), (r.get("at") or "")[:19]), None)
+        for turn in gone.values():
+            self.missed(turn["path"], "a text pasted into the chat %s" % os.path.basename(turn["path"]), turn["gone"])
+            self.files.pop(turn["file"], None)
 
 
 def read_chats(godspeed, stored, before=None, record_since=False):
@@ -1517,7 +1581,9 @@ def row_key(turn, stored):
     machine-runs by its id alone). A program's turn has no words, and its time to the last digit
     instead, because the tasks of several chats can finish within one second."""
     at = utc19(turn["at"]) or turn["at"][:19]
-    mine = short_id(turn["tool"], turn["text"], at if turn["text"] else turn["at"]), at
+    # The file of a pasted text can be gone the next time. The message that names it stays.
+    words = turn["raw"] if turn.get("pasted") else turn["text"]
+    mine = short_id(turn["tool"], words, at if words else turn["at"]), at
     if mine not in stored:
         for words in (turn["raw"], turn["text"]):
             old = short_id(turn["tool"], words) if words else ""
@@ -1543,6 +1609,17 @@ def rows_of(turns, stored):
         if t is not first:
             pieces.sort(key=lambda piece: piece[0])
     return {key: (t, [text for _at, text in pieces]) for key, (t, pieces) in rows.items()}
+
+
+def _moved_on(turn, answers):
+    """{key: answer} of the rows right after this one that take something out of it: what was said to a
+    message that no collector saw before 2.0.13 went to the one before it, so it can only be in a row
+    from then."""
+    rows, n = {}, turn["next"] if turn["key"] != row_key(turn, ()) else None
+    while n and n.get("unseen") and "key" in n:
+        rows[n["key"]] = answers[n["key"]]
+        n = n["next"]
+    return rows
 
 
 def month_of(at):
@@ -1581,22 +1658,22 @@ def _harvest_locked(godspeed, dry, since, machine):
     stored, before = load_stored(godspeed), load_read(godspeed)
     got = read_chats(godspeed, stored, before, record_since=not dry)
     rows = rows_of([t for t in got.turns if not since or t["at"][:10] >= since], stored)
-    buckets, patch, shown, typed, later, dropped, dupes = {}, {}, set(), 0, 0, 0, 0
+    got.pastes_gone(godspeed, rows)
+    buckets, patch, answers, typed, later, dropped, dupes = {}, {}, {}, 0, 0, 0, 0
     for key, (turn, pieces) in rows.items():
-        answer = answer_of(pieces, terms)
-        shown.update(answer.split("\n\n"))
+        answer = answers[key] = answer_of(pieces, terms)
         if key in stored:
             dupes += 1
-            if len(answer) != stored[key]:
-                patch[key] = pieces
+            if len(answer) != stored[key] or turn.get("pasted"):
+                patch[key] = {"pieces": pieces, "moved": {}, "pasted": turn.get("pasted") and scrub(turn["text"], terms)[0]}
             continue
         if not turn["text"] and not answer:
             continue  # a program's turn in which nothing was shown
         clean, why = scrub(turn["text"], terms)
         row = {"id": key[0], "at": key[1], "machine": machine, "tool": turn["tool"],
-               "project": scrub_project(turn["project"], terms), "text": REMOVED if clean is None else clean}
+               "project": scrub_label(turn["project"], terms), "text": REMOVED if clean is None else clean}
         if turn.get("channel"):
-            row["channel"] = turn["channel"]  # which door: desktop, cli or telegram
+            row["channel"] = scrub_label(turn["channel"], terms, "channel")  # which door: desktop, cli or telegram
         if clean is None:
             dropped += 1
         elif persons_words(clean) != clean:
@@ -1610,6 +1687,10 @@ def _harvest_locked(godspeed, dry, since, machine):
         buckets.setdefault(month_of(key[1]), []).append(row)
         typed, later = typed + bool(turn["text"]), later + (not turn["text"])
 
+    for t in got.turns:
+        if t.get("key") in patch:
+            patch[t["key"]]["moved"].update(_moved_on(t, answers))
+
     healed = {}
     if not dry:
         os.makedirs(archive_dir(godspeed), exist_ok=True)
@@ -1620,11 +1701,11 @@ def _harvest_locked(godspeed, dry, since, machine):
                     fh.write(json.dumps(r, ensure_ascii=False) + "\n")
                     stored[(r["id"], r["at"])] = len(r.get("answer", ""))
         if patch:
-            healed = attach_answers(godspeed, patch, terms, False, shown)
+            healed = attach_answers(godspeed, patch, terms, False)
             stored.update(healed)
         if not since:
             for t in got.turns:
-                if "file" in t and t["key"] in stored:
+                if t.get("file") in got.files and t["key"] in stored:
                     got.files[t["file"]][2][" ".join(t["key"])] = stored[t["key"]]
             if got.files != before:
                 save_read(godspeed, got.files)
@@ -1655,8 +1736,9 @@ def _harvest_locked(godspeed, dry, since, machine):
     return 0
 
 
-def attach_answers(godspeed, found, terms, dry, shown=()):
-    """Complete the answers of rows that are already archived. found: {key: pieces}.
+def attach_answers(godspeed, found, terms, dry):
+    """Complete the answers of rows that are already archived. found: {key: the pieces of its answer,
+    the rows that took something out of it, and its words when a part of them was pasted into a file}.
     Returns {key: length of its answer now} of the rows that changed.
 
     ANY machine's monthly file may hold the row, because a conversation can have been copied
@@ -1682,9 +1764,17 @@ def attach_answers(godspeed, found, terms, dry, shown=()):
                     out.append(line)
                     continue
                 if key in found:
-                    answer = completed(r.get("answer") or "", found[key], terms, shown)
-                    if answer != (r.get("answer") or ""):
-                        r["answer"] = answer
+                    new, was = found[key], dict(r)
+                    moved = [p for a in new["moved"].values() for p in a.split("\n\n") if p]
+                    answer = completed(r.get("answer") or "", new["pieces"], terms, moved)
+                    r["answer"] = answer
+                    if not answer:
+                        del r["answer"]  # all of it was said after the next message
+                    if new["pasted"] and lacks_paste(r):
+                        r["text"] = new["pasted"]
+                        if persons_words(r["text"]) != r["text"]:
+                            r["own_words"] = True
+                    if r != was:
                         line = json.dumps(r, ensure_ascii=False)
                         file_changed = True
                         updated[key] = len(answer)
@@ -1716,7 +1806,7 @@ def cmd_backfill(godspeed, dry):
         stored = load_stored(godspeed)
         wanted = set(key for key, n in stored.items() if not n and key[1] != MOVED)
         rows = rows_of(read_chats(godspeed, stored).turns, stored)
-        found = {key: pieces for key, (_turn, pieces) in rows.items() if key in wanted and pieces}
+        found = {key: {"pieces": pieces, "moved": {}, "pasted": None} for key, (_turn, pieces) in rows.items() if key in wanted and pieces}
         updated = len(attach_answers(godspeed, found, redact_terms(), dry))
         print("%s answers onto %d of %d answer-less archived prompts (%d archived in all)"
               % ("would write" if dry else "wrote", updated, len(wanted), sum(key[1] != MOVED for key in stored)))
@@ -1778,11 +1868,11 @@ def cmd_rescrub(godspeed, dry):
                 file_changed = True
             # The project field is the working-directory basename and can carry a client or
             # employer name too, so the day a name is added to the list it must be cleaned out
-            # of what is already stored, not only out of the text beside it.
-            if r.get("project"):
-                cp = scrub_project(r["project"], terms)
-                if cp != r["project"]:
-                    r["project"] = cp
+            # of what is already stored, not only out of the text beside it. So can the channel.
+            for field in ("project", "channel"):
+                label = scrub_label(r.get(field), terms, field)
+                if label != r.get(field):
+                    r[field] = label
                     changed += 1
                     file_changed = True
             # The answer is rescrubbed with the answer rule (lose the line, keep the
@@ -1880,7 +1970,7 @@ def cmd_sources(godspeed, machine):
     for key in total:
         labels[key[:2]] = labels.get(key[:2], 0) + 1
     for key in sorted(total, key=lambda k: -total[k]):
-        shown = scrub_project(key[1], terms) if key[1] else ""
+        shown = scrub_label(key[1], terms) if key[1] else ""
         name = key[0] + ("/" + shown if shown else "")
         if labels[key[:2]] > 1 and key[2]:
             name += " (%s)" % os.path.dirname(key[2])

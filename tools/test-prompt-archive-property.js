@@ -70,12 +70,13 @@ function rolls(seed) {
   return { upTo, one: (list) => list[upTo(list.length)], often: (share) => next() < share };
 }
 const WORDS = 'lamp river slow green kettle window seven bridge paper garden müde ladder stone whisper orange cellar ticket violin pepper harbour'.split(' ');
+const HOME = '@home@'; // stands in a chat for the folder it is written to
 const SECRET = 'Xq7ZmP2vLd8RtY4wNb1' + 'CfH6jGk3sVe9AuQ5oIrTzB0xM', REMOVED = '[message removed: it still looked like a credential]';
 
 // `turns` is what the archive must hold in the end. A chat is a list of writes, lines or database rows, and
 // speaks through four doors: says (the person), program, shows (the assistant), noise.
 function world(seed) {
-  const r = rolls(seed), turns = [], chats = [];
+  const r = rolls(seed), turns = [], chats = [], files = [];
   let now = Date.UTC(2026, 11, 1, 8), count = 0;
   const words = (n = 3 + r.upTo(9)) => Array.from({ length: n }, () => r.one(WORDS)).join(' ') + ' ' + (++count);
   const typed = () => r.often(0.35) ? r.one(['Yes, please do that.', 'ok', 'Go on, and tell me\n\nwhen it is done.']) : r.often(0.05) ? '[TODO] ' + words() : words();
@@ -87,10 +88,12 @@ function world(seed) {
   // What was said, as the archive must have it, for one conversation.
   function talk(tool, from) {
     const t = { tool, now: from ? from.now : null, person: from ? from.person : null };
+    // unseen: no collector before 2.0.13 knew these words, and filed what was said to them with the turn before.
+    const begins = (turn) => { if (t.now && turn.unseen) (t.now.unseen_next = t.now.unseen_next || []).push(turn); turns.push(turn); return turn; };
     // wrote: the text as it stands in the chat. Where it is the words and nothing else, a collector from before
     // 2.0.13 has kept it too, under an id of its own.
-    t.says = (at, text, wrote) => { t.now = t.person = { tool, at, text: text.includes(SECRET) ? REMOVED : text.trim(), answers: [], after: null, kept_before: wrote === text && !text.includes(SECRET) }; turns.push(t.now); };
-    t.program = (at) => { t.now = { tool, at, text: '', answers: [], after: t.person }; turns.push(t.now); };
+    t.says = (at, text, wrote, unseen) => { t.now = t.person = begins({ tool, at, text: text.includes(SECRET) ? REMOVED : text.trim(), answers: [], after: null, kept_before: wrote === text && !text.includes(SECRET), unseen }); };
+    t.program = (at) => { t.now = begins({ tool, at, text: '', answers: [], after: t.person }); };
     t.shows = (at, text) => { if (!t.now) t.program(at); t.now.answers.push([at, text]); };
     return t;
   }
@@ -124,7 +127,7 @@ function world(seed) {
         if (r.often(0.1)) user(tick(1), [block('[Image: ' + PROGRAM_SAYS + ']')], { isMeta: true });
       },
       // Typed while the assistant was still working.
-      queued() { const at = tick(1000 + r.upTo(9000)), say = typed(); line(at, { type: 'attachment', attachment: { type: 'queued_command', commandMode: 'prompt', prompt: say } }); t.says(at, say); },
+      queued() { const at = tick(1000 + r.upTo(9000)), say = typed(); line(at, { type: 'attachment', attachment: { type: 'queued_command', commandMode: 'prompt', prompt: say } }); t.says(at, say, null, true); },
       interrupts() { begin(); const at = tick(); user(at, [block('[Request interrupted by user for tool use]')]); t.program(at); },
       program() {
         begin(); const at = tick();
@@ -143,7 +146,7 @@ function world(seed) {
         t.shows(at, question + '\n- left\n- right');
         const then = tick(1000 + r.upTo(9000)), refused = r.often(0.3);
         user(then, [refused ? { type: 'tool_result', is_error: true, content: 'The user does not want this. To tell you how to proceed, the user said:\n' + say } : { type: 'tool_result', content: PROGRAM_SAYS }], refused ? {} : { toolUseResult: { answers: { [question]: say } } });
-        t.says(then, say);
+        t.says(then, say, null, true);
       },
       shows() { const at = tick(), text = shown(); line(at, { type: 'assistant', message: { role: 'assistant', content: [block(text)] } }); t.shows(at, text); },
       noise() {
@@ -156,7 +159,7 @@ function world(seed) {
           () => user(at, PROGRAM_SAYS, { isSidechain: true }),
           () => line(at, { type: 'assistant', isSidechain: true, message: { role: 'assistant', content: [block(PROGRAM_SAYS)] } }),
           () => line(at, { type: 'system', subtype: 'hook', content: PROGRAM_SAYS }),
-          () => user(at, [block('Base directory for this skill: /skills/plan\n' + PROGRAM_SAYS)], { isMeta: true }),
+          () => { user(at, [block('Base directory for this skill: /skills/plan\n' + PROGRAM_SAYS)], { isMeta: true }); if (!t.now) t.program(at); },
         ])();
       },
     };
@@ -190,6 +193,11 @@ function world(seed) {
           () => [['# AGENTS.md instructions for home\n\n<INSTRUCTIONS>\n' + PROGRAM_SAYS + '\n</INSTRUCTIONS>\n' + machine('environment_context') + '\n' + say], {}, say],
           () => [[machine('in-app-browser-context', ' page="1"') + '\n\n## My request for Codex:\n' + say], {}, say],
           () => [['# Files mentioned by the user:\n\n## a.png: ' + PROGRAM_SAYS + '\n\n## My request for Codex:\n' + say], {}, say],
+          () => {
+            const gone = r.often(0.3), list = words(), name = HOME + '/.codex/attachments/' + (++count) + '/pasted-text.txt';
+            if (!gone) files.push([name, list]);
+            return [['# Files pasted by the user:\n\n## "' + PROGRAM_SAYS + ': so it begins": ' + name + '\n\n## My request:\n' + say], {}, say.trim() + '\n\n' + (gone ? '[a text was pasted here, and the file it was put into could not be read]' : list)];
+          },
           () => [['<send_user_message_question_reply>\n' + JSON.stringify([{ questionItemId: 'q', question: PROGRAM_SAYS, answer: say }]) + '\n</send_user_message_question_reply>'], {}, say],
         ])();
         message(at, 'user', parts, more); t.says(at, text, parts.join(' ')); said.push(['user', text]); told = Boolean(more.internal_chat_message_metadata_passthrough);
@@ -225,7 +233,7 @@ function world(seed) {
     const rows = from ? from.rows.slice() : [];
     const put = ([role, text, at, more]) => writes.push(['INSERT INTO messages (session_id, role, content, timestamp, tool_name, display_kind) VALUES (?,?,?,?,?,?)', [session, role, text, Date.parse(at) / 1000, more.tool || null, more.kind || null]]);
     const row = (role, text, at, more = {}) => { rows.push([role, text, at, more]); put(rows.at(-1)); };
-    writes.push(['INSERT INTO sessions VALUES (?,?)', [session, source]]); rows.forEach(put);
+    writes.push(['INSERT INTO sessions (id, source) VALUES (?,?)', [session, source]]); rows.forEach(put);
     const acts = {
       says() {
         const at = tick(1000 + r.upTo(9000)), say = typed();
@@ -247,7 +255,7 @@ function world(seed) {
       asks() {
         const at = tick(1000 + r.upTo(9000)), question = words() + '?', say = typed(), none = r.often(0.3);
         row('tool', JSON.stringify({ responses: [{ question, choices_offered: ['left', 'right'], user_response: none ? 'The user did not provide a response within the time limit.' : say }] }), at, { tool: 'clarify' });
-        t.shows(at, question + '\n- left\n- right'); if (!none) t.says(at, say);
+        t.shows(at, question + '\n- left\n- right'); if (!none) t.says(at, say, null, true);
       },
       shows() { const at = tick(), text = shown(); row('assistant', text, at); t.shows(at, text); },
       noise() { r.one([() => row('tool', PROGRAM_SAYS, tick(), { tool: 'terminal' }), () => row('tool', JSON.stringify([PROGRAM_SAYS]), tick(), { tool: 'clarify' })])(); },
@@ -256,6 +264,12 @@ function world(seed) {
     if (own) chat.copy = () => hermes({ ...t, rows });
     else for (const role of ['user', 'assistant']) row(role, PROGRAM_SAYS, tick());
     return chat;
+  }
+
+  // The notebook asks the chat every hour whether it answers.
+  function check() {
+    const rows = [['user', PROGRAM_SAYS], ['assistant', PROGRAM_SAYS + ': OK']].map(([role, text]) => ['INSERT INTO messages (session_id, role, content, timestamp) VALUES (?,?,?,?)', ['check', role, text, Date.parse(tick()) / 1000]]);
+    return { kind: 'rows', db: path.join('hermes', 'profiles', 'a', 'state.db'), writes: [['INSERT INTO sessions (id, source, title) VALUES (?,?,?)', ['check', 'local', 'godspeed-chat-check-2026-12-01']], ...rows] };
   }
 
   // ---- OpenCode: one database
@@ -286,26 +300,31 @@ function world(seed) {
     const chat = make(); if (r.often(0.9)) chat.acts.says(); go(chat, 4 + r.upTo(22));
     if (chat.copy && r.often(0.5)) { const copy = chat.copy(); copy.needs = copy.needs || [chat, chat.writes.length]; copy.acts.says(); go(copy, 2 + r.upTo(10)); if (r.often(0.5)) chat.acts.says(), go({ ...chat, acts: chat.acts }, 3), chats.pop(); }
   }
-  chats.push(printed(), codex(null, false), hermes(null, false), opencode(false));
-  return { r, turns, chats };
+  chats.push(printed(), codex(null, false), hermes(null, false), check(), opencode(false));
+  return { r, turns, chats, files };
 }
 
 // ---------------------------------------------------------------- what the archive must hold, and what it does
-// Rows from before 2.0.13: the id is made of the tool and the words, and the answer can have been saved half way.
+// Rows from before 2.0.13: the id is made of the tool and the words, and the answer can have been saved half way,
+// or go on with what was said after the next message, when that was one the collector did not see. Or it has a
+// "Done." that is in no chat any more.
 function keptBefore({ r, turns }) {
   const known = new Set(), rows = [];
   for (const t of turns) {
     const id = crypto.createHash('sha256').update(t.tool + '|' + t.text).digest('hex').slice(0, 16);
     if (!t.kept_before || known.has(id) || !r.often(0.3)) continue;
-    known.add(id); const answer = t.answers.slice(0, r.upTo(t.answers.length + 1)).map((a) => a[1]).join('\n\n');
+    known.add(id); const all = t.answers.length, behind = (t.unseen_next || []).flatMap((n) => n.answers), had = behind.length && r.often(0.7) ? all : r.upTo(all + 1), pieces = t.answers.slice(0, had).map((a) => a[1]);
+    if (had === all) pieces.push(...behind.map((a) => a[1]));
+    if (pieces.length && r.often(0.3) && ![...t.answers.slice(had), ...behind].some((a) => a[1] === 'Done.')) { pieces.push('Done.'); t.only_stored = had; }
+    const answer = pieces.join('\n\n');
     rows.push({ id, at: second(t.at), machine: 'old', tool: t.tool, project: '', text: t.text, ...(answer ? { answer } : {}) });
   }
   return rows;
 }
 const second = (at) => at.slice(0, 19), nameOf = (t) => t ? [t.tool, second(t.at), t.text].join('|') : '';
-function expected(turns) {
+function expected(turns) { // only_stored: behind how many pieces the archive has a "Done." that no chat has
   return turns.filter((t) => t.text || t.answers.length)
-    .map((t) => ({ row: nameOf(t), answer: [...t.answers].sort((a, b) => a[0] < b[0] ? -1 : a[0] > b[0] ? 1 : 0).map((a) => a[1]).join('\n\n'), continues: nameOf(t.after) }));
+    .map((t) => ({ row: nameOf(t), answer: [...t.answers].sort((a, b) => a[0] < b[0] ? -1 : a[0] > b[0] ? 1 : 0).map((a) => a[1]).toSpliced(t.only_stored || 0, 0, ...(t.only_stored === undefined ? [] : ['Done.'])).join('\n\n'), continues: nameOf(t.after) }));
 }
 const sorted = (rows) => rows.map((r) => JSON.stringify(r)).sort();
 function archived(mc) {
@@ -323,22 +342,23 @@ function same(got, want, when) {
 // ---------------------------------------------------------------- the chats grow, and the collector runs
 let places = 0;
 async function live(program, seed) {
-  const made = world(seed), { r, turns, chats } = made, place = path.join(WORK, 'w' + (++places)), home = path.join(place, 'home'), mc = path.join(place, 'mc');
+  const made = world(seed), { r, turns, chats, files } = made, place = path.join(WORK, 'w' + (++places)), home = path.join(place, 'home'), mc = path.join(place, 'mc');
   const env = { GODSPEED_HOME: home, GODSPEED_PROMPT_SOURCES: 'claude,codex,hermes,opencode', GODSPEED_PROMPT_SINCE: '2026-01-01T00:00:00Z', GODSPEED_HERMES_HOME: path.join(home, 'hermes'), GODSPEED_OPENCODE_DB: path.join(home, 'opencode.db'), GODSPEED_TELEGRAM_TRANSCRIPT: path.join(home, 'none'), GODSPEED_MACHINE: 'box' };
   const run = async (where) => {
     const a = await program.ask({ env, argv: ['--godspeed', where, 'archive'] });
-    assert.strictEqual(a.rc, 0, String(a.rc)); assert.doesNotMatch(a.out, /NOTE: could not|NOT READ/, a.out);
+    assert.strictEqual(a.rc, 0, String(a.rc)); assert.doesNotMatch(a.out.replace(/^.*a text pasted into the chat.*$/gm, ''), /NOTE: could not|NOT READ/, a.out);
   };
   for (const folder of [mc, home]) fs.mkdirSync(folder, { recursive: true });
   const old = r.often(0.5) ? keptBefore(made) : [], once = path.join(place, 'once');
   for (const where of [mc, once]) { fs.mkdirSync(path.join(where, 'prompts', 'archive'), { recursive: true }); fs.writeFileSync(path.join(where, 'prompts', 'archive', 'old-2026-12.jsonl'), old.map((x) => JSON.stringify(x) + '\n').join('')); }
-  const hermesTables = [['CREATE TABLE sessions (id TEXT, source TEXT)', []], ['CREATE TABLE messages (session_id TEXT, role TEXT, content TEXT, timestamp REAL, tool_name TEXT, display_kind TEXT)', []]];
-  for (const store of ['a', 'b']) { fs.mkdirSync(path.join(home, 'hermes', 'profiles', store), { recursive: true }); await program.ask({ db: path.join(home, 'hermes', 'profiles', store, 'state.db'), sql: hermesTables }); }
+  const hermesTables = (title) => [['CREATE TABLE sessions (id TEXT, source TEXT' + title + ')', []], ['CREATE TABLE messages (session_id TEXT, role TEXT, content TEXT, timestamp REAL, tool_name TEXT, display_kind TEXT)', []]];
+  for (const store of ['a', 'b']) { fs.mkdirSync(path.join(home, 'hermes', 'profiles', store), { recursive: true }); await program.ask({ db: path.join(home, 'hermes', 'profiles', store, 'state.db'), sql: hermesTables(store === 'a' ? ', title TEXT' : '') }); }
+  for (const [name, text] of files) { const file = name.replace(HOME, home); fs.mkdirSync(path.dirname(file), { recursive: true }); fs.writeFileSync(file, text); }
   await program.ask({ db: env.GODSPEED_OPENCODE_DB, sql: [['CREATE TABLE session (id TEXT, parent_id TEXT, directory TEXT)', []], ['CREATE TABLE message (id TEXT, session_id TEXT, time_created INTEGER, data TEXT)', []], ['CREATE TABLE part (id TEXT, message_id TEXT, time_created INTEGER, data TEXT)', []]] });
   // `done`: how many writes are there, `bytes`: how much of the file, which can end in the middle of a line.
-  for (const c of chats) { c.done = 0; c.bytes = 0; c.whole_text = c.kind === 'lines' ? Buffer.from(c.writes.join('')) : null; }
+  for (const c of chats) { c.done = 0; c.bytes = 0; c.whole_text = c.kind === 'lines' ? Buffer.from(c.writes.join('').replaceAll(HOME, home.replaceAll('\\', '/'))) : null; }
   const ends = (c) => c.kind === 'lines' ? c.bytes >= c.whole_text.length : c.done >= c.writes.length;
-  const ready = (c) => !ends(c) && (!c.needs || (c.needs[0].kind === 'lines' ? c.needs[0].bytes >= Buffer.byteLength(c.needs[0].writes.slice(0, c.needs[1]).join('')) : c.needs[0].done >= c.needs[1]));
+  const ready = (c) => !ends(c) && (!c.needs || (c.needs[0].kind === 'lines' ? c.needs[0].bytes >= Buffer.byteLength(c.needs[0].writes.slice(0, c.needs[1]).join('').replaceAll(HOME, home.replaceAll('\\', '/'))) : c.needs[0].done >= c.needs[1]));
   while (chats.some((c) => !ends(c))) {
     const c = r.one(chats.filter(ready));
     if (c.kind === 'lines') {
@@ -369,9 +389,13 @@ async function live(program, seed) {
 const CAUSES = [
   ['what is said after a program\'s message is thrown away', 'self.now = self._turn(at, "", raw, self.person)', 'self.now = {"answers": [], "text": "", "after": None}'],
   ['a message that begins with < is a program\'s', '    rest = text or ""\n', '    rest = text or ""\n    if rest.lstrip().startswith("<"):\n        return ""\n'],
-  ['the same words again are the same message', '    mine = short_id(turn["tool"], turn["text"], at if turn["text"] else turn["at"]), at\n', '    mine = short_id(turn["tool"], turn["text"] or turn["at"])\n    mine = next((k for k in stored if k[0] == mine), (mine, at))\n'],
+  ['the same words again are the same message', '    mine = short_id(turn["tool"], words, at if words else turn["at"]), at\n', '    mine = short_id(turn["tool"], turn["text"] or turn["at"])\n    mine = next((k for k in stored if k[0] == mine), (mine, at))\n'],
   ['an answer that was saved half way stays cut', '                if key in found:\n', '                if key in found and not r.get("answer"):\n'],
   ['a message that is removed takes its answer with it', '        if clean is None:\n            dropped += 1\n', '        if clean is None:\n            dropped += 1\n            continue\n'],
+  ['what was said to the next message stays in the answer before it', '["moved"].update(_moved_on(t, answers))', '["moved"].update({})'],
+  ['a paragraph leaves its answer because another chat has the same one', '["moved"].update(_moved_on(t, answers))', '["moved"].update(answers)'],
+  ['the product\'s own check of the chat is the person\'s words', 'HERMES_CHECK_TITLE if titled', 'HERMES_CHECK_TITLE if False'],
+  ['a pasted text whose file is gone is passed over', 'out.append(PASTE_GONE)', 'pass'],
   ['packed files are not read', 'f.endswith((".jsonl", ".jsonl.zst"))', 'f.endswith(".jsonl")', PACKS],
   ['only three ways to reach Hermes are read', 'WHERE COALESCE(s.source, \'\') NOT IN (%s)', 'WHERE s.source IN (\'telegram\', \'desktop\', \'cli\') AND s.source NOT IN (%s)'],
   ['the end of a long answer is cut off', '    return join_answer([p for p in (scrub_answer(p, terms) for p in pieces) if p])\n', '    return join_answer([p for p in (scrub_answer(p, terms) for p in pieces) if p])[:20000]\n'],
