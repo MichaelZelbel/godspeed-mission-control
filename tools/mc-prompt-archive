@@ -698,7 +698,8 @@ class NotUnderstood(Exception):
 
 
 def looks_like_messages(line):
-    return b'"message"' in line or b'"role"' in line or b'"user"' in line
+    """A line without its end is still being written. The next run reads it, so it is not a form nobody knows."""
+    return line.endswith(b"\n") and (b'"message"' in line or b'"role"' in line or b'"user"' in line)
 
 
 def human_turns_claude(path, is_row=lambda raw, at: False):
@@ -814,11 +815,11 @@ def session_lines(path):
     started from does it, one process for all of them (prompt-harvest.js --unpack)."""
     if not path.endswith(".zst"):
         with open(path, "rb") as src:
-            return src.read().split(b"\n")
+            return src.readlines()
     try:
         from compression import zstd
         with zstd.open(path, "rb") as src:
-            return src.read().split(b"\n")
+            return src.readlines()
     except ImportError:
         pass
     import subprocess
@@ -834,7 +835,7 @@ def session_lines(path):
     size, _, why = node.stdout.readline().decode("utf-8", "replace").strip().partition(" ")
     if not size.isdigit():
         raise OSError("this computer's Node.js could not unpack it: %s" % (why or "no answer"))
-    return node.stdout.read(int(size)).split(b"\n")
+    return io.BytesIO(node.stdout.read(int(size))).readlines()
 
 
 # How Codex begins the list of files it put a long paste into, and what is filed when one cannot be read.

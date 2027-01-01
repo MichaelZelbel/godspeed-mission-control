@@ -107,7 +107,8 @@ function world(seed) {
     const line = (at, what) => writes.push(JSON.stringify({ isSidechain: false, entrypoint: 'claude-vscode', ...what, uuid: 'u' + (++count), timestamp: at }) + '\n');
     const user = (at, content, more = {}) => line(at, { type: 'user', promptId: prompt, ...more, message: { role: 'user', content } });
     const block = (text) => ({ type: 'text', text });
-    const begin = () => { prompt = 'p' + (++count); };
+    let begun = false; // the assistant can only be working, or asking, after a first message
+    const begin = () => { prompt = 'p' + (++count); begun = true; };
     const acts = {
       says() {
         begin(); const at = tick(1000 + r.upTo(9000)), say = r.often(0.03) ? secret() : typed();
@@ -127,7 +128,7 @@ function world(seed) {
         if (r.often(0.1)) user(tick(1), [block('[Image: ' + PROGRAM_SAYS + ']')], { isMeta: true });
       },
       // Typed while the assistant was still working.
-      queued() { const at = tick(1000 + r.upTo(9000)), say = typed(); line(at, { type: 'attachment', attachment: { type: 'queued_command', commandMode: 'prompt', prompt: say } }); t.says(at, say, null, true); },
+      queued() { if (!begun) return acts.says(); const at = tick(1000 + r.upTo(9000)), say = typed(); line(at, { type: 'attachment', attachment: { type: 'queued_command', commandMode: 'prompt', prompt: say } }); t.says(at, say, null, true); },
       interrupts() { begin(); const at = tick(); user(at, [block('[Request interrupted by user for tool use]')]); t.program(at); },
       program() {
         begin(); const at = tick();
@@ -141,6 +142,7 @@ function world(seed) {
         t.program(at);
       },
       asks() {
+        if (!begun) return acts.says();
         const at = tick(), question = words() + '?', say = typed();
         line(at, { type: 'assistant', message: { role: 'assistant', content: [{ type: 'tool_use', name: 'AskUserQuestion', input: { questions: [{ question, options: [{ label: 'left' }, { label: 'right' }] }] } }] } });
         t.shows(at, question + '\n- left\n- right');
@@ -211,6 +213,7 @@ function world(seed) {
       },
       shows() { const at = tick(), text = shown(); message(at, 'assistant', [text]); t.shows(at, text); said.push(['assistant', text]); },
       noise() {
+        if (writes.length < 2) return acts.says(); // somebody has spoken before the assistant takes notes
         const at = tick();
         r.one([
           () => message(at, 'assistant', ['[external_agent_tool_call: ' + PROGRAM_SAYS + ']']),
@@ -309,11 +312,12 @@ function world(seed) {
 // or go on with what was said after the next message, when that was one the collector did not see. Or it has a
 // "Done." that is in no chat any more.
 function keptBefore({ r, turns }) {
+  const chain = (t) => (t.unseen_next || []).flatMap((n) => [n, ...chain(n)]); // one unseen message behind the other
   const known = new Set(), rows = [];
   for (const t of turns) {
     const id = crypto.createHash('sha256').update(t.tool + '|' + t.text).digest('hex').slice(0, 16);
     if (!t.kept_before || known.has(id) || !r.often(0.3)) continue;
-    known.add(id); const all = t.answers.length, behind = (t.unseen_next || []).flatMap((n) => n.answers), had = behind.length && r.often(0.7) ? all : r.upTo(all + 1), pieces = t.answers.slice(0, had).map((a) => a[1]);
+    known.add(id); const all = t.answers.length, behind = chain(t).flatMap((n) => n.answers), had = behind.length && r.often(0.7) ? all : r.upTo(all + 1), pieces = t.answers.slice(0, had).map((a) => a[1]);
     if (had === all) pieces.push(...behind.map((a) => a[1]));
     if (pieces.length && r.often(0.3) && ![...t.answers.slice(had), ...behind].some((a) => a[1] === 'Done.')) { pieces.push('Done.'); t.only_stored = had; }
     const answer = pieces.join('\n\n');
@@ -362,14 +366,16 @@ async function live(program, seed) {
   while (chats.some((c) => !ends(c))) {
     const c = r.one(chats.filter(ready));
     if (c.kind === 'lines') {
-      const file = path.join(home, c.file), next = Math.min(c.whole_text.length, c.bytes + 1 + r.upTo(r.often(0.3) ? c.whole_text.length : 4000));
-      fs.mkdirSync(path.dirname(file), { recursive: true }); fs.appendFileSync(file, c.whole_text.subarray(c.bytes, next)); c.bytes = next;
+      // Often a new chat is read when its first line is there and the second one only half.
+      const file = path.join(home, c.file), half = !c.bytes && r.often(0.3) && c.whole_text.indexOf('\n') + 1;
+      const next = Math.min(c.whole_text.length, half ? half + 85 + r.upTo(20) : c.bytes + 1 + r.upTo(r.often(0.3) ? c.whole_text.length : 4000));
+      fs.mkdirSync(path.dirname(file), { recursive: true }); fs.appendFileSync(file, c.whole_text.subarray(c.bytes, next)); c.bytes = next; c.half = Boolean(half);
       if (ends(c) && c.packs && r.often(0.6)) { if (r.often(0.5)) await run(mc); const { atime, mtime } = fs.statSync(file); fs.writeFileSync(file + '.zst', zlib.zstdCompressSync(fs.readFileSync(file))); fs.utimesSync(file + '.zst', atime, mtime); fs.rmSync(file); }
     } else {
       const next = c.whole ? c.writes.length : Math.min(c.writes.length, c.done + 1 + r.upTo(12));
       await program.ask({ db: path.join(home, c.db), sql: c.writes.slice(c.done, next) }); c.done = next;
     }
-    if (r.often(0.3)) await run(mc);
+    if (c.half || r.often(0.3)) await run(mc);
   }
   await run(mc);
   const grown = archived(mc); same(grown.said, expected(turns), 'seed ' + seed + ', collected while the chats grew');
@@ -400,6 +406,7 @@ const CAUSES = [
   ['only three ways to reach Hermes are read', 'WHERE COALESCE(s.source, \'\') NOT IN (%s)', 'WHERE s.source IN (\'telegram\', \'desktop\', \'cli\') AND s.source NOT IN (%s)'],
   ['the end of a long answer is cut off', '    return join_answer([p for p in (scrub_answer(p, terms) for p in pieces) if p])\n', '    return join_answer([p for p in (scrub_answer(p, terms) for p in pieces) if p])[:20000]\n'],
   ['what was typed while the assistant worked is not seen', 'if queued.get("commandMode") != "prompt" or', 'if True or'],
+  ['a line that is half written is a form nobody knows', 'return line.endswith(b"\\n") and (', 'return ('],
   ['a file that grew is taken for read', 'was[:2] == [stat.st_size, stat.st_mtime]', 'was[2]'],
   ['the history in a copied Codex chat is said once more', 'copy = bool(copied) and', 'copy = False and'],
 ];
@@ -419,6 +426,15 @@ const CAUSES = [
 
   let rows = 0;
   try { for (let seed = FIRST; seed < FIRST + WORLDS; seed++) rows += await live(real, seed); ok(WORLDS + ' worlds, ' + rows + ' rows: everything said is there once, whenever the collector ran'); } catch (e) { bad('something that was said is missing, doubled or a program\'s', e); }
+  // A chat in a form nobody knows is named, and one whose first message is only half there is not.
+  try {
+    const home = path.join(WORK, 'forms'), mc = path.join(home, 'mc'), meta = '{"type":"session_meta","payload":{"id":"x","source":"vscode","originator":"Codex Desktop"}}\n';
+    const put = (file, text) => { const f = path.join(home, file); fs.mkdirSync(path.dirname(f), { recursive: true }); fs.writeFileSync(f, text); };
+    for (const [name, line] of [['strange', '{"kind":"message","who":"user"}\n'], ['half', '{"payload":{"type":"message","ro'], ['halfway', '{"message":{"role":"us']]) { put('.codex/sessions/2026/12/rollout-' + name + '.jsonl', meta + line); put('.claude/projects/home/' + name + '.jsonl', line); }
+    fs.mkdirSync(path.join(mc, 'prompts', 'archive'), { recursive: true });
+    const { out } = await real.ask({ env: { GODSPEED_HOME: home, GODSPEED_PROMPT_SOURCES: 'claude,codex', GODSPEED_PROMPT_SINCE: '2026-01-01T00:00:00Z', GODSPEED_MACHINE: 'box' }, argv: ['--godspeed', mc, 'archive'] });
+    assert.deepStrictEqual(out.match(/(?<=NOTE: could not read the chat file )\S+/g), ['strange.jsonl', 'rollout-strange.jsonl'], out); ok('a chat in a form nobody knows is named, and one that is being written is not');
+  } catch (e) { bad('a chat in a form nobody knows, or one that is being written', e); }
   real.end();
 
   const source = fs.readFileSync(path.join(__dirname, 'mc-prompt-archive'), 'utf8');
