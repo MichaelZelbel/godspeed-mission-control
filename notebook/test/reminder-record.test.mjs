@@ -25,6 +25,9 @@ import {deadlinesForMessage,remind} from '../core/deadline-reminders.mjs';
 import {composeNowNote,nowDeadlines} from '../core/now-note.mjs';
 import {busyDays,pastLastDay} from '../core/week-check.mjs';
 import {addonDeadlines} from '../core/addon-deadlines.mjs';
+import {briefing,savedBriefToday} from '../core/briefing.mjs';
+import {sentNote} from './sent-brief.mjs';
+import {jsonWriter} from './brief-draft.mjs';
 const require_=createRequire(import.meta.url),{createDueCommands}=require_('../../tools/due.js');
 const dueTool=fileURLToPath(new URL('../../tools/due.js',import.meta.url));
 
@@ -366,6 +369,49 @@ test('the brief\'s writer is not given a reminder that may be done',async t=>{
  const {mayBeCalledOpen}=await import('../core/deadline-reminders.mjs');
  const given=deadlinesForMessage(mc.store,new QueryService(mc.store).rows('deadlines'),mc.now.getTime()).filter(mayBeCalledOpen);
  assert.deepEqual(given.map(d=>d.title),['Order the brass hinges']);
+});
+
+// ================================================================ what was said earlier the same day
+
+// Three reminders said as open at 08:00. At 08:30 a chat finishes one and half of another, and at 09:00 it is read.
+async function afterEight(t){
+ const mc=home(t,{now:'2027-03-10T07:50:00Z'}).add('fence',FENCE,{to:'2027-03-11'}).add('hinges','Order the brass hinges',{to:'2027-03-11'}).add('choir','Send the choir list',{to:'2027-03-11'});
+ mc.chat('Good morning.','Good morning.');await mc.read(silent);mc.at('2027-03-10T08:00:00Z');mc.store.scan(true);mc.query=new QueryService(mc.store);
+ mc.eight=remind({},{store:mc.store,query:mc.query},mc.now.getTime()).lines;assert.equal(mc.eight.length,3);for(const line of mc.eight)assert.doesNotMatch(line,/already be done|you said/);
+ mc.at('2027-03-10T08:30:00Z');mc.chat('The slats are green, all of them. Two of the brass things are here.','Good.');
+ mc.knows=[{words:'The slats are green, all of them',about:FENCE},{words:'Two of the brass things are here',about:'Order the brass hinges',state:'started',answer:'part',left:'the other two'}];
+ mc.at('2027-03-10T09:00:00Z');await mc.read(ai(mc.knows));mc.store.scan(true);
+ mc.brief=(write=()=>'One made-up step is ready for you today.\n\nNext: walk 20 minutes after lunch.')=>{
+  const provider=async input=>{if(input.kind==='brief-verification')return {passed:true,reason:'Made-up sources checked.'};mc.given=input.context;return write();};
+  return briefing({id:'brief-of-nine'},{store:mc.store,query:mc.query,provider:jsonWriter(provider),now:mc.now});};
+ mc.log=slug=>mc.store.list('deadlines').find(d=>d.native_slug===slug).log;
+ return mc;
+}
+const TICKED='Ticked off: '+FENCE+': on 10 March you said: "The slats are green, all of them". If that is wrong, tell me and I put it back.';
+const HALF='Order the brass hinges: the last day is 2027-03-11. On 10 March you said: "Two of the brass things are here". Left: the other two.';
+
+test('the brief asks again about every date said earlier that day, and never repeats the line',async t=>{
+ const mc=await afterEight(t),eight=Object.fromEntries(['fence','hinges','choir'].map((word,i)=>[word,mc.eight.find(line=>line.includes(word))])),text=sentNote(mc.store,await mc.brief()).content;
+ assert.ok(!text.includes(eight.fence)&&!text.includes(eight.hinges),text);for(const line of [TICKED,HALF,eight.choir])assert.ok(text.split('\n').includes(line),line+'\n'+text);
+ assert.deepEqual(mc.given.due_lines,[TICKED,eight.choir,HALF]);
+ const given=JSON.stringify(mc.given);assert.ok(!given.includes(eight.fence)&&!given.includes(eight.hinges),'nothing its writer reads repeats them either');
+ // The brief carried all three, so the reminders of that morning say none of them again.
+ assert.match(mc.log('fence'),/SAID ticked-off-brief /);assert.match(mc.log('hinges'),/SAID morning-brief/);assert.doesNotMatch(mc.due('today'),/fence|hinges|choir/i);
+ // Read again in the afternoon, and given to the writer of the next day.
+ mc.at('2027-03-10T15:00:00Z');mc.chat('And the singers have their names on paper.','Good.');await mc.read(ai([...mc.knows,{words:'And the singers have their names on paper',about:'Send the choir list'}]));
+ const later=savedBriefToday(mc.store,mc.now).note.content;assert.doesNotMatch(later,/choir/);assert.ok(later.includes(HALF)&&later.includes('One made-up step'),later);
+ mc.at('2027-03-11T09:00:00Z');await mc.read(silent);await mc.brief(()=>'Another made-up step is ready for you today.\n\nNext: walk 30 minutes after lunch.');
+ assert.match(mc.given.previous.at(-1).content,/One made-up step/);assert.doesNotMatch(JSON.stringify(mc.given.previous),/hinges|choir|fence/i);
+});
+
+test('what the chats closed counts as said only after the note that says it is saved',async t=>{
+ const mc=await afterEight(t),said=()=>/SAID ticked-off/.test(mc.log('fence'));
+ await assert.rejects(mc.brief(()=>{throw Error('The made-up AI hung up');}));mc.store.scan(true);assert.equal(said(),false,'a brief that was never written said nothing');
+ const save=mc.store.save;mc.store.save=function(type,...rest){if(type==='notes')throw Error('The disk is full');return save.call(this,type,...rest);};
+ assert.throws(()=>remind({},{store:mc.store,query:mc.query},mc.now.getTime()),/The disk is full/);mc.store.save=save;mc.store.scan(true);assert.equal(said(),false);
+ const first=remind({},{store:mc.store,query:mc.query},mc.now.getTime());assert.equal(first.lines[0],TICKED);assert.ok(said());
+ assert.ok(!remind({},{store:mc.store,query:mc.query},mc.now.getTime()+3600000).lines.includes(TICKED),'the hourly run says it once');
+ assert.match(mc.store.get('notes',first.record_id).content,/Ticked off: /);assert.match(mc.due('today'),/^TICKED OFF +Paint the garden fence/,'the same page on the same day');
 });
 
 // ================================================================ where nothing is read, nothing changes

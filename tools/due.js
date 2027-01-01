@@ -807,7 +807,7 @@ function cmdList(day, capped, said = false) {
   // for whatever the brief did not carry, 8 December 2026).
   const on = (r, channel) => r.o.said.some((x) => x.date === day && x.channel === channel);
   const carried = capped ? live.filter((r) => on(r, "morning-brief")) : [];
-  if (capped) for (const line of tickedOff(rows, day)) { console.log(line); said = true; }
+  if (capped) for (const t of tickedFor(rows, day)) { console.log(t.line); said = true; markTicked(t, day, "ticked-off"); }
   // MORE THAN THREE RUNNING OUT IN THE SAME WEEK BECOMES ONE LINE. Seven lines is a page nobody
   // reads, and "you have taken on too much this week" is the honest thing that week is about.
   const soon = live.filter((r) => {
@@ -885,7 +885,7 @@ const TICKED_A_DAY = 5;
 const tickMark = (o, id) => o.log.map((l) => l.match(/^- (\S+) SAID (ticked-off(?:-brief)?) (\S+)\s*$/)).find((m) => m && m[3] === id);
 function tickedFor(rows, day) {
   const out = [];
-  for (const r of rows) for (const m of keep.closingsOf ? keep.closingsOf(r.slug) : []) {
+  if (gate) for (const r of rows) for (const m of keep.closingsOf ? keep.closingsOf(r.slug) : []) {
     if (!m.shown_by || !m.shown_by.quote) continue;
     const told = tickMark(r.o, m.id);
     if (told && (told[1] !== day || told[2] !== "ticked-off")) continue;
@@ -894,21 +894,14 @@ function tickedFor(rows, day) {
   }
   return out.sort((a, b) => b.told - a.told).slice(0, TICKED_A_DAY);
 }
-function tickedOff(rows, day) {
-  const ticked = gate ? tickedFor(rows, day) : [];
-  for (const t of ticked) if (!t.told) { logLine(t.r.o, day, "SAID ticked-off " + t.id); save(t.r.o); }
-  return ticked.map((t) => t.line);
-}
-
-// The lines of that kind a brief really sent are said for good.
-function recordTicked(lines, day) {
-  const rows = load(day, false);
-  for (const t of gate ? tickedFor(rows, day) : []) {
-    if (!t.told || !lines.includes(t.line)) continue;
-    const mark = "- " + day + " SAID ticked-off ";
-    t.r.o.log = t.r.o.log.map((l) => l.trim() === mark + t.id ? "- " + day + " SAID ticked-off-brief " + t.id : l);
-    save(t.r.o);
-  }
+// The mark is written by whoever said the line, once it is printed or the note that holds it is saved.
+// "ticked-off-brief": a brief carried it, so it is said for good.
+function markTicked(t, day, word) {
+  const today = "- " + day + " SAID ticked-off " + t.id;
+  if (!t.told) logLine(t.r.o, day, "SAID " + word + " " + t.id);
+  else if (word === "ticked-off-brief") t.r.o.log = t.r.o.log.map((l) => l.trim() === today ? "- " + day + " SAID " + word + " " + t.id : l);
+  else return;
+  save(t.r.o);
 }
 
 function cmdAdd(day) {
@@ -1499,9 +1492,10 @@ return {
   // stateRows() with nothing to roll is a read, and every screen reads it that way.
   stateRows: (...a) => { let rows = []; through(() => { rows = stateRows(...a); }, !!a[1]); return rows; },
   closeFromRecord: (...a) => { let done; through(() => { done = closeFromRecord(...a); }, true); return done; },
-  // The closings your chats made that were not said yet, as `today` says them, and the mark that they were.
-  tickedOff: (day = today()) => { let lines = []; through(() => { lines = tickedOff(load(day, false), day); }, true); return lines; },
-  recordTicked: (lines, day = today()) => { through(() => recordTicked(lines, day), true); },
+  // The closings your chats made, as `today` says them: {id, line, told: said today already}; and the mark for the
+  // ones (their ids) that were said.
+  tickedOff: (day = today()) => { let ticked = []; through(() => { ticked = tickedFor(load(day, false), day).map(({ id, line, told }) => ({ id, line, told })); }, false); return ticked; },
+  recordTicked: (ids, { brief = false } = {}, day = today()) => { through(() => { for (const t of tickedFor(load(day, false), day)) if (ids.includes(t.id)) markTicked(t, day, brief ? "ticked-off-brief" : "ticked-off"); }, true); },
   recordSaid: (...a) => { let done; through(() => { done = recordSaid(...a); }, true); return done; },
   recordCarried: (...a) => { let done; through(() => { done = recordCarried(...a); }, true); return done; },
 };

@@ -127,13 +127,12 @@ export function moveSettingsDeadlines(store){
 export function dueDelivered(store,slugs,now=new Date()){const timezone=store.get('settings','installation')?.timezone||'UTC',day=new Intl.DateTimeFormat('en-CA',{timeZone:timezone}).format(now);return store.withLock(()=>createDueCommands({root:store.root,date:day,commandArgs:[],store,copy:false}).recordSaid(slugs,day));}
 // The reminders the morning brief put in the note it sent: the 08:00 reminders do not say them again.
 export function dueCarried(store,slugs,now=new Date()){const timezone=store.get('settings','installation')?.timezone||'UTC',day=new Intl.DateTimeFormat('en-CA',{timeZone:timezone}).format(now);return store.withLock(()=>createDueCommands({root:store.root,date:day,commandArgs:[],store,copy:false}).recordCarried(slugs,day));}
-// What the chats closed and nobody was told yet, as lines of their own ("Ticked off: ..."), marked as said today
-// (tools/due.js, tickedOff). dueTickedCarried: the lines a brief really sent, which 08:00 then leaves out.
-const TICKED=/^(TICKED|CALLED) OFF\s+/,TICKED_LINE=/^(Ticked|Called) off: /;
-export const isTickedLine=line=>TICKED_LINE.test(line);
+// What the chats closed and nobody was told yet, or only today: {id, line: "Ticked off: ...", told} (tools/due.js,
+// tickedOff). dueTickedSaid marks the ones that were said, after the note that holds them is saved; with `brief`
+// the morning brief sent them, and 08:00 then leaves them out.
 const tickCommands=(store,now)=>createDueCommands({root:store.root,date:localDay(store,now.toISOString()),now,commandArgs:[],store,copy:false});
-export function dueTicked(store,now=clockNow()){return store.withLock(()=>tickCommands(store,now).tickedOff()).map(line=>line.replace(TICKED,(_,word)=>(word==='TICKED'?'Ticked':'Called')+' off: '));}
-export function dueTickedCarried(store,lines,now=clockNow()){if(lines.length)store.withLock(()=>tickCommands(store,now).recordTicked(lines.map(line=>line.replace(TICKED_LINE,(_,word)=>(word.toUpperCase()+' OFF').padEnd(15)))));}
+export const dueTicked=(store,now=clockNow())=>tickCommands(store,now).tickedOff().map(t=>({...t,line:t.line.replace(/^(TICKED|CALLED) OFF\s+/,(_,word)=>(word==='TICKED'?'Ticked':'Called')+' off: ')}));
+export function dueTickedSaid(store,ids,{brief=false,now=clockNow()}={}){if(ids.length)store.withLock(()=>tickCommands(store,now).recordTicked(ids,{brief}));}
 // The copy of the old files into the notebook's records, where the brief, the 08:00 reminders,
 // Settings and the add-ons already hold the workspace lock. Cheap when nothing changed, and never
 // the reason an answer fails: a copy left undone is done by the next run.

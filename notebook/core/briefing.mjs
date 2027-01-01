@@ -2,9 +2,9 @@ import {visibleRows} from './visibility.mjs';
 import {hash} from './records/store.mjs';
 import {briefCollection} from '../scripts/brief-collect.mjs';
 import {watchNews,briefTopics} from './brief-collectors/watch.mjs';
-import {deadlineLive,deadlinesForMessage,mayBeCalledOpen,remind,remindersOn,remindersCarried} from './deadline-reminders.mjs';
+import {datesAsNow,deadlineLive,deadlinesForMessage,mayBeCalledOpen,remind,remindersOn} from './deadline-reminders.mjs';
 import {readTheRecordFirst} from './reminder-record.mjs';
-import {dueCarried,dueTickedCarried,isTickedLine} from './native-due.mjs';
+import {dueCarried,dueTicked,dueTickedSaid} from './native-due.mjs';
 import {LANGUAGES,briefLanguage,calendar,weekdayOf,weekdayErrors,languageErrors,cutSentences,dayInWords,dayAndMonth,withoutReleaseTiming} from './brief-language.mjs';
 import {words,briefLimit,titleInSentence} from './brief-words.mjs';
 import {appendWorldStory,checkDraft,renderBrief} from './brief-shape.mjs';
@@ -101,12 +101,13 @@ const sourcesChanged=(changed,message='Briefing sources changed during judgment;
 const briefedOn=briefDayOf;
 const installationZone=store=>store.get('settings','installation')?.timezone||'UTC';
 // The notes that may say whose a trip or appointment of today is (#386): one naming today, or a date
-// range holding it, and anything written in the last three days.
+// range holding it, and anything written in the last three days. What the reminders said on another day is not
+// among them: it may be done by now, and today's are asked for below.
 const DAY_RANGE=/(\d{4}-\d{2}-\d{2})\s*(?:-|–|to|bis|until)\s*(\d{4}-\d{2}-\d{2})/gi;
 const namesDay=(text,today)=>text.includes(today)||[...text.matchAll(DAY_RANGE)].some(([,from,to])=>from<=today&&today<=to);
 function notesAboutDay(rows,today,nowMs){
  const recent=note=>{const made=Date.parse(note.created_at);return made<=nowMs&&made>=nowMs-3*86400000;};
- return rows.filter(note=>note.source_app!=='morning-brief'&&!note.is_trashed&&(namesDay(String(note.title||'')+'\n'+String(note.content||'').slice(0,4000),today)||recent(note)))
+ return rows.filter(note=>!['morning-brief','deadline-reminder'].includes(note.source_app)&&!note.is_trashed&&(namesDay(String(note.title||'')+'\n'+String(note.content||'').slice(0,4000),today)||recent(note)))
   .sort((a,b)=>String(b.updated_at||b.created_at||'').localeCompare(String(a.updated_at||a.created_at||''))).slice(0,20);
 }
 
@@ -118,7 +119,8 @@ export function savedBriefToday(store,now=new Date()){
  // A day whose brief could not be written holds the sentence that says so (failed: true): that is not
  // today's brief, so asking for it writes the brief again (ticket 17).
  const sent=sentBrief(store.root,today);
- if(sent&&!sent.failed)return {note:{id:'brief-'+today,title:'Your morning briefing',content:sent.text,created_at:sent.created_at,source_app:'morning-brief',brief_day:today,sent:true},hidden:false};
+ // Read again hours later, its dates say what may be said of them now.
+ if(sent&&!sent.failed)return {note:{id:'brief-'+today,title:'Your morning briefing',content:datesAsNow(query,sent.text,sent.evidence?.due_slugs,now.getTime()),created_at:sent.created_at,source_app:'morning-brief',brief_day:today,sent:true},hidden:false};
  const mine=rows=>rows.filter(n=>briefedOn(n,zone)===today).at(-1);
  if(!mine(query.rows('notes')))return {note:null,hidden:false};
  const note=mine(visibleRows(query,'notes'));
@@ -225,7 +227,7 @@ async function runBriefing(job,{store,query,provider,now,notices,promiseRoot=sto
  // The dates go the same way (9 December 2026): a failure there was the end of the brief, every day
  // until the page behind it was fixed. Now it is one plain line at the top, the brief goes on, and
  // the cause is kept where the run's own lines go (review of #1442).
- try{remind({},{store,query,notices},now.getTime());}catch(error){const cause='Your dates could not be read for the brief: '+String(error?.message||error).split('\n')[0].slice(0,300);console.error(cause);if(Array.isArray(notices))notices.push(cause);unread.push('dates: '+cause);}
+ try{remind({},{store,query,notices,brief:true},now.getTime());}catch(error){const cause='Your dates could not be read for the brief: '+String(error?.message||error).split('\n')[0].slice(0,300);console.error(cause);if(Array.isArray(notices))notices.push(cause);unread.push('dates: '+cause);}
  const voiceFile=path.join(store.root,'profile','voice.md'),voice=fs.existsSync(voiceFile)?fs.readFileSync(voiceFile,'utf8'):null;
  // A line Godspeed requires word for word that breaks those same rules is left out and reported (issue #117).
  const leftOut=[];
@@ -325,9 +327,11 @@ async function runBriefing(job,{store,query,provider,now,notices,promiseRoot=sto
  // The Charm Challenge line, written by the add-on itself. A rehearsal never settles a finish into the record (--no-write).
  try{context.charm_line=String(JSON.parse(addonCommand(store,{addon:'charm',args:job.rehearsal?['brief','--no-write']:['brief']}).result).reply||'').trim()||null;}catch{context.charm_line=null;}
  if(context.charm_line){const refusals=ruleRefusals(context.charm_line,voice);if(refusals.length){leftOut.push({name:'the Charm Challenge line',line:context.charm_line,refusals});context.charm_line=null;}}
- // The dates that need a mention today: exactly the lines the deadline reminders said today (run at
- // the top of this brief), at most three, put in by the program word for word (remindersOn).
- context.due_lines=remindersOn(query,today).filter(line=>{const refusals=ruleRefusals(line,voice);if(refusals.length)leftOut.push({name:'a date line',line,refusals});return !refusals.length;});
+ // The dates that need a mention today: those the deadline reminders said today (run at the top of this
+ // brief), at most three, in the words that hold now (remindersOn), after what the chats closed. Put in by
+ // the program word for word.
+ const datesToday=remindersOn(query,today,now.getTime()),ticked=dueTicked(store,now);
+ context.due_lines=[...ticked.map(t=>t.line),...datesToday.keys()].filter(line=>{const refusals=ruleRefusals(line,voice);if(refusals.length)leftOut.push({name:'a date line',line,refusals});return !refusals.length;});
  for(const out of leftOut){const id='repair-brief-line-'+hash([out.name,out.line]),old=store.get('work_items',id);if(old&&old.state!=='verified')continue;store.save('work_items',{id,kind:'repair',title:'The morning briefing left out '+out.name+', because it breaks your writing rules',state:'needs_review',job_id:job.id,line_name:out.name,line:out.line,refusals:out.refusals,error:out.refusals.map(describeRefusal).join('; '),check:'The line passes the writing rules in profile/voice.md, or the rule is changed',allowed_action:'inspect-and-retry',dependencies:[],max_attempts:3});}
  context.workspace_sources=fileContext(store,20000,{exclude:['work'],journalDays:7,now,zone:installationZone(store)});
  context.day_notes=dayNotes.map(n=>({id:n.id,title:n.title,content:String(n.content||'').slice(0,2000),created_at:n.created_at,updated_at:n.updated_at}));
@@ -1040,7 +1044,7 @@ async function runBriefing(job,{store,query,provider,now,notices,promiseRoot=sto
  // given) and every mail it sorted. The briefs of the next seven days, while its items are kept, are not given them again (brief-collect.mjs briefCollection).
  const citedItems=new Set(rendered?.cited||[]),sortedItems=new Set(rendered?.sorted||[]);
  const toldItems=context.collection.items.filter(item=>sortedItems.has(item.id)||citedItems.has(item.id)&&(!item.link||citedLinks.has(item.link)));
- const sentRecord={day:today,created_at:new Date().toISOString(),text:draft,delivery:'notebook',...newsOutcome,...(fallback?{fallback:true}:{}),cited:context.collection.items.map(item=>({id:item.id,source:item.source})),told:toldItems.map(item=>({id:item.id,source:item.source})),evidence:{...context},drafts:{rejected:drafts.rejected,cut:[...drafts.cut,...(drafts.changes||[])],reasons:[...new Set([...allReasons,...(fallback?.refusals||[])])]}};
+ const sentRecord={day:today,created_at:new Date().toISOString(),text:draft,delivery:'notebook',...newsOutcome,...(fallback?{fallback:true}:{}),cited:context.collection.items.map(item=>({id:item.id,source:item.source})),told:toldItems.map(item=>({id:item.id,source:item.source})),evidence:{...context,due_slugs:Object.fromEntries(datesToday)},drafts:{rejected:drafts.rejected,cut:[...drafts.cut,...(drafts.changes||[])],reasons:[...new Set([...allReasons,...(fallback?.refusals||[])])]}};
  await store.waitForWriter();
  // A draft whose sources changed while it was written is not saved: a receipt says what changed, and the
  // routine writes the brief once more from fresh sources (scripts/morning-brief.mjs).
@@ -1058,8 +1062,8 @@ async function runBriefing(job,{store,query,provider,now,notices,promiseRoot=sto
  if(toldWatch.length)try{markFindingsTold(promiseRoot,toldWatch,today);}catch(error){console.error('The research watches\' told findings could not be kept: '+String(error?.message||error).split('\n')[0].slice(0,300));}
  // The reminder files this note carries are marked, so the 08:00 reminders do not say them again. A
  // mark that cannot be written leaves them to say it twice, never to lose it.
- const carried=remindersCarried(query,today,draft);
+ const sent=new Set(sentLines.map(line=>line.trim())),carried=[...datesToday].filter(([line,slug])=>slug&&sent.has(line)).map(([,slug])=>slug);
  if(carried.length)try{dueCarried(store,carried,now);}catch{}
- try{dueTickedCarried(store,String(draft).split(/\r?\n/).map(l=>l.trim()).filter(isTickedLine),now);}catch{}
+ try{dueTickedSaid(store,ticked.filter(t=>sent.has(t.line)).map(t=>t.id),{brief:true,now});}catch{}
  return {verified:true,brief_day:today,content_hash:hash(draft),delivery:'notebook',...newsOutcome,...(fallback?{fallback:true}:{}),...(cutReceipt&&!fallback?{cut:true}:{}),...(thinNote?{thin:thinNote}:{}),...(leftOut.length?{left_out:leftOut.map(o=>o.name)}:{})};
 }
