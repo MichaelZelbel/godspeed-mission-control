@@ -240,7 +240,7 @@ const OPEN_FORM=`
 Answer with JSON only: {"answer":"careful" or "say_it","exchange":"e3","quote":"...","why":"one short sentence"}`;
 const ONE_ROUND=`
 
-This reminder comes back. This is only about its round from "first_day" on: words that are about another round say nothing about this one.`;
+This reminder comes back. This is only about its round from "first_day" on: words that are about another round say nothing about this one. Words that end the whole thing ("I took it out, it will not come back", "I left that job") are about every round after them too.`;
 
 // `answer` is one of checkSettled: 'finished' and 'called_off' would take the reminder off the list, 'other' would have
 // it called open. `exchanges` are the ones the second look was given that count for this window.

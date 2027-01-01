@@ -1229,9 +1229,11 @@ function cmdReopen(day) {
 // WHAT YOUR CHATS SHOW TO BE DONE, closed through the same door as `done` and `drop`. Every entry has a quote that
 // stands word for word in the exchange it names (notebook/core/reminder-record.mjs checked it); a window that
 // was closed in the meantime is left as it is. {slug, window, drop, calledOff, day, who, quote, exchange}
-function closeFromRecord(closings, day = today()) {
-  const closed = [];
+// `more` says before each of them whether there is time for another one.
+function closeFromRecord(closings, more = () => true) {
+  const closed = [], day = today();
   for (const c of closings) {
+    if (!more()) break;
     const o = parseFile(c.slug), strip = o && !o.problem && !o.dropped && o.strips.find((s) => s.state === "open" && (s.from || "") === c.window);
     if (!strip || !String(c.quote || "").trim()) continue;
     const evidence = "on " + (c.day || day) + " " + (c.who === "assistant" ? "your assistant wrote" : "you said") + ": \"" + c.quote + "\"";

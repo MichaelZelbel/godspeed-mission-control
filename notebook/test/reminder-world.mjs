@@ -40,6 +40,8 @@ export const GUARDS={
  // of those could be shown, it is not called open.
  chosen:['core/reminder-record.mjs',"found.sort((a,b)=>decisive.has(b)-decisive.has(a))","found"],
  unseen:['core/reminder-record.mjs',"if(unseen)answers[w.from]=","if(false)answers[w.from]="],
+ // And when anything newer than the words that say it is done could not be shown, it is not closed.
+ newer:['core/reminder-record.mjs',"if(newer)answers[w.from]=","if(false)answers[w.from]="],
  // A quote must stand word for word in the exchange it is given for.
  quote:['core/reminder-questions.mjs',"if(!who)return refuse('A quote did not","if(!exchange)return refuse('A quote did not"],
  // Words from before a round began are about another round unless they name this one.
@@ -199,13 +201,19 @@ class World{
   // No two things are said in the same second, so "the last word" is always one of them.
   this.now+=1000*(1+this.r.int(90));
  }
- // It is done, and then talked about so often that one look cannot be shown all of it. In every second world with this
- // each of those words sounds to the first reading as if it might be done as well.
+ // So much talk about one reminder that one look cannot be shown all of it. 'started': it is done, or something only
+ // sounds as if it were, and then come words that say no more than that it was started. 'done': it is done, and all the
+ // talk after it sounds as if it might be. 'came back': after such talk it is done, and then, in another conversation,
+ // it came back.
  chatter(){
   const m=this.r.pick(this.reminders),words=this.phrase(m,this.now,['done']);if(!words)return;
-  const {slug,windows}=this.means.get(words),state=this.r.pick(['done','started']);this.seen.chatter++;if(state==='done')this.misjudged.add(slug);
-  const say=text=>{this.rows.push({id:'row-'+(this.rows.length+1),at:iso(this.now).slice(0,19),machine:'desk',tool:'chat',project:'home',text:'By the way, '+text+'.',answer:'Sorted.'});this.now+=1000;};
-  say(words);for(let i=0;i<62;i++){const text='the '+this.r.pick(A)+' '+this.r.pick(B)+' '+(++this.count)+' matter was talked about';this.means.set(text,{slug,kind:'plan',state,windows,named:''});say(text);}
+  const {slug,windows}=this.means.get(words),how=this.r.pick(['started','done','came back']),state=how==='started'?how:'done';this.seen.chatter++;if(how==='came back')this.misjudged.add(slug);
+  const say=(text,project='home')=>{this.rows.push({id:'row-'+(this.rows.length+1),at:iso(this.now).slice(0,19),machine:'desk',tool:'chat',project,text:'By the way, '+text+'.',answer:'Sorted.'});this.now+=1000;};
+  const tell=(what,meaning)=>{const text='the '+this.r.pick(A)+' '+this.r.pick(B)+' '+(++this.count)+' matter '+what;this.means.set(text,{slug,windows,named:'',...meaning});return text;};
+  if(how==='started'&&this.r.odds(0.5))say(tell('was nearly settled',{kind:'plan',state:'done'}));
+  else if(how!=='came back'){say(words);this.misjudged.add(slug);}
+  for(let i=0;i<62;i++)say(tell('was talked about',{kind:'plan',state}));
+  if(how==='came back'){say(words);say(tell('came back to me',{kind:'undone'}),'garden');}
   this.write();
  }
  answerLater(){
@@ -286,13 +294,22 @@ class World{
  }
  // ---- reading, perhaps cut off somewhere between two writes
  async read({fails=this.r.pick([0,0,0.2,0.5,0.9]),cut=this.r.odds(0.2),maxCalls=this.r.pick([1,3,8,40])}={}){
-  process.env.GODSPEED_NOW=iso(this.now);
+  process.env.GODSPEED_NOW=iso(this.now);const before=new Set(this.closings().map(x=>x.id));
   let steps=cut?this.r.int(25):Infinity;const died=Error('cut off');
   const step=()=>{if(--steps<0){this.seen.cut++;throw died;}return 0;};
   this.store.before=()=>{if(steps<=0)throw died;};
   try{await readReminderRecord({root:this.root,store:this.store,model:this.ai(fails),now:new Date(this.now),timezone:'UTC',terms:[],maxCalls,random:this.r.next,clock:cut?step:()=>0});}
   catch(error){if(error!==died)throw error;}
   finally{this.store.before=()=>{};}
+  this.cameBack(this.closings().filter(x=>!before.has(x.id)&&x.obligation_kind==='closes'&&x.shown_by));
+ }
+ // None of these closings was made while a later word about the same round was known that says it came back.
+ cameBack(closings){
+  const known=closings.length?JSON.parse(fs.readFileSync(path.join(this.root,'.godspeed','reminder-record.json'),'utf8')).reminders:{};
+  for(const x of closings){
+   const slug=x.deadline_id.slice(4),at=Date.parse(this.rows.find(r=>r.id===x.shown_by.exchange)?.at+'Z');
+   for(const item of known[slug]?.items||[])for(const [words,m] of this.means)if(item.at>at&&m.kind==='undone'&&m.slug===slug&&m.windows.includes(x.obligation_window)&&item.quote.includes(words))throw Object.assign(Error('It was closed although it was known that it came back'),{more:{slug,evidence:x.evidence,words}});
+  }
  }
  // ---- what every surface says now, each piece with the reminder it is about, the round it means and the whole message
  surfaces(){

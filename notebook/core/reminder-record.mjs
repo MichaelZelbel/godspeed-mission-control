@@ -54,8 +54,10 @@ const PER_CALL=40,ATTEMPTS=3,CALL_MS=120000,LAST_CALL_MS=15000;
 // it stops it: the last question runs CALL_EXTRA_MS over, closing and saving each wait LOCK_MS for the workspace, and
 // 20 seconds are left for the writing itself (5 + 10 + 10 + 20 = 45). Both together are 165 seconds, because an
 // assistant gives a command about three minutes. A closing that did not get the workspace is made by the next reading
-// from what the ledger holds, and until then it is told.
-export const READ_MS=120000,STOP_AFTER_MS=45000,CALL_EXTRA_MS=5000,LOCK_MS=10000;
+// from what the ledger holds, and until then it is told. So is one that could not be begun within CLOSING_MS of those
+// 20 seconds: a closing takes a second in a notebook of 4,000 records on Windows and more than three in one of 12,000,
+// because every save looks at every file, and the last one begun and the final save have to end as well.
+export const READ_MS=120000,STOP_AFTER_MS=45000,CALL_EXTRA_MS=5000,LOCK_MS=10000,CLOSING_MS=8000;
 // The second look: at most this many exchanges something was found in and windows, and this many characters of talk in
 // all. An exchange with a find that may be the word that settles it goes before the others.
 const ABOUT_SHOWN=60,WINDOWS_ASKED=40,ABOUT_CHARS=100000,CONTEXT_CHARS=40000,DECISIVE=['done','called_off','unclear'];
@@ -205,8 +207,8 @@ function answerFor(entry,subject,from,back=putBack(subject,from)){
 }
 // What the record says about one window of a reminder: null (nothing), or what was found. `answer` is then
 // 'finished' or 'called_off' (looked at and checked), 'waiting' or 'part', 'kept' (the check found that it does not
-// finish it), 'careful' (the check found that it cannot be called open either), or 'heard' while the second look or
-// its check is still missing.
+// finish it, or something newer could not be shown), 'careful' (the check found that it cannot be called open either),
+// or 'heard' while the second look or its check is still missing.
 function standing(entry,subject,from){
  const back=putBack(subject,from),heard=(entry?.items||[]).filter(item=>counts(back,item));
  if(!heard.length)return null;
@@ -292,7 +294,7 @@ function talkAround(items,rowOf,byPlace,zone,clean){
 // The doors of the program that owns the reminders (tools/due.js), for a caller that hands none over.
 const doors=store=>({
  reminders:()=>subjectsOf(store).list(),
- close:closings=>require_('../../tools/due.js').createDueCommands({root:store.root,commandArgs:[],store}).closeFromRecord(closings),
+ close:(closings,more)=>require_('../../tools/due.js').createDueCommands({root:store.root,commandArgs:[],store}).closeFromRecord(closings,more),
 });
 // Whether this machine is the one that runs the routines: only it writes the synced record.
 const runsTheRoutines=(store,root)=>{const owner=store.get('settings','installation')?.owner;return !owner||owner===machineDevice(root).id;};
@@ -382,10 +384,13 @@ async function readLocked({root,store,model,now,timezone:zone,rows,terms,maxCall
    // It is asked about every round at once. What was settled for one of them before, and checked, stays.
    const answers=Object.fromEntries(Object.entries(entry.look?.windows||{}).filter(([from])=>s.windows.some(w=>w.from===from)&&!open.some(w=>w.from===from)));
    for(const a of settled.answers)if(open.some(w=>w.from===a.window.from))answers[a.window.from]={answer:a.answer,...(a.answer==='other'?{}:{...words(a),left:a.left}),...(a.forGood?{for_good:true}:{}),...(['waiting','part'].includes(a.answer)?{}:{unchecked:true})};
-   // When not even all of the decisive ones could be shown, "nothing" is no answer about the rest: the newest of them is told.
-   for(const w of open)if(answers[w.from]?.answer==='other'){
-    const back=putBack(s,w.from),unseen=newest.find(i=>!about.has(i.ex)&&DECISIVE.includes(i.state)&&counts(back,i));
+   // An answer says nothing about what could not be shown. "Nothing" stands only when none of that may settle it, else the
+   // newest of those is told. "Done" and "called off" stand only when none of it, whatever it is, came after their words.
+   for(const w of open){
+    const {unchecked:_,...given}=answers[w.from]||{},back=putBack(s,w.from),unshown=newest.filter(i=>!about.has(i.ex)&&counts(back,i));
+    const unseen=given.answer==='other'&&unshown.find(i=>DECISIVE.includes(i.state)),newer=['finished','called_off'].includes(given.answer)&&unshown.some(i=>i.ex!==given.ex&&(i.at??Infinity)>=(given.at??-Infinity));
     if(unseen)answers[w.from]={answer:'careful',ex:unseen.ex,at:unseen.at,day:unseen.day,who:unseen.who,quote:unseen.quote,left:''};
+    if(newer)answers[w.from]={...given,answer:'kept'};
    }
    entry.look={covered:newest.map(i=>i.id),windows:answers};saveLedger(root,ledger);
   }
@@ -412,7 +417,7 @@ async function readLocked({root,store,model,now,timezone:zone,rows,terms,maxCall
   if(unread(entryOf(s).n,Math.max(what.at,startOf(s)))!==null)continue;
   closings.push({slug:s.slug,window:w.from,calledOff:what.answer==='called_off',drop:what.answer==='called_off'&&(!s.repeats||!!what.for_good),day:what.day,who:what.who,quote:what.quote,exchange:what.ex});
  }
- let closed=[];if(closings.length)try{closed=await store.withLockAsync(()=>close(closings),{timeoutMs:LOCK_MS})||[];}catch{/* the workspace was busy: it stays worded as told, and the next run closes it */}
+ let closed=[];if(closings.length)try{closed=await store.withLockAsync(()=>{const from=clock();return close(closings,()=>clock()-from<CLOSING_MS);},{timeoutMs:LOCK_MS})||[];}catch{/* the workspace was busy: it stays worded as told, and the next run closes it */}
  // ---- when each was last read completely
  let complete=0;
  for(const s of subjects)if(unread(entryOf(s).n,startOf(s))===null){entryOf(s).read_at=began;complete++;}

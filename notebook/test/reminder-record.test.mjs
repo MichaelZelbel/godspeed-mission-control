@@ -19,7 +19,7 @@ import {mcp} from '../server/mcp.mjs';
 import {notebookNoteText} from '../core/notebook-note.mjs';
 import {PROBES} from '../core/reminder-questions.mjs';
 import {PROGRAM_OPENERS,personsWords} from '../../tools/prompt-machine-openers.mjs';
-import {CALL_EXTRA_MS,LOCK_MS,READ_MS,RECORD_ID,RECORD_TYPE,STOP_AFTER_MS,createReminderGate,ledgerFile,readLedger,readReminderRecord,readTheRecordFirst} from '../core/reminder-record.mjs';
+import {CALL_EXTRA_MS,CLOSING_MS,LOCK_MS,READ_MS,RECORD_ID,RECORD_TYPE,STOP_AFTER_MS,createReminderGate,ledgerFile,readLedger,readReminderRecord,readTheRecordFirst} from '../core/reminder-record.mjs';
 import {dueRows} from '../core/native-due.mjs';
 import {deadlinesForMessage,remind} from '../core/deadline-reminders.mjs';
 import {composeNowNote,nowDeadlines} from '../core/now-note.mjs';
@@ -313,13 +313,14 @@ test('more was found than one look can be shown: the words that may settle it ar
  mc.chat('The slats are green now.','Good.',{at:'2027-03-10T05:30:00'});const said=chatter(mc,70,'how far are the slats and the hinges');
  const talk=said.flatMap(words=>[FENCE,HINGES].map(about=>({words,about,state:'started',rounds:['none']})));
  const model=ai([...talk,{words:'The slats are green now',about:FENCE}]);await mc.read(model,{maxCalls:100});
- const later=model.asked.filter(q=>!q.reminders);assert.equal(later.length,4,'a look and a check for each');
+ const later=model.asked.filter(q=>!q.reminders);assert.deepEqual(later.map(q=>(q.reminder.what===FENCE?'fence':'hinges')+(q.windows?'':' check')).sort(),['fence','hinges','hinges check']);
  for(const q of later){
   const fence=q.reminder.what===FENCE;assert.equal(q.others_left_out,fence?11:10);assert.match(q.system,/"others_left_out" is how many/);
   if(fence)assert.equal(q.exchanges[0].person,'The slats are green now.','oldest first');
   if(q.windows)assert.deepEqual(q.exchanges.filter(e=>e.about_it).map(e=>e.person),[...(fence?['The slats are green now']:[]),...said.slice(fence?-59:-60)].map(text=>text+'.'));
  }
- assert.match(mc.closings('fence')[0]?.evidence||'not closed',/The slats are green now/);assert.equal(mc.row('hinges',true).claim,'open');
+ // Eleven things said after those words were not shown, so they are told and it is not closed on them.
+ assert.deepEqual(mc.closings('fence'),[]);assert.match(mc.row('fence',true).sentence,/you said: "The slats are green now"\.$/);assert.equal(mc.row('hinges',true).claim,'open');
  const before=model.asked.length;await mc.read(model);assert.equal(model.asked.length,before,'nothing new was found');
 });
 
@@ -329,6 +330,23 @@ test('more words that may settle it than one look can be shown: it is told and n
  assert.deepEqual(mc.closings('fence'),[]);assert.equal(mc.row('fence',true).claim,'told');
  assert.equal(mc.row('fence',true).sentence,FENCE+': the last day is 2027-03-14. On 10 March you said: "'+said[9]+'". So this may already be done.','the newest of those that were not shown');
  const before=model.asked.length;await mc.read(model);assert.equal(model.asked.length,before);
+});
+
+test('something newer than the words that say it is done could not be shown: it is told and never closed',async t=>{
+ const again='The rain took the paint off, we have to do it again.';
+ // Said later, said at a time nobody knows, said before the words the answer rests on, and not said at all.
+ for(const [at,closes] of [['2027-03-10T07:30:00',false],['',false],['2027-03-10T05:00:00',true],[null,true]]){
+  const mc=home(t).add('fence',FENCE,{to:'2027-03-14'});mc.at('2027-03-10T08:00:00Z');
+  // Two exchanges about something else stand between, so that it is not shown as the talk around another one either.
+  const apart=hm=>{for(const s of ['00','20'])mc.chat('Please sort these names.','Sorted.',{at:'2027-03-10T'+hm+':'+s});};
+  if(at===''||at?.includes('T05'))mc.chat(again,'Oh no.',{at});apart('05:30');const said=chatter(mc,70,'the slats are done, I think');apart('07:20');if(at?.includes('T07'))mc.chat(again,'Oh no.',{at});
+  const model=ai([...said.map(words=>({words,about:FENCE})),{words:again,about:FENCE,state:'started',answer:'part'}]);await mc.read(model,{maxCalls:100});
+  const later=model.asked.filter(q=>!q.reminders);assert.ok(later.every(q=>!q.exchanges.some(e=>e.person===again)),'it was not shown');
+  assert.deepEqual([mc.closings('fence').length,later.length],closes?[1,2]:[0,1],'said at '+at);
+  if(closes)continue;
+  assert.equal(mc.row('fence',true).sentence,FENCE+': the last day is 2027-03-14. On 10 March you said: "'+said[69]+'".');
+  const before=model.asked.length;await mc.read(model);assert.equal(model.asked.length,before,'it is asked once');assert.deepEqual(mc.closings('fence'),[]);
+ }
 });
 
 test('a "done" whose check failed closes nothing, and the next reading asks only the check',async t=>{
@@ -341,7 +359,7 @@ test('a "done" whose check failed closes nothing, and the next reading asks only
 test('every round is checked by itself, and a new one asks nothing about those that are settled',async t=>{
  const CARDS='Hand in the crossword cards',words='the puzzle sheets are half filled in',mc=home(t,{now:'2027-02-20T07:00:00Z'}).add('cards',CARDS,{from:'2027-02-01',to:'2027-02-28',repeats:'monthly'});mc.chat('By the way, '+words+'.','Good.');
  const model=ai([{words,about:CARDS,rounds:['none']}]),later=()=>model.asked.splice(0).filter(q=>!q.reminders).map(q=>q.windows?'look':q.reminder.first_day);
- await mc.read(model);assert.match(model.asked.at(-1).system,/only about its round from "first_day" on/);
+ await mc.read(model);assert.match(model.asked.at(-1).system,/only about its round from "first_day" on: words that are about another round say nothing about this one\. Words that end the whole thing \(.+\) are about every round after them too\./);
  assert.deepEqual(later(),['look','2027-02-01']);assert.equal(mc.row('cards',true).claim,'open');
  mc.at('2027-03-02T07:00:00Z');mc.due('check');assert.equal(mc.row('cards',true).claim,'told','nobody asked about March yet');
  await mc.read(model);assert.deepEqual(later(),['look','2027-03-01']);assert.equal(mc.row('cards',true).claim,'open');
@@ -512,7 +530,7 @@ test('the time for the reading holds for everything before it, and an assistant\
 
 test('a question asked at the last moment is over, closed and saved before the reading is stopped, and all of it within three minutes',async t=>{
  // The last question over its time, one wait for the workspace to close and one to save, and 20 seconds to write.
- assert.ok(CALL_EXTRA_MS+2*LOCK_MS+20000<=STOP_AFTER_MS);assert.ok(READ_MS+STOP_AFTER_MS<=170000);
+ assert.ok(CALL_EXTRA_MS+2*LOCK_MS+20000<=STOP_AFTER_MS);assert.ok(CLOSING_MS<=10000,'half of those 20 seconds are for the closing begun last and the final save');assert.ok(READ_MS+STOP_AFTER_MS<=170000);
  // Those are the numbers that are used: by the two that start the program, by the question, and by the waits.
  const mc=home(t).add('fence',FENCE,{to:'2027-03-14'}),words='the slats are green now';mc.chat('By the way, '+words+'.','Good.');
  let most=0;await readTheRecordFirst(mc.store,{env:{},run:async(_,__,{timeoutMs})=>{most=timeoutMs;}});assert.equal(most,READ_MS+STOP_AFTER_MS);
@@ -524,6 +542,16 @@ test('a question asked at the last moment is over, closed and saved before the r
  assert.deepEqual([busy.closed,waits],[[],[LOCK_MS,LOCK_MS]]);assert.deepEqual(mc.closings('fence'),[]);
  assert.equal(mc.row('fence',true).sentence,FENCE+': the last day is 2027-03-14. On 10 March you said: "'+words+'". So this may already be done.');
  const before=model.asked.length;await mc.read(model);assert.equal(model.asked.length,before);assert.equal(mc.row('fence').state,'closed');
+});
+
+test('no more is closed in one reading than there is time for: the others are told, and the next reading closes them without a question',async t=>{
+ const mc=home(t),names=['thing-1','thing-2','thing-3','thing-4'],title=slug=>'Put away '+slug;
+ for(const slug of names){mc.add(slug,title(slug),{to:'2027-03-14'});mc.chat('By the way, '+slug+' is in the shed.','Good.');}
+ const model=ai(names.map(slug=>({words:slug+' is in the shed',about:title(slug)}))),open=()=>names.filter(slug=>mc.row(slug).state!=='closed');
+ // By this clock three eighths of the time for closing have passed each time somebody looks.
+ let at=0;const first=await mc.read(model,{maxCalls:100,maxMs:1e9,clock:()=>at+=CLOSING_MS*3/8});assert.equal(first.closed.length,2);assert.equal(open().length,2);
+ for(const slug of open())assert.equal(mc.row(slug,true).sentence,title(slug)+': the last day is 2027-03-14. On 10 March you said: "'+slug+' is in the shed". So this may already be done.');
+ const before=model.asked.length,second=await mc.read(model);assert.equal(second.closed.length,2);assert.deepEqual(open(),[]);assert.equal(model.asked.length,before);
 });
 
 test('the brief\'s writer is not given a reminder that may be done',async t=>{
