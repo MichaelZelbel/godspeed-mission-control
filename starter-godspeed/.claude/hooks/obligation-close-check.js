@@ -95,11 +95,12 @@ function dueTool() {
   return cands.find((p) => p && fs.existsSync(p)) || "";
 }
 
+// GODSPEED_RECORD_MS 0: `check` would first read the chats with the AI, which takes longer than this hook may.
 function due(root, args) {
   const tool = dueTool();
   if (!tool) return null;
   return spawnSync(process.execPath, [tool, "--godspeed", root].concat(args), {
-    encoding: "utf8", timeout: 8000, env: Object.assign({}, process.env, { GODSPEED_ROOT: root }),
+    encoding: "utf8", timeout: 8000, env: Object.assign({}, process.env, { GODSPEED_ROOT: root, GODSPEED_RECORD_MS: "0" }),
   });
 }
 

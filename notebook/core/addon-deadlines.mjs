@@ -28,7 +28,7 @@ function rows(store,addon){
  // are the whole answer.
  return createDueCommands({root:store.root,commandArgs:[],date:dayOf(store),store,copy:false}).stateRows().filter(r=>r.addon?.name===addon).map(r=>({
   key:r.addon.key,slug:r.slug,title:r.title,due:r.addon.due||null,start:r.addon.from||null,
-  state:r.state,touched:r.addon.touched,closed_on:r.closedOn||null,link:r.addon.link||null}));
+  state:r.state,...(r.claim==='told'||r.claim==='unknown'?{claim:r.claim,sentence:r.sentence}:{}),touched:r.addon.touched,closed_on:r.closedOn||null,link:r.addon.link||null}));
 }
 const find=(store,addon,key)=>rows(store,addon).find(d=>d.key===key)||null;
 // tools/due.js as its own process, as every other deadline change is made. It writes the

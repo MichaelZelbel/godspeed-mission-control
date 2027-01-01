@@ -1,5 +1,5 @@
 import {hash} from './records/store.mjs';
-import {dueCommand,dueDelivered,skippedSelfChecks} from './native-due.mjs';
+import {dueCommand,dueDelivered,dueRows,dueTicked,isTickedLine,skippedSelfChecks} from './native-due.mjs';
 import {personalOperation} from './personal-operations.mjs';
 import {visibleRows} from './visibility.mjs';
 import {briefLanguage,dayInWords} from './brief-language.mjs';
@@ -16,6 +16,15 @@ import path from 'node:path';
 // One answer to "is this obligation still open and showing now", shared by the reminders and the
 // morning brief's factual fallback so the two never disagree about a closed, snoozed or unstarted one.
 export const deadlineLive=(d,now=Date.now())=>!['closed','completed'].includes(d.status)&&(!d.start_at||Date.parse(d.start_at)<=now)&&(!d.snoozed_until||Date.parse(d.snoozed_until)<=now);
+// The deadlines as a message may say them: a reminder is called open only when the chats were read today
+// (core/reminder-record.mjs). A list or a screen takes query.rows('deadlines') as it is.
+export function deadlinesForMessage(store,rows,now=Date.now()){
+ if(!rows.some(d=>d.native_slug))return rows;
+ const strict=new Map(dueRows(store,new Date(now),{copy:false,strict:true}).map(d=>[d.native_slug,d]));
+ return rows.map(d=>d.native_slug&&strict.get(d.native_slug)||d);
+}
+// Whether a deadline may be named as something still to do, in words that are not its own sentence.
+export const mayBeCalledOpen=d=>!d.claim||d.claim==='open'||d.claim==='off';
 export function remind(job,{store,query,notices},now=Date.now()){
  // The check answers 3 when the only thing wrong is a due file that needs a look; that file is said
  // below, so the reminders still run (9 October 2026). A self check naming a connection the daily
@@ -33,18 +42,19 @@ export function remind(job,{store,query,notices},now=Date.now()){
   const check=d.completion_check,note=store.get('notes',check.note_id);
   if(note&&!note.is_trashed&&note._hash!==d.completion_baseline_hash&&note.content.includes(check.text)&&Date.parse(note.updated_at)>=Date.parse(d.start_at||d.created_at))personalOperation({store,query},{type:'obligation-complete',id:d.id,evidence:'Local note '+note.id+' revision '+note.revision+' contains the agreed completion text'});
  }
- const due=query.rows('deadlines').filter(d=>deadlineLive(d,now)&&(d.native_file?d.attention:(d.due_at&&Date.parse(d.due_at)-now<3*86400000||!d.due_at&&d.target_at&&Date.parse(d.target_at)<=now))).sort((a,b)=>Date.parse(a.due_at||a.target_at)-Date.parse(b.due_at||b.target_at));
+ const rows=query.rows('deadlines'),ticked=rows.some(d=>d.native_file)?dueTicked(store,new Date(now)):[];
+ const due=deadlinesForMessage(store,rows,now).filter(d=>deadlineLive(d,now)&&(d.native_file?d.attention:(d.due_at&&Date.parse(d.due_at)-now<3*86400000||!d.due_at&&d.target_at&&Date.parse(d.target_at)<=now))).sort((a,b)=>Date.parse(a.due_at||a.target_at)-Date.parse(b.due_at||b.target_at));
  const changes=[];
  for(const d of due){const stage=d.native_file?d.band:!d.due_at?'target':Date.parse(d.due_at)<=now?'overdue':'approaching',key=hash([d.id,d.due_at||d.target_at,stage,...(d.native_file?[new Date(now).toISOString().slice(0,10)]:[])]);if(store.get('notifications',key))continue;changes.push({d,stage,key});if(changes.length===3)break;}
- if(!changes.length)return {verified:true,silent:true,lines:[]};
+ if(!changes.length&&!ticked.length)return {verified:true,silent:true,lines:[]};
  const zone=store.get('settings','installation')?.timezone||'UTC',language=briefLanguage(store),lines=changes.map(({d,stage})=>reminderLine(d,stage,zone,language,now));
  // The note says which day it was said on, so the morning brief can carry that day's lines (remindersOn),
  // and which reminder file each line is, so the brief can mark the ones it sent (remindersCarried).
  const slugs=Object.fromEntries(changes.flatMap(({d},i)=>d.native_file&&d.native_slug?[[lines[i].trim(),d.native_slug]]:[]));
- const note=store.save('notes',{title:'Obligations needing attention',content:lines.join('\n'),source_app:'deadline-reminder',reminder_day:localDay(now,zone),...(Object.keys(slugs).length?{reminder_slugs:slugs}:{})});
+ const note=store.save('notes',{title:'Obligations needing attention',content:[...ticked,...lines].join('\n'),source_app:'deadline-reminder',reminder_day:localDay(now,zone),...(Object.keys(slugs).length?{reminder_slugs:slugs}:{})});
  for(const {d,stage,key} of changes)store.save('notifications',{id:key,deadline_id:d.id,stage,record_id:note.id,status:'ready'});
  if(changes.some(c=>c.d.native_file))dueDelivered(store,changes.filter(c=>c.d.native_file).map(c=>c.d.native_slug),new Date(now));
- return {verified:true,silent:false,record_id:note.id,delivery:'notebook',lines};
+ return {verified:true,silent:false,record_id:note.id,delivery:'notebook',lines:[...ticked,...lines]};
 }
 
 // The lines of the check's own output that say what went wrong, each reminder named by the page the
@@ -80,11 +90,12 @@ function reminderLine(d,stage,zone,language,now){
 // reminders first, and until then their lines went only into a note in the notebook, which nothing
 // sends: the brief promises "your dates that are coming up", and an obligation of the notebook's own
 // was never said to the person once the brief had said it was. Now the brief carries exactly the
-// lines said on its day, at most three, the same lines on a second run that day. Read through the
+// lines said on its day, at most three and what the chats closed, the same lines on a second run that day. Read through the
 // visibility rule like everything else the brief gives a model: a reminder note the person hid stays out.
 export function remindersOn(query,day){
  const lines=visibleRows(query,'notes').filter(n=>n.source_app==='deadline-reminder'&&n.reminder_day===day&&!n.is_trashed).sort((a,b)=>String(a.created_at).localeCompare(String(b.created_at))).flatMap(n=>String(n.content||'').split(/\r?\n/).map(l=>l.trim()).filter(Boolean));
- return [...new Set(lines)].slice(0,3);
+ const once=[...new Set(lines)];
+ return [...once.filter(isTickedLine),...once.filter(line=>!isTickedLine(line)).slice(0,3)];
 }
 // The reminder files whose line is in the note the brief sent that day. The 08:00 reminders do not
 // say these again; a line the brief left out, or a brief that never went out, marks nothing, and

@@ -40,7 +40,7 @@ function deadlineRows(store,day){
 export function pastLastDay(store,day,rows){
  return rows.filter(r=>r.state==='open'&&DAY.test(r.lastDay||'')&&r.lastDay<day).sort((a,b)=>a.lastDay.localeCompare(b.lastDay)||a.slug.localeCompare(b.slug)).map(r=>{
   const file=store.fileOf?.get('deadlines/due-'+r.slug);
-  return {kind:'past-last-day',day:r.lastDay,slug:r.slug,summary:'"'+r.title+'" is open and its last day, '+r.lastDay+', has passed.',source:file?rel(store,file):'due/'+r.slug+'.md'};
+  return {kind:'past-last-day',day:r.lastDay,slug:r.slug,summary:r.claim==='told'||r.claim==='unknown'?r.sentence:'"'+r.title+'" is open and its last day, '+r.lastDay+', has passed.',source:file?rel(store,file):'due/'+r.slug+'.md'};
  });
 }
 
@@ -75,8 +75,9 @@ export function busyDays(events,rows,zone,{from,to}){
   else add(dayOf(e.start,zone),{what:'"'+e.title+'" ('+hm(e.start,zone)+')',source:'calendar "'+e.calendar+'" '+dayOf(e.start,zone)+' '+hm(e.start,zone)});
  }
  for(const r of rows.filter(r=>r.state==='open'||r.state==='unopened')){
-  if(DAY.test(r.lastDay||''))add(r.lastDay,{what:'the last day of "'+r.title+'"',source:'due/'+r.slug});
-  if(DAY.test(r.targetDay||'')&&r.targetDay!==r.lastDay)add(r.targetDay,{what:'the day you would like "'+r.title+'" done',source:'due/'+r.slug});
+  const perhaps=r.claim==='told'||r.claim==='unknown'?' (which may already be done)':'';
+  if(DAY.test(r.lastDay||''))add(r.lastDay,{what:'the last day of "'+r.title+'"'+perhaps,source:'due/'+r.slug});
+  if(DAY.test(r.targetDay||'')&&r.targetDay!==r.lastDay)add(r.targetDay,{what:'the day you would like "'+r.title+'" done'+perhaps,source:'due/'+r.slug});
  }
  return [...byDay.entries()].filter(([,list])=>list.length>=2).sort(([a],[b])=>a.localeCompare(b)).map(([day,list])=>({kind:'busy-day',day,
   summary:day+' holds '+list.length+' commitments: '+list.map(l=>l.what).join(', ')+'.',source:list.map(l=>l.source).join('; ')}));
