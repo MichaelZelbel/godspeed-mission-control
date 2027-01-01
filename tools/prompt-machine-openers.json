@@ -1,6 +1,6 @@
 {
   "machine_banner": "^\\[(?:[A-Z][A-Z0-9 ]{2,}|(?:Cron|Webhook) delivery\\b)",
-  "their_tags": "</?(?:pasted_content|bash-input)\\b[^>\\n]*>",
+  "their_tags": "</?(?:pasted_content|bash-input)\\b[^>\\n]*>|\\n\\n\\[Image attached(?: at)?: [^\\n]*(?:\\n\\[(?:Image attached|screenshot)[^\\n]*)*(?:\\n\\[godspeed-[a-z]+\\] [\\s\\S]*)?",
   "program_tags": [
     "ide_opened_file", "ide_selection", "system-reminder", "task-notification", "local-command-caveat", "local-command-stdout", "local-command-stderr", "bash-stdout", "bash-stderr",
     "environment_context", "user_instructions", "recommended_plugins", "external_codex_apps_\\w+", "hook_prompt", "user_action", "heartbeat", "turn_aborted", "skill", "subagent_notification"
@@ -30,6 +30,10 @@
     {"begins": "[IMPORTANT: The user has invoked the ", "typed": "skill"},
     {"begins": "[OUT-OF-BAND USER MESSAGE", "then_after": ["]"], "until": "[/OUT-OF-BAND USER MESSAGE]"},
     {"begins": "[CONTEXT COMPACTION", "then_after": ["--- END OF CONTEXT SUMMARY — respond to the message below, not the summary above ---"]},
+    {"begins": "[The user sent a voice message~", "then_after": ["~"]},
+    {"begins": "[The user sent an image~", "then_after": ["~]"]},
+    {"begins": "[The user sent a", "then_after": ["]"]},
+    {"begins": "[voice message could not be transcribed", "then_after": ["]"]},
     {"begins": "[Your active task list was preserved across context compression]"},
     {"begins": "[Continuing toward your standing goal]"}
   ]

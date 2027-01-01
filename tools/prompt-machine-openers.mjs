@@ -10,7 +10,8 @@ export const MACHINE_BANNER=new RegExp(openers.machine_banner);
 // request a system note interrupted. The data above says how each such text begins and after what the person's
 // words follow. The collector (mc-prompt-archive, persons_words) goes by the same data, step for step:
 //   program_tags     <tag ...> up to </tag>; without the closing one it is not the program's
-//   their_tags       only the tag is the program's: what stands in it was typed or pasted, and is kept
+//   their_tags       taken out wherever it stands: a tag around what was typed or pasted (that is kept), and the lines
+//                    Hermes puts under the words when a picture came with them, with our own notes behind those
 //   program_openers  then_after_last  after the last of these; without one nothing was typed
 //                    then_after       after the first of these that is there (a bracket: the one that closes the first)
 //                    until            and up to here
@@ -32,7 +33,10 @@ const TYPED={
   const one='The user has provided the following instruction alongside the skill invocation: ',many='\nUser instruction: ';
   return command(/"([^"]*)"/.exec(text)?.[1]||'',between(text,text.lastIndexOf(one),one,'\n\n[Runtime note:')||between(text,text.indexOf(many),many,'\n\n[Loaded as part of the '));
  },
- answers(text){try{return JSON.parse(inside(text,'send_user_message_question_reply')).map(a=>[a.answer].flat().join(', ')).join('\n');}catch{return text;}},
+ answers(text){
+  let given;try{given=JSON.parse(inside(text,'send_user_message_question_reply'));}catch{}
+  return Array.isArray(given)?given.map(a=>[a?.answer].flat().filter(w=>typeof w==='string').join(', ')).join('\n'):text;
+ },
 };
 // What the person wrote in a text that stands in their place.
 export function personsWords(text){

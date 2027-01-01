@@ -210,6 +210,8 @@ test('what the person wrote behind a program\'s text is found for each way such 
   '# Files mentioned by the user:':['# Files mentioned by the user:\n\n## fence.md: /home/fence.md'+request],'# Files pasted by the user:':['# Files pasted by the user:\n\n## text: /home/pasted.txt'+request],
   '<image name=[Image #':['<image name=[Image #1]>','<image name=[Image #1]></image>'],'</image>':['</image>'],'<audio name=[Audio #':['<audio name=[Audio #1]>'],'</audio>':['</audio>'],
   '[CONTEXT COMPACTION':['[CONTEXT COMPACTION - REFERENCE ONLY] '+words+'\n--- END OF CONTEXT SUMMARY \u2014 respond to the message below, not the summary above ---\n\n'],
+  '[The user sent a voice message~':['[The user sent a voice message~ '],'[The user sent an image~':["[The user sent an image~ Here's what I can see:\n"+words+' [1]]\n[If you need a closer look, use vision_analyze with image_url: /home/a.png ~]\n\n'],
+  '[The user sent a':["[The user sent a document: 'a.pdf'. It is saved at: /home/[desk]/a.pdf.]\n\n"],'[voice message could not be transcribed':['[voice message could not be transcribed automatically; the audio is available at: /home/[desk]/a.ogg]\n\n'],
   'Stop hook feedback':[],'This session is being continued from a previous conversation':[],'[message removed: ':[],'[User dismissed':[],'[Your active task list was preserved across context compression]':[],'[Continuing toward your standing goal]':[]};
  // Here the words stand inside the program's text. -> [the text with them, the command in front of them]
  const within={'<command-name>':w=>['<command-name>/journal</command-name>\n<command-message>journal</command-message>\n<command-args>'+w+'</command-args>','/journal'],'<command-message>':w=>['<command-message>journal</command-message>\n<command-name>/journal</command-name>\n<command-args>'+w+'</command-args>','/journal'],
@@ -222,6 +224,7 @@ test('what the person wrote behind a program\'s text is found for each way such 
   assert.equal(personsWords(tagged+tagged+'\n'+words).trim(),words,name);assert.equal(personsWords(tagged).trim(),'',name);
   assert.equal(personsWords('<'+name+'> '+words),'<'+name+'> '+words,'without its end it is not the program\'s');
  }
+ for(const under of ['[Image attached at: /home/[desk]/a.png]','[Image attached at: /home/a.png]\n[Image attached: https://example.com/b.png]\n[screenshot]\n[screenshot]\n[godspeed-step] '+words+'\n\n'+words])assert.equal(personsWords(words+'\n\n'+under),words);
  for(const name of ['pasted_content','bash-input'])assert.equal(personsWords('Look: <'+name+' id="1">'+words+'</'+name+' id="1">'),'Look: '+words,'what stands in it is the person\'s');
  for(const [begins,texts] of Object.entries(before)){
   for(const text of [...texts,...texts.map(text=>note+'\n  '+text)]){assert.equal(personsWords(text+words).trim(),words,text);assert.equal(personsWords(text).trim(),'',text);}

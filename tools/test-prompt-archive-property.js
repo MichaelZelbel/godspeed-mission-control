@@ -151,6 +151,7 @@ function world(seed) {
         r.one([
           () => line(at, { type: 'assistant', message: { role: 'assistant', content: [{ type: 'thinking', thinking: PROGRAM_SAYS }] } }),
           () => line(at, { type: 'assistant', message: { role: 'assistant', content: [{ type: 'tool_use', name: 'Bash', input: { command: PROGRAM_SAYS } }] } }),
+          () => line(at, { type: 'assistant', message: { role: 'assistant', content: [{ type: 'tool_use', name: 'AskUserQuestion', input: { questions: [PROGRAM_SAYS] } }] } }),
           () => user(at, [{ type: 'tool_result', content: PROGRAM_SAYS }]),
           () => user(at, PROGRAM_SAYS, { isSidechain: true }),
           () => line(at, { type: 'assistant', isSidechain: true, message: { role: 'assistant', content: [block(PROGRAM_SAYS)] } }),
@@ -228,7 +229,9 @@ function world(seed) {
     const acts = {
       says() {
         const at = tick(1000 + r.upTo(9000)), say = typed();
-        const [text, more] = r.one([() => [say, {}], () => ['[Sam] ' + say, {}], () => ['[System note: ' + PROGRAM_SAYS + ']\n\n' + say, {}], () => [say, { kind: 'steer' }]])();
+        const [text, more] = r.one([() => [say, {}], () => ['[Sam] ' + say, {}], () => ['[System note: ' + PROGRAM_SAYS + ']\n\n' + say, {}], () => [say, { kind: 'steer' }],
+          () => ['[The user sent an image~ Here\'s what I can see:\n' + PROGRAM_SAYS + ']\n[If you need a closer look, use vision_analyze with image_url: /a.png ~]\n\n' + say, {}],
+          () => [say + '\n\n[Image attached at: /a.png]\n[screenshot]\n[godspeed-step] ' + PROGRAM_SAYS, {}]])();
         row('user', text, at, more); t.says(at, say, text);
       },
       program() {
@@ -247,7 +250,7 @@ function world(seed) {
         t.shows(at, question + '\n- left\n- right'); if (!none) t.says(at, say);
       },
       shows() { const at = tick(), text = shown(); row('assistant', text, at); t.shows(at, text); },
-      noise() { row('tool', PROGRAM_SAYS, tick(), { tool: 'terminal' }); },
+      noise() { r.one([() => row('tool', PROGRAM_SAYS, tick(), { tool: 'terminal' }), () => row('tool', JSON.stringify([PROGRAM_SAYS]), tick(), { tool: 'clarify' })])(); },
     };
     const chat = { kind: 'rows', db: path.join('hermes', 'profiles', store, 'state.db'), talk: own ? t : null, writes, acts };
     if (own) chat.copy = () => hermes({ ...t, rows });
@@ -269,7 +272,7 @@ function world(seed) {
     const acts = {
       says() { const at = tick(1000 + r.upTo(9000)), say = typed(); message(at, 'user', r.one([() => [text(say)], () => [text(machine('system-reminder')), text(say)], () => [text(say), text(PROGRAM_SAYS, { synthetic: true })]])()); t.says(at, say); },
       program() { const at = tick(); message(at, 'user', [text(machine('task-notification'))]); t.program(at); },
-      shows() { const at = tick(), say = shown(); message(at, 'assistant', [{ type: 'reasoning', text: PROGRAM_SAYS }, text(say)]); t.shows(at, say); },
+      shows() { const at = tick(), say = shown(); message(at, 'assistant', [{ type: 'reasoning', text: PROGRAM_SAYS }, [PROGRAM_SAYS], text(say)]); t.shows(at, say); },
     };
     if (!own) for (const role of ['user', 'assistant']) message(tick(), role, [text(PROGRAM_SAYS)]);
     return { kind: 'rows', whole: true, db: 'opencode.db', talk: own ? t : null, writes, acts };
@@ -386,7 +389,7 @@ const CAUSES = [
   // The notebook reads the same rule (prompt-machine-openers.mjs). Both walk it alike, whatever is glued together.
   const { PROGRAM_OPENERS, PROGRAM_TAGS, personsWords } = await import(pathToFileURL(path.join(__dirname, 'prompt-machine-openers.mjs')));
   const r = rolls(FIRST), bits = [...PROGRAM_OPENERS.flatMap((o) => [o.begins, ...(o.then_after || []), ...(o.then_after_last ? [o.then_after_last] : []), ...(o.until ? [o.until] : [])]),
-    ...PROGRAM_TAGS.flatMap((t) => [t.replace('\\w+', 'page')]).flatMap((t) => ['<' + t + '>', '<' + t + ' a="1">', '</' + t + '>']), '<command-args>', '</command-args>', '</command-name>', '<pasted_content id="1">', '</pasted_content id="1">', '\nUser instruction: ', '[{"answer": "one"}]', '</send_user_message_question_reply>', '[', ']', '>', ' ', '\n', '"', 'some words', 'words, and more'];
+    ...PROGRAM_TAGS.flatMap((t) => [t.replace('\\w+', 'page')]).flatMap((t) => ['<' + t + '>', '<' + t + ' a="1">', '</' + t + '>']), '<command-args>', '</command-args>', '</command-name>', '<pasted_content id="1">', '</pasted_content id="1">', '\nUser instruction: ', '[{"answer": "one"}]', '["one", null, {"answer": ["two", 3]}]', '{"answer": "one"}', '\n\n[Image attached at: /a.png]', '\n[screenshot]', '\n[godspeed-step] ', '</send_user_message_question_reply>', '[', ']', '>', ' ', '\n', '"', 'some words', 'words, and more'];
   const texts = Array.from({ length: 6000 }, () => Array.from({ length: 1 + r.upTo(7) }, () => r.one(bits)).join(r.often(0.5) ? '' : ' '));
   try { assert.deepStrictEqual((await real.ask({ words: texts })).rc, texts.map(personsWords)); ok('the collector and the notebook find the same words in ' + texts.length + ' glued texts'); } catch (e) { bad('the collector and the notebook do not agree whose words are whose', e); }
 

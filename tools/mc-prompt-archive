@@ -554,10 +554,13 @@ def _as_typed(how, text):
     """A slash command as it was typed, or the person's answers to the questions an assistant asked."""
     if how == "answers":
         try:
-            given = [a.get("answer") for a in json.loads(_inside(text, "send_user_message_question_reply"))]
-            return "\n".join(", ".join(map(str, a)) if isinstance(a, list) else "" if a is None else str(a) for a in given)
-        except Exception:
+            given = json.loads(_inside(text, "send_user_message_question_reply"))
+        except ValueError:
+            given = None
+        if not isinstance(given, list):
             return text
+        given = [a.get("answer") if isinstance(a, dict) else None for a in given]
+        return "\n".join(", ".join(w for w in (a if isinstance(a, list) else [a]) if isinstance(w, str)) for a in given)
     if how == "skill":
         one = "The user has provided the following instruction alongside the skill invocation: "
         many = "\nUser instruction: "
@@ -607,6 +610,8 @@ def question_text(asked):
     they could pick from. It is in no message, and without it their "the second one" says nothing."""
     out = []
     for q in asked if isinstance(asked, list) else []:
+        if not isinstance(q, dict):
+            continue
         picks = [p.get("label") if isinstance(p, dict) else p for p in q.get("options") or q.get("choices_offered") or []]
         out.append("\n- ".join([q.get("question") or q.get("title") or ""] + [str(p) for p in picks]))
     return "\n\n".join(t for t in out if t)
@@ -810,7 +815,8 @@ def codex_pasted(raw):
     for name in re.findall(r"^## .*?: (.+\.txt)\s*$", raw, re.M):
         if "/.codex/attachments/" in name.replace("\\", "/") and ".." not in name:
             try:
-                out.append(io.open(name, encoding="utf-8", errors="replace").read().strip())
+                with io.open(name, encoding="utf-8", errors="replace") as fh:
+                    out.append(fh.read().strip())
             except (IOError, OSError):
                 pass
     return "\n\n".join(out)
@@ -1179,7 +1185,7 @@ def human_turns_hermes_store(homes, missed):
         # stores that share a label (two homes each with a 'default' profile).
         chat = Chat("hermes", bot, channel=rows[0][4], store=db)
         for _s, ts, role, txt, _source, kind, summary, _tool in rows:
-            txt, at = (txt or "").strip(), at_of(ts)
+            txt, at = txt.strip() if isinstance(txt, str) else "", at_of(ts)
             if not txt:
                 continue
             if role == "user":
@@ -1197,7 +1203,9 @@ def human_turns_hermes_store(homes, missed):
                     asked = json.loads(txt)
                 except ValueError:
                     continue
-                for q in asked.get("responses") or [asked]:
+                for q in isinstance(asked, dict) and asked.get("responses") or [asked]:
+                    if not isinstance(q, dict):
+                        continue
                     chat.shows(at, question_text([q]))
                     given = q.get("user_response") or ""
                     given = ", ".join(map(str, given)) if isinstance(given, list) else str(given)
@@ -1262,12 +1270,11 @@ def human_turns_opencode(db, missed):
                          "dir": directory or "", "texts": []})
         try:
             p = json.loads(pdata or "{}")
+            t = p["text"].strip() if p.get("type") == "text" and not p.get("synthetic") and not p.get("ignored") else ""
         except Exception:
             continue
-        if p.get("type") == "text" and not p.get("synthetic") and not p.get("ignored"):
-            t = (p.get("text") or "").strip()
-            if t:
-                msgs[-1]["texts"].append(t)
+        if t:
+            msgs[-1]["texts"].append(t)
     chats = {}
     for m in msgs:
         if m["sid"] not in chats:
@@ -1349,6 +1356,13 @@ class Reading(object):
         if not changed or max(changed) > datetime.now(timezone.utc).timestamp() - LATELY_SECONDS:
             self.unread.append(name)
 
+    def tried(self, path, name, reader):
+        """What a reader finds there, or None: one place that cannot be read costs the others nothing."""
+        try:
+            return reader(path)
+        except Exception as e:
+            self.missed(path, name, e)
+
     def file(self, path, since, reader):
         """One transcript: its turns, unless nothing in it can be new. `since`: when everything in it is
         from before then, it is not opened ('' for all of it)."""
@@ -1365,10 +1379,8 @@ class Reading(object):
                 and all(self.stored.get(tuple(key.split(" ", 1)), -1) >= n for key, n in was[2].items()):
             self.files[name] = was
             return []
-        try:
-            turns = reader(path)
-        except Exception as e:
-            self.missed(path, "the chat file %s" % os.path.basename(path), e)
+        turns = self.tried(path, "the chat file %s" % os.path.basename(path), reader)
+        if turns is None:
             return []
         self.files[name] = [stat.st_size, stat.st_mtime, {}]
         for t in turns:
@@ -1411,8 +1423,8 @@ def read_chats(godspeed, stored, before=None, record_since=False):
     # Kept alongside the line above rather than replacing it: that file carries chat from
     # before the current store existed. Every Hermes home on this machine, not the first one
     # found (2026-10-11, see hermes_homes).
-    take("hermes", human_turns_hermes_store(hermes_homes(godspeed), got.missed))
-    take("opencode", human_turns_opencode(opencode_db(), got.missed))
+    take("hermes", got.tried("", "the conversations with Hermes", lambda _: human_turns_hermes_store(hermes_homes(godspeed), got.missed)) or [])
+    take("opencode", got.tried(opencode_db(), "OpenCode's conversations", lambda db: human_turns_opencode(db, got.missed)) or [])
     return got
 
 
