@@ -87,12 +87,14 @@ history, the page itself. The search is the check.
 ### `run`: the daily runner
 
 ```
-mc-due check      # roll the windows forward, run the self checks, close what is provably done
+mc-due check      # roll the windows forward, read what the chats say, run the self checks, close what is done
 ```
 
-That is the whole job on a normal day, and it is arithmetic and file reads, not judgment. It needs
-no model at all, which is why the installed deadline-reminder routine runs this check without asking the model. You are here
-for the three things arithmetic cannot do: creating one, closing one on the person's word, and the calendar.
+**Run `check` before `today` or the list, every time.** It reads the person's chats for their
+obligations first, with the AI that is connected, for at most two and a half minutes. What it could
+not read, `today` says it did not check; repeat those words as they are and never shorten them to
+"still open". The deadline-reminder routine reads the same way. You are here for the three things a
+program cannot do: creating one, closing one on the person's word in this session, and the calendar.
 
 ### `close`: they say they did it
 
@@ -104,13 +106,25 @@ That writes the closing as a moment on the notebook's timeline (`Timeline/<day> 
 which names the reminder, says which window it closes and carries an `evidence:` line; the
 reminder's page under `Deadlines/` keeps only the plan and is never edited to say done. A closing
 written by hand as a moment, with the reminder named and `evidence:` filled in, closes it just the
-same, and `mc-due state` shows what closed each one.
+same, and `mc-due state` shows what closed each one. For one round of a thing that repeats, name the day
+that round starts: `--window YYYY-MM-DD`.
 
 **Never close an obligation on an inference.** "They mentioned the tax adviser" is not "they filed the
-return". If a self check cannot prove it, the person's word is the only thing that closes it, and the closing
+return". (What they said in an earlier chat is not yours to judge: `mc-due check` reads those, and
+closes only with a sentence that stands there word for word.) If a self check cannot prove it, the person's word is the only thing that closes it, and the closing
 must carry what shows it: a closing without `evidence:` closes nothing. **Their word includes doing it
 with you:** when they approve, send or publish the thing in this session, that is their word; close it
 before the session ends and never ask them to say "close it" afterwards. The installed notebook and chat read the same reminders and the same closing moments. At the end of work that actually completes one, run `mc-due done` with that evidence. Do not infer completion from discussion or a saved draft. The deadline reminders routine runs the self checks every morning; Settings > Routines shows whether it is switched on and when it last ran.
+
+### `reopen`: they say it was not done after all
+
+```
+mc-due reopen <slug>                        # its last closing is taken back, whatever made it
+mc-due reopen <slug> --window YYYY-MM-DD    # one round of a thing that repeats
+```
+
+A line that begins `TICKED OFF` or `CALLED OFF` told them, once, that their own words in a chat closed
+something. When they answer that this is wrong, run this. The same words never close it again.
 
 ### `target`: their answer after a target passed
 
@@ -233,7 +247,7 @@ layer was built to replace.
 
 The installed notebook deadline-reminder routine is the delivery gate. It reads the reminders in the notebook and structured obligations together, creates at most three notices in a batch, records delivery evidence and suppresses unchanged repeats. Enable it through notebook setup or routine controls; use one scheduler owner. The selected morning brief reads the resulting obligation evidence. Never install another reminder per obligation.
 
-Native `mc-due today` gives at most three currently eligible obligations. `mc-due check` runs self-checks and keeps every closing moment. `mc-due state` shows actual closure evidence. `mc-due marker` only maintains local bookkeeping; it cannot reach a calendar. A configured delivery connector and exact authorization are required for external messages. A target is not a costly deadline, and a missed deadline remains open. Do not send a separate message from this recipe.
+Native `mc-due today` gives at most three currently eligible obligations. `mc-due check` reads the chats, runs the self-checks and keeps every closing moment. `mc-due state` shows actual closure evidence. `mc-due marker` only maintains local bookkeeping; it cannot reach a calendar. A configured delivery connector and exact authorization are required for external messages. A target is not a costly deadline, and a missed deadline remains open. Do not send a separate message from this recipe.
 
 The quiet-spacing rules come from the native band arithmetic, not a model's opinion. Green is normally quiet. Do not claim cross-channel caps passed until an actual paired delivery test demonstrates them.
 

@@ -122,8 +122,9 @@ not a target; "by the 10th of May" is.
 
 ## Three states, and only three
 
-**open, done, dropped.** Done can happen by itself when there is a self check. **Dropped only ever
-comes from you**, which is why the command makes you type `--yes`.
+**open, done, dropped.** Done can happen by itself when there is a self check, or when you said in
+one of your chats that you did it (below). **Dropped only ever comes from you**, which is why the
+command makes you type `--yes`.
 
 **Done is never written on the page.** The page is the plan. When a thing is finished, that is
 something that happened, so it goes where the things that happened go: a moment on your notebook's
@@ -145,6 +146,27 @@ Something whose window closed without being done **stays open**. Nothing tidies 
 for a deadline "nobody got to it" is the failure, not a quiet success. It does stop shouting:
 your brief mentions it twice more, three days apart, and then waits for your word, because the
 likeliest reason is that you did it and forgot to say so. The full list keeps showing it.
+
+## What you said in a chat counts
+
+People finish things while they talk to an assistant, and nobody writes the closing. So before your
+mission control calls something open, it reads what your chats say about it: every exchange with any
+of your assistants since the reminder began, your words and the answers, whatever words were used.
+Your own AI does the reading, and then one of four things is said:
+
+- **Nothing in your chats says otherwise:** the reminder, as always.
+- **It was done, or you called it off:** it is closed with your words as its evidence, and the next
+  morning says so once: `TICKED OFF      <title>: on 31 December you said "...". If that is wrong, tell
+  me and I put it back.` `mc-due reopen <name>` puts it back, and the same words never close it again.
+- **Your part is done, or only some of it is:** you read what you said, and what is left. Something
+  that waits for an answer from somebody else is mentioned at most once a week.
+- **Your chats could not be read this time** (the AI did not answer, or your daily spending limit was
+  reached): the reminder says so, because it may already be done.
+
+`mc-due check` does the reading, for at most two and a half minutes, and the note your assistants read
+first does the long part at night. What was read is remembered, so the next reading costs only what is
+new. Without an AI connected, or without kept chats, nothing of this happens and nothing is said about
+it. Nothing is ever closed without a sentence that stands word for word in one of your chats.
 
 ## Your keys are already among them
 
@@ -176,9 +198,12 @@ mc-due                     everything, loudest first
 mc-due today               at most three, which is what your morning brief reads
 mc-due add <name> ...      make one: --target, --to (the deadline), or both
 mc-due target <name> D     a new day you would like it done (or: asap, as soon as you can)
-mc-due done <name>         you did it (a moment on your notebook's timeline says so)
+mc-due done <name>         you did it (a moment on your notebook's timeline says so); --window D for
+                           one round of a thing that repeats, by the day that round starts
 mc-due drop <name> --yes   call it off; nothing is deleted
-mc-due check [<name>]      run the self checks, close what is provably done (only <name>, when given)
+mc-due reopen <name>       it was not done after all: takes its last closing back (--window D too)
+mc-due check [<name>]      read what your chats say, run the self checks, close what is done (with
+                           <name>: only that one's self check)
 mc-due state               which are open, and what closed the others
 ```
 
