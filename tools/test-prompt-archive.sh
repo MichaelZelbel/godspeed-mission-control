@@ -1621,9 +1621,13 @@ whole = "The posts stand in a row along the lane, and every one of them is in co
 check("edited, beside one that is new", m.completed(whole + "\n\n" + edited, [whole + "\n\nThe hinges are new.\n\n" + edited.replace("[name removed]", "Sam")], []),
       whole + "\n\n" + edited + "\n\nThe hinges are new.")
 check("another end of the same piece", m.completed(whole + "\n\nI go on.", [whole + "\n\nDone."], []), whole + "\n\nI go on.\n\nDone.")
-check("another end, beside words that were taken out", m.completed(whole + "\n\nAsk [name removed].", [whole + "\n\nDone."], []), whole + "\n\nAsk [name removed].\n\nDone.")
-for stored, chat in (("Ask [name removed].", "Ask Sam."), ("Print: 0a1b", "Print: [key removed]"), ("password=[removed]", "Password: gate7")):
+for short in ("Ask [name removed].", "[name removed]", "[line removed: still looked like a credential]"):
+    check("another end, beside words that were taken out", m.completed(whole + "\n\n" + short, [whole + "\n\nDone."], []), whole + "\n\n" + short + "\n\nDone.")
+for stored, chat in (("Ask the painter, [name removed].", "Ask the painter, Sam."), ("Print of the file: 0a1b", "Print of the file: [key removed]"), ("The gate password=[removed]", "The gate password: gate7"),
+                     ("[name removed] has the key of [name removed] now.", "Sam has the key of Kim now.")):
     check("a short end the scrubber changed", m.completed(whole + "\n\n" + stored, [whole + "\n\n" + chat], []), whole + "\n\n" + stored)
+many = "The names: " + "[name removed]" * 30
+check("many that were taken out, and a long text that is none of them", m.completed(whole + "\n\n" + many + " are here.", [(whole + " ") * 400, whole + "\n\nThe names: " + "x" * 20000], []).count("x") >= 20000, True)
 check("nearly the same words", m.completed("It is not done.", ["It is done."], []), "It is not done.\n\nIt is done.")
 check("a key at the end of a piece", m.answer_of(["Here is the key:", "Done."], []), "Here is the key:\n\nDone.")
 PYEOF

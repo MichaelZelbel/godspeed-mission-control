@@ -484,9 +484,20 @@ SCRUBBED = re.compile(r"\s*[:=]?\s*\[[a-z ]*removed\b[^\]\n]*\]")
 
 
 def _scrubbed(a, b):
-    """Whether b is a with other words where the scrubber took some out of a."""
-    parts = SCRUBBED.split(a)
-    return len(parts) > 1 and re.fullmatch(r"[\s\S]*".join(map(re.escape, parts)), b, re.I) is not None
+    """Whether b is a with other words where the scrubber took some out of a. What is left of a must be enough to
+    know it by: after "[name removed]" alone, or "Ask [name removed]", anything can stand in its place."""
+    parts, text = [p.lower() for p in SCRUBBED.split(a)], b.lower()
+    if len(parts) < 2 or sum(c.isalnum() for p in parts for c in p) < 12:
+        return False
+    at, end = len(parts[0]), len(text) - len(parts[-1])
+    if at > end or not text.startswith(parts[0]) or not text.endswith(parts[-1]):
+        return False
+    for part in parts[1:-1]:
+        at = text.find(part, at, end)
+        if at < 0:
+            return False
+        at += len(part)
+    return True
 
 
 def _take(parts, part, begun=False):
