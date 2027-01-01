@@ -62,7 +62,8 @@ function home(t,{now='2027-03-10T07:00:00Z',ai=true,archive=true}={}){
 // An AI that knows what some sentences mean: [{words, about: the reminder's title, state?, answer?, rounds?, left?,
 // named?, check?}], the last one said counting. `check` is what the question that looks for the mistake says of an
 // answer that rests on these words: 'keep', or the passage it holds against calling the reminder open (else it agrees).
-// `asked` collects every question.
+// `thing` is what the question that is not told the reminder says these words are about, and `same` whether that is the
+// reminder's thing ('same' unless it is given). `asked` collects every question.
 function ai(knows,{asked=[]}={}){
  const model=async({system,prompt})=>{
   const q=JSON.parse(prompt);asked.push({...q,system});const has=(e,words)=>e.person?.includes(words)||e.assistant?.includes(words);
@@ -71,6 +72,10 @@ function ai(knows,{asked=[]}={}){
    if(probe)return [{reminder:q.reminders.find(r=>r.what===probe.title).id,exchange:e.id,state:'done',quote:probe.says.split(' ').slice(0,5).join(' ')}];
    return knows.filter(k=>has(e,k.words)).flatMap(k=>{const r=q.reminders.find(r=>r.what===k.about);return r?[{reminder:r.id,exchange:e.id,state:k.state||'done',quote:k.misquote||k.words}]:[];});
   })})};
+  if(q.sentence||q.happened){
+   const k=knows.find(k=>(q.sentence?.words||q.happened.sentence).includes(k.words));
+   return {text:JSON.stringify(q.sentence?{thing:k.thing??'It says: '+k.words,named:k.passages||[k.words]}:{answer:k.same||'same',why:'so it is'})};
+  }
   if(!q.windows){
    const k=knows.find(k=>k.check&&k.about===q.reminder.what&&q.exchanges.some(e=>has(e,k.words)&&(!q.because||q.because.exchange===e.id)));
    if(q.because)return {text:JSON.stringify({answer:k?k.check:'take_off',why:'so it is'})};
@@ -84,6 +89,7 @@ function ai(knows,{asked=[]}={}){
  };
  model.asked=asked;return model;
 }
+const kindOf=q=>q.reminders?'block':q.windows?'look':q.sentence?'which':q.happened?'same':'check';
 const FENCE='Paint the garden fence',silent=ai([]);
 const COULD_NOT=/I could not check your chats, so this may already be done\./;
 
@@ -288,7 +294,7 @@ test('a plan that the second look takes for done is caught by the check: it is t
  // Nothing is asked twice until something new is found.
  const before=model.asked.length;mc.at('2027-03-11T07:00:00Z');await mc.read(model);assert.equal(model.asked.length,before);
  const done='the last slat is painted';mc.chat('By the way, '+done+'.','Good.');const later=ai([{words,about:FENCE,check:'keep'},{words:done,about:FENCE}]);await mc.read(later);
- assert.equal(later.asked.filter(q=>!q.reminders).length,2);assert.match(mc.closings('fence')[0].evidence,/the last slat is painted/);
+ assert.deepEqual(later.asked.filter(q=>!q.reminders).map(kindOf),['look','check','which','same']);assert.match(mc.closings('fence')[0].evidence,/the last slat is painted/);
 });
 
 test('something was found and the second look says it is nothing: it is called open only when the check agrees',async t=>{
@@ -341,19 +347,58 @@ test('something newer than the words that say it is done could not be shown: it 
   const apart=hm=>{for(const s of ['00','20'])mc.chat('Please sort these names.','Sorted.',{at:'2027-03-10T'+hm+':'+s});};
   if(at===''||at?.includes('T05'))mc.chat(again,'Oh no.',{at});apart('05:30');const said=chatter(mc,70,'the slats are done, I think');apart('07:20');if(at?.includes('T07'))mc.chat(again,'Oh no.',{at});
   const model=ai([...said.map(words=>({words,about:FENCE})),{words:again,about:FENCE,state:'started',answer:'part'}]);await mc.read(model,{maxCalls:100});
-  const later=model.asked.filter(q=>!q.reminders);assert.ok(later.every(q=>!q.exchanges.some(e=>e.person===again)),'it was not shown');
-  assert.deepEqual([mc.closings('fence').length,later.length],closes?[1,2]:[0,1],'said at '+at);
+  const later=model.asked.filter(q=>!q.reminders);assert.ok(later.every(q=>!q.exchanges?.some(e=>e.person===again)),'it was not shown');
+  assert.deepEqual([mc.closings('fence').length,later.length],closes?[1,4]:[0,1],'said at '+at);
   if(closes)continue;
   assert.equal(mc.row('fence',true).sentence,FENCE+': the last day is 2027-03-14. On 10 March you said: "'+said[69]+'".');
   const before=model.asked.length;await mc.read(model);assert.equal(model.asked.length,before,'it is asked once');assert.deepEqual(mc.closings('fence'),[]);
  }
 });
 
-test('a "done" whose check failed closes nothing, and the next reading asks only the check',async t=>{
+test('a "done" whose check failed closes nothing, and the next reading goes on with the check',async t=>{
  const words='the slats are green now',mc=home(t).add('fence',FENCE,{to:'2027-03-14'}),honest=ai([{words,about:FENCE}]);mc.chat('By the way, '+words+'.','Good.');
  await mc.read(async input=>JSON.parse(input.prompt).because?{text:'I think so.'}:honest(input));
  assert.deepEqual(mc.closings('fence'),[]);assert.match(mc.row('fence',true).sentence,/you said: "the slats are green now"\. So this may already be done\./);
- const before=honest.asked.length;await mc.read(honest);assert.deepEqual(honest.asked.slice(before).map(q=>!!q.because),[true]);assert.equal(mc.row('fence').state,'closed');
+ const before=honest.asked.length;await mc.read(honest);assert.deepEqual(honest.asked.slice(before).map(kindOf),['check','which','same']);assert.equal(mc.row('fence').state,'closed');
+});
+
+// A reminder, and words that are about another thing of its kind. Everybody who knows the reminder takes them for it.
+const BOX='Cancel the Quillfern box',BOX_DONE='The Quillfern people have confirmed the end.',CIRCLE='The circle is cancelled: access ends on the 30th, and the 40 euros are no longer charged';
+const withBox=t=>{const mc=home(t).add('box',BOX,{to:'2027-03-14',doneWhen:BOX_DONE});mc.chat('I am cancelling it now.','Good.',{at:'2027-03-10T06:00:00'});mc.chat(CIRCLE+'.','One thing less.',{at:'2027-03-10T06:05:00'});return mc;};
+
+test('another thing of its kind was finished: it is told and never closed, and this very thing is closed',async t=>{
+ for(const [thing,same] of [['The membership of the knitting circle was cancelled, 40 euros.','different'],['Something that costs 40 euros was cancelled. It does not say what.','cannot_tell'],['The Quillfern box was cancelled.','same']]){
+  const mc=withBox(t),model=ai([{words:CIRCLE,about:BOX,thing,same,passages:['the 40 euros','the knitting circle of Odette','access ends on the 30th']}]);await mc.read(model);
+  const [look,check,which,compared]=model.asked.filter(q=>!q.reminders);assert.deepEqual([look,check,which,compared].map(kindOf),['look','check','which','same']);
+  // The one that names the thing is given the talk and the sentence, and nothing of the reminder.
+  assert.deepEqual(Object.keys(which),['exchanges','sentence','system']);assert.deepEqual(which.exchanges,check.exchanges);assert.deepEqual(which.sentence,{exchange:'e2',said_by:'person',words:CIRCLE});
+  assert.doesNotMatch(JSON.stringify(which),/Quillfern|confirmed the end|"box"/);
+  // The one that compares is given the reminder and what was named. A passage nobody wrote is left out.
+  assert.deepEqual(Object.keys(compared),['reminder','happened','system']);assert.deepEqual(compared.reminder,check.reminder);
+  assert.deepEqual(compared.happened,{day:'2027-03-10',what:thing,sentence:CIRCLE,said_by:'person',named:['the 40 euros','access ends on the 30th']});
+  if(same==='same'){assert.match(mc.closings('box')[0].evidence,/The circle is cancelled/);continue;}
+  assert.deepEqual(mc.closings('box'),[]);assert.deepEqual([mc.row('box',true).claim,mc.row('box').claim],['told','told']);
+  assert.equal(mc.row('box',true).sentence,BOX+': the last day is 2027-03-14. On 10 March you said: "'+CIRCLE+'".');
+  const before=model.asked.length;await mc.read(model);assert.equal(model.asked.length,before,'it is asked once');assert.deepEqual(mc.closings('box'),[]);
+ }
+});
+
+test('whether it was this very thing was not answered: nothing is closed, and the next reading asks what is missing',async t=>{
+ const honest=()=>ai([{words:CIRCLE,about:BOX}]),may=/you said: "The circle is cancelled: .*"\. So this may already be done\.$/;
+ // The time is over after one of the questions, and no other one begins.
+ for(const [last,missing] of [['look',['check','which','same']],['check',['which','same']],['which',['same']]]){
+  const mc=withBox(t),model=honest();let at=0;
+  await mc.read(async input=>{const reply=await model(input);if(kindOf(model.asked.at(-1))===last)at+=READ_MS-10000;return reply;},{clock:()=>at});
+  assert.equal(kindOf(model.asked.at(-1)),last);assert.deepEqual(mc.closings('box'),[]);assert.match(mc.row('box',true).sentence,may);
+  model.asked.length=0;await mc.read(model);assert.deepEqual(model.asked.map(kindOf),missing);assert.equal(mc.row('box').state,'closed');
+ }
+ // An answer that is no answer is asked for three times.
+ for(const [kind,reply,why] of [['which','{"thing":" ","named":[]}',/a sentence called "thing"/],['same','{"answer":"probably"}',/"same", "different" or "cannot_tell"/]]){
+  const mc=withBox(t),model=honest();await mc.read(async input=>{const good=await model(input);return kindOf(model.asked.at(-1))===kind?{text:reply}:good;});
+  const asked=model.asked.filter(q=>kindOf(q)===kind);assert.equal(asked.length,3);assert.match(asked[1].your_last_reply_was_refused,why);assert.doesNotMatch(JSON.stringify(model.asked.filter(q=>q.sentence)),/Quillfern/);
+  assert.deepEqual(mc.closings('box'),[]);assert.match(mc.row('box',true).sentence,may);
+  model.asked.length=0;await mc.read(model);assert.deepEqual(model.asked.map(kindOf),kind==='which'?['which','same']:['same']);assert.equal(mc.row('box').state,'closed');
+ }
 });
 
 test('every round is checked by itself, and a new one asks nothing about those that are settled',async t=>{

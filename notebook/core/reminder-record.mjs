@@ -16,11 +16,12 @@
 //   2. The reading (readReminderRecord). Nothing is found by searching, because searching misses: each
 //      block goes to the AI whole, with a made-up probe in it that shows whether it was really read.
 //      What is found is looked at once more by itself. An answer that would close the reminder, or have it
-//      called open all the same, is checked by a question that looks for the mistake. A "done" that passes
-//      closes the reminder with its quote, through the same door as `mc-due done`.
+//      called open all the same, is checked by a question that looks for the mistake. Before it is closed, somebody
+//      who is not told the reminder says which thing was finished, and only when that is this very thing and not
+//      another one of its kind is it closed with its quote, through the same door as `mc-due done`.
 //   3. What may be said (createReminderGate). Every text about a reminder asks here first.
 //
-// The AI's three questions, and the check of its replies, are in reminder-questions.mjs. The AI is never
+// The AI's five questions, and the check of its replies, are in reminder-questions.mjs. The AI is never
 // asked while the workspace lock is held, and a missing or failing AI changes words, never stops a message.
 import fs from 'node:fs';
 import path from 'node:path';
@@ -29,7 +30,7 @@ import {fileURLToPath} from 'node:url';
 import {runChild} from './child-process.mjs';
 import {atomic,hash,withFileLockAsync} from './records/store.mjs';
 import {archiveMarks,archiveRows,instant,markOf,nameless,redactionTerms,silentMachines} from './prompt-archive.mjs';
-import {foundRequest,checkFound,settleRequest,checkSettled,doubtRequest,checkDoubt,placeOf} from './reminder-questions.mjs';
+import {foundRequest,checkFound,settleRequest,checkSettled,doubtRequest,checkDoubt,whichRequest,checkWhich,sameRequest,checkSame,placeOf} from './reminder-questions.mjs';
 import {createDueRecords} from './due-records.mjs';
 import {assistantConfiguration} from './running-notebook.mjs';
 import {machineDevice} from './device-id.mjs';
@@ -207,8 +208,8 @@ function answerFor(entry,subject,from,back=putBack(subject,from)){
 }
 // What the record says about one window of a reminder: null (nothing), or what was found. `answer` is then
 // 'finished' or 'called_off' (looked at and checked), 'waiting' or 'part', 'kept' (the check found that it does not
-// finish it, or something newer could not be shown), 'careful' (the check found that it cannot be called open either),
-// or 'heard' while the second look or its check is still missing.
+// finish it, or that it was another thing of its kind, or something newer could not be shown), 'careful' (the check
+// found that it cannot be called open either), or 'heard' while the second look or its check is still missing.
 function standing(entry,subject,from){
  const back=putBack(subject,from),heard=(entry?.items||[]).filter(item=>counts(back,item));
  if(!heard.length)return null;
@@ -398,11 +399,20 @@ async function readLocked({root,store,model,now,timezone:zone,rows,terms,maxCall
   for(const w of unsettled()){
    const back=putBack(s,w.from),answer=answerFor(entry,s,w.from);if(!answer||inVain.has(question+' '+w.from))continue;
    const given=exchanges.filter(e=>counts(back,{ex:e.row,at:e.at}));if(!given.length||answer.ex&&!given.some(e=>e.row===answer.ex))continue;
-   const checked=await ask(options=>doubtRequest({subject,window:w,answer,exchanges:given,leftOut,...options}),checkDoubt,until);
+   // `unchecked` tells how far that came: true (nothing yet), {} (the check agreed to close it), {thing, named} (it was named).
+   let {unchecked:step,...sure}=answer,checked;const save=what=>{entry.look.windows[w.from]=what;saveLedger(root,ledger);};
+   if(step===true){
+    checked=await ask(options=>doubtRequest({subject,window:w,answer,exchanges:given,leftOut,...options}),checkDoubt,until);
+    if(checked.agrees&&answer.answer!=='other')save({...sure,unchecked:step={}});
+   }
+   // What is closed has to be this very thing: somebody who is not told the reminder names it, and then the two are compared.
+   if(step!==true&&!step.thing){
+    checked=await ask(options=>whichRequest({answer,exchanges:given,...options}),checkWhich,until);
+    if(checked.ok)save({...sure,unchecked:step={thing:checked.thing,named:checked.named}});
+   }
+   if(step.thing)checked=await ask(options=>sameRequest({subject,window:w,answer,...step,...options}),checkSame,until);
    if(!checked.ok){if(checked.useless)inVain.add(question+' '+w.from);continue;}
-   const {unchecked:_,...sure}=answer;
-   entry.look.windows[w.from]=checked.agrees?sure:answer.answer==='other'?{answer:'careful',...words(checked),left:''}:{...sure,answer:'kept'};
-   saveLedger(root,ledger);
+   save(checked.agrees?sure:answer.answer==='other'?{answer:'careful',...words(checked),left:''}:{...sure,answer:'kept'});
   }
  });
  const began_=clock(),most=began_+(deadline-began_)*0.7;
