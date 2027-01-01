@@ -156,7 +156,7 @@ function unreadIn(ledger,marks){
 // The same question for a machine that only has the synced record: a fingerprint of each day it was read with.
 const dayMarks=marks=>{
  const days=new Map();
- for(const mark of marks){const keys=segmentsOf(mark).map(s=>s.key);if(!keys.length)continue;const day=Number.isFinite(mark.at)?new Date(mark.at).toISOString().slice(0,10):'undated';if(!days.has(day))days.set(day,{keys:[],first:Infinity,times:[]});const d=days.get(day);d.keys.push(...keys);d.times.push(mark.at);}
+ for(const mark of marks){const keys=segmentsOf(mark).map(s=>s.key);if(!keys.length)continue;const day=Number.isFinite(mark.at)?new Date(mark.at).toISOString().slice(0,10):'undated';if(!days.has(day))days.set(day,{keys:[],times:[]});const d=days.get(day);d.keys.push(...keys);d.times.push(mark.at);}
  return days;
 };
 const fingerprint=keys=>hash([...keys].sort()).slice(0,12);

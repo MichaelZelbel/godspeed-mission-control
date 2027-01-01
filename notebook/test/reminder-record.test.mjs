@@ -13,6 +13,9 @@ import {spawn} from 'node:child_process';
 import {fileURLToPath} from 'node:url';
 import {Store} from '../core/records/store.mjs';
 import {QueryService} from '../core/query.mjs';
+import {SearchIndex} from '../core/index/search.mjs';
+import {chatContext} from '../core/chat-context.mjs';
+import {mcp} from '../server/mcp.mjs';
 import {notebookNoteText} from '../core/notebook-note.mjs';
 import {PROBES} from '../core/reminder-questions.mjs';
 import {kindOf} from '../core/prompt-archive.mjs';
@@ -254,17 +257,28 @@ const SURFACES={
  'notebook/core/briefing.mjs':'the morning brief','notebook/core/now-note.mjs':'the Now note','notebook/core/week-check.mjs':'the weekly check','notebook/core/addon-deadlines.mjs':'an add-on\'s own list',
  'notebook/core/query.mjs':'every list of records','notebook/core/chat-context.mjs':'what a chat is given','notebook/core/runtime.mjs':'the notebook\'s own routines',
  'notebook/core/personal-operations.mjs':'finds one by its name, words nothing','notebook/server/main.mjs':'Settings and People, which print the sentence',
+ 'notebook/server/mcp.mjs':'what an assistant gets from list_records and search_knowledge',
  'notebook/core/due-copy.mjs':'compares two copies, words nothing',
 };
 const kit=fileURLToPath(new URL('../../',import.meta.url));
 
 test('a surface that words a reminder is known here',()=>{
  const found=[];for(const folder of ['tools','notebook/core','notebook/server','notebook/scripts'])for(const name of fs.readdirSync(path.join(kit,folder)))if(/\.m?js$/.test(name)&&!/^test-/.test(name)){
-  if(/\bstateRows\(|\bdueRows\(|[rR]ows\((?:query,)?'deadlines'\)/.test(fs.readFileSync(path.join(kit,folder,name),'utf8')))found.push(folder+'/'+name);}
+  if(/\bstateRows\(|\bdueRows\(|[rR]ows\((?:query,)?'deadlines'\)|listableTypes=new Set\(.*'deadlines'/.test(fs.readFileSync(path.join(kit,folder,name),'utf8')))found.push(folder+'/'+name);}
  assert.deepEqual(found.filter(f=>!SURFACES[f]),[],'these take reminders and nobody tried what they say when the chats were not read');
  const page=fs.readFileSync(path.join(kit,'notebook/ui/src/local/PersonalControl.tsx'),'utf8');
  assert.match(page,/\['told','unknown'\]\.includes\(d\.claim\)\?d\.sentence:/,'the list in Settings prints the sentence that says what is not known');
 });
+
+// What an assistant gets, one thing a line: a chat, list_records and search_knowledge.
+async function givenToAssistants(mc,query,words){
+ const index=new SearchIndex(mc.store);try{
+  const ask=(name,args)=>mcp({jsonrpc:'2.0',id:1,method:'tools/call',params:{name,arguments:args}},{store:mc.store,query,index}).then(r=>JSON.parse(r.result.content[0].text));
+  const lines=rows=>rows.map(row=>JSON.stringify(row)).join('\n');
+  return {'a chat':lines(chatContext(query,{message:'What have I still got to do?'}).personal.deadlines),'list_records':lines(await ask('list_records',{type:'deadlines'})),
+   'search_knowledge':lines((await Promise.all(words.map(word=>ask('search_knowledge',{query:word})))).flat().filter(hit=>hit.type==='deadlines'))};
+ }finally{await index.close();}
+}
 
 test('with nothing read, no surface words a reminder the way it is worded when it is open',async t=>{
  const mc=home(t),titles=['Paint the garden fence','Return the slide projector','Order the brass hinges','Sign the beehive insurance','Send the choir list'];
@@ -283,6 +297,8 @@ test('with nothing read, no surface words a reminder the way it is worded when i
  texts['the Now note']=composeNowNote({day:mc.day,...nowDeadlines(mc.store,mc.day,mc.now)},{max:5000}).text;
  texts['the weekly check']=[...pastLastDay(mc.store,mc.day,rows),...busyDays([{title:'Dentist',start:'2027-03-12T09:00:00Z',end:'2027-03-12T10:00:00Z',calendar:'home'}],rows,'UTC',{from:mc.day,to:'2027-03-17'})].map(f=>f.summary).join('\n');
  texts['the add-on']=addonDeadlines(mc.store,{addon:'shelf',action:'list'}).deadlines.map(d=>d.title+' '+d.sentence).join('\n');
+ const given=await givenToAssistants(mc,query,['fence','projector','hinges','beehive','choir','library']);Object.assign(texts,given);
+ for(const [surface,text] of Object.entries(given))assert.doesNotMatch(text,/"status":"open"|due_at|target_at|"band"|\bopen\\n/,surface+' says it is open beside its sentence');
  texts['the 08:00 reminders']=remind({},{store:mc.store,query},mc.now.getTime()).lines.join('\n');
  texts['mc-due today, in a crowded week']=mc.due('today');
  assert.match(texts['mc-due today, in a crowded week'],/run out of time this week/);
@@ -292,6 +308,24 @@ test('with nothing read, no surface words a reminder the way it is worded when i
   for(const line of text.split('\n'))if(names(line))assert.match(surface==='the Now note'?text:line,hedge,surface+': '+line);
   assert.ok(names(text),surface+' was tried with something to say');
  }
+});
+
+test('an assistant gets a reminder as it is when its chats were read, and its sentence alone when they say something about it',async t=>{
+ const mc=home(t).add('fence',FENCE,{to:'2027-03-11'}).add('hinges','Order the brass hinges',{to:'2027-03-12'}),words='the slats are half green';mc.chat('Well, '+words+'.','Good.');
+ await mc.read(ai([{words,about:FENCE,state:'started',answer:'part',left:'the rest'}]));mc.store.scan(true);
+ const given=await givenToAssistants(mc,new QueryService(mc.store),['fence','hinges']);
+ for(const [surface,text] of Object.entries(given)){
+  const [fence,hinges]=['fence','hinges'].map(word=>text.split('\n').find(line=>line.includes(word))),row=JSON.parse(fence);
+  assert.match(row.sentence||row.snippet,/you said: "the slats are half green"\. Left: the rest\./,surface);assert.notEqual(row.status,'open',surface);assert.equal(row.due_at,undefined,surface);
+  if(surface!=='search_knowledge'){assert.ok(row.id&&row._hash,surface+' can still close it');assert.equal(JSON.parse(hinges).status,'open',surface);}
+ }
+});
+
+test('the run that says the reminders each morning has time for the reading and for its turn at the notebook',()=>{
+ const program=fs.readFileSync(path.join(kit,'notebook/core/routine-scripts/godspeed_routines.py'),'utf8'),due=fs.readFileSync(dueTool,'utf8');
+ const limit=Number(program.match(/script, "check", "--godspeed", c\["root"\]\], c, env, timeout=(\d+)\)/)[1]),wait=Number(program.match(/"GODSPEED_LOCK_WAIT_MS": "(\d+)"/)[1]);
+ const reading=Number(due.match(/const RECORD_MS = (\d+);/)[1])+Number(due.match(/timeout: ms \+ (\d+)/)[1]);
+ assert.ok(limit*1000>=reading+2*wait+120000,limit+' seconds');
 });
 
 test('the brief\'s writer is not given a reminder that may be done',async t=>{

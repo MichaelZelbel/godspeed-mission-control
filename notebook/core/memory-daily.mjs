@@ -9,7 +9,6 @@ import {dailyMemorySubjectId,normalName as normal} from './memory-daily-identity
 import {MODEL_TEXT_BYTES} from './addon-model.mjs';
 import {localDay} from './day-log.mjs';
 import {instant,redactionTerms} from './prompt-archive.mjs';
-export {redactionTerms};
 import {decodeDailyMemoryPlan,day as calendarDay,id as referenceId,name as planName} from './daily-memory-plan.mjs';
 
 export const ROUTINE_FOLDER=rememberWhatYouSaidRoot;

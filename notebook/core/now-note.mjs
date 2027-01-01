@@ -2,7 +2,8 @@
 // deadlines, the coming week, goals whose date passed, what the last days left open) lay spread over
 // the notebook and nothing put it in front of the assistant. This builds one short note from those
 // places, every night, and the assistant's own start-up reads it (the SessionStart hook of Claude Code
-// and Codex, the Hermes plugin godspeed-context). It uses no AI.
+// and Codex, the Hermes plugin godspeed-context). Building it uses no AI; the nightly script has one read the chats
+// for the reminders first (scripts/now-note.mjs).
 //
 // TWO FILES, because a calendar never leaves the computer it was read on:
 //   notebook/_system/now_note/current.json   {text, built_at, day}   a record of its own type, synced.

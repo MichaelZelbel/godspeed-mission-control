@@ -25,6 +25,14 @@ export function deadlinesForMessage(store,rows,now=Date.now()){
 }
 // Whether a deadline may be named as something still to do, in words that are not its own sentence.
 export const mayBeCalledOpen=d=>!d.claim||d.claim==='open'||d.claim==='off';
+// A deadline as an AI gets it that then words things itself (the chat, an assistant's list_records): one that may not
+// be called open comes with the sentence that says why, and without the "open", the date and the band that would say
+// otherwise beside it. Its id and hash stay, to close it or put it off with.
+export function forAnAssistant(d){
+ if(d.status==='closed'||mayBeCalledOpen(d))return d;
+ const {id,uid,type,title,native_slug,snoozed_until,completion_check,sentence,_hash}=d;
+ return {id,uid,type,title,native_slug,status:'unknown',sentence,note:'Whether it is still to do is not known. Say about it only what its sentence says.',completion_check,...(snoozed_until?{snoozed_until}:{}),_hash};
+}
 export function remind(job,{store,query,notices},now=Date.now()){
  // The check answers 3 when the only thing wrong is a due file that needs a look; that file is said
  // below, so the reminders still run (9 October 2026). A self check naming a connection the daily
