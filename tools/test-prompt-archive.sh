@@ -1620,6 +1620,10 @@ check("edited", m.completed(edited, [edited.replace("[name removed]", "Sam"), "A
 whole = "The posts stand in a row along the lane, and every one of them is in concrete now. Nothing moves."
 check("edited, beside one that is new", m.completed(whole + "\n\n" + edited, [whole + "\n\nThe hinges are new.\n\n" + edited.replace("[name removed]", "Sam")], []),
       whole + "\n\n" + edited + "\n\nThe hinges are new.")
+check("another end of the same piece", m.completed(whole + "\n\nI go on.", [whole + "\n\nDone."], []), whole + "\n\nI go on.\n\nDone.")
+check("another end, beside words that were taken out", m.completed(whole + "\n\nAsk [name removed].", [whole + "\n\nDone."], []), whole + "\n\nAsk [name removed].\n\nDone.")
+for stored, chat in (("Ask [name removed].", "Ask Sam."), ("Print: 0a1b", "Print: [key removed]"), ("password=[removed]", "Password: gate7")):
+    check("a short end the scrubber changed", m.completed(whole + "\n\n" + stored, [whole + "\n\n" + chat], []), whole + "\n\n" + stored)
 check("nearly the same words", m.completed("It is not done.", ["It is done."], []), "It is not done.\n\nIt is done.")
 check("a key at the end of a piece", m.answer_of(["Here is the key:", "Done."], []), "Here is the key:\n\nDone.")
 PYEOF

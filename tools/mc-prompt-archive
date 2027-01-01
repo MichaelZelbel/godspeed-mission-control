@@ -479,6 +479,16 @@ def _reworded(a, b):
     return len(a) > 40 and all(how() > 0.7 for how in (same.real_quick_ratio, same.quick_ratio, same.ratio))
 
 
+# What the scrubber puts in the place of what it takes out, with the sign before it that it may take along.
+SCRUBBED = re.compile(r"\s*[:=]?\s*\[[a-z ]*removed\b[^\]\n]*\]")
+
+
+def _scrubbed(a, b):
+    """Whether b is a with other words where the scrubber took some out of a."""
+    parts = SCRUBBED.split(a)
+    return len(parts) > 1 and re.fullmatch(r"[\s\S]*".join(map(re.escape, parts)), b, re.I) is not None
+
+
 def _take(parts, part, begun=False):
     """Takes this paragraph out of the list and returns it. begun: it may be stored without its end."""
     at = next((i for i, p in enumerate(parts) if p == part), None)
@@ -518,10 +528,14 @@ def completed(stored, pieces, terms, moved=()):
             lacking.remove(part)
     for piece in (answer_of([p], terms) for p in pieces):
         new = [p for p in piece.split("\n\n") if p and _take(lacking, p) is not None]
-        # A piece was stored whole or not at all. When most of it is there, the rest is there too, changed.
-        changed = min(len(new), len(only_here)) if sum(map(len, new)) * 2 < len(piece) else 0
-        del only_here[:changed]
-        kept += new[changed:]
+        # Most of it is there, so it was stored before. Of the rest, what the scrubber changed is there too. Anything
+        # else is added: words that stand there twice are a nuisance, and words that are missing are gone.
+        for part in list(new) if sum(map(len, new)) * 2 < len(piece) else []:
+            other = next((p for p in only_here if _scrubbed(p, part) or _scrubbed(part, p)), None)
+            if other is not None:
+                only_here.remove(other)
+                new.remove(part)
+        kept += new
     return "\n\n".join(kept) + stored[len(uncut):]
 
 
