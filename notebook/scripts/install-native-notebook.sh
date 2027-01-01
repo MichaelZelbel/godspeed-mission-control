@@ -132,10 +132,10 @@ fetch_version() {
 install_pinned_work_tools() {
   local source=$1 target="$HOME/.local/bin" name
   mkdir -p "$target" || return 1
-  for name in mc-work mc-work-run work.js run-log-folders.js mc-cards.js unattended-git.cjs mc-lib.sh; do
+  for name in mc-work mc-work-run mc-worktree worktree.js work.js run-log-folders.js mc-cards.js unattended-git.cjs mc-lib.sh; do
     [ -f "$source/tools/$name" ] || continue
     cp "$source/tools/$name" "$target/$name" || return 1
-    case $name in mc-work|mc-work-run) chmod 755 "$target/$name" || return 1 ;; esac
+    case $name in mc-work|mc-work-run|mc-worktree) chmod 755 "$target/$name" || return 1 ;; esac
   done
 }
 

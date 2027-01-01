@@ -134,6 +134,14 @@ reg() {
 }
 reg work help >/dev/null 2>&1 || { echo "mc-work-run: mc-work is not installed, so there is no register to run from." >&2; exit 1; }
 
+# A working copy whose item was verified since the last run that reached the end (or that never
+# ran at all, because nothing was runnable) sits open until something calls this. mc-worktree may
+# not be installed yet on an older machine; reg() already answers nothing and notes it under
+# MISSING for the line at the end, so this is silently skipped there too.
+reconcile_worktrees() {
+  reg worktree reconcile 2>&1 | while IFS= read -r line; do [ -n "$line" ] && log "working copies: $line"; done
+}
+
 # TIME PASSES FIRST, AND A DRY RUN DOES NOT MOVE IT. `tick` returns dead leases and marks old
 # plans stale; those lines carry today's date for ever. A dry run that quietly aged the register
 # while saying "nothing was written" is the exact lie this register exists to refuse.
@@ -179,6 +187,10 @@ if [ -z "$ORDER_IDS" ]; then
   [ -n "$ONLY" ] && log "$ONLY is not runnable now (not planned, waiting on someone, outward, or under a lease)"
   log "nothing runnable now"
   [ -n "$MISSING" ] && log "not on this computer:$MISSING"
+  # A REAL RUN STILL LETS GO OF FINISHED COPIES even when there was nothing to take: the item that
+  # owned one can have been verified by a person, or by the run before this, between the last time
+  # this reached the end and now. A dry run touches nothing, this included.
+  [ "$DRY" -eq 0 ] && reconcile_worktrees
   exit 0
 fi
 if [ "$DRY" -eq 1 ]; then
@@ -370,6 +382,7 @@ while IFS=$'\t' read -r ID KIND WHAT; do
     echo
     echo "## Where things go"
     echo "Anything you write for this item goes at the path DONE WHEN names, or under routines/work/$TODAY/$ID/ if it names none. Your final line is the RESULT line the recipe describes; the register is updated by the program that called you, never by you."
+    echo "If this item needs a second working copy of a project to code in, make it with mc-worktree new --repo <dir> --name <name> --owner work:$ID (this item's own id), not a copy left inside dev/, so it is released on its own once this item is verified."
     echo "If you made something the person will open (a draft, an answer, a page), put one line directly above RESULT that starts with SAY: and tells them in one plain sentence what is ready and for what, the way you would say it to them across a table. No file names, no folders, no ids, no tool names: that sentence is the only thing they read before they decide to open it. Housekeeping they will never open gets no SAY line."
     # RUN THE CHECK BEFORE ANSWERING (18 October 2026). A free model wrote the notes an item asked
     # for under "### Economy of Language", and the item's CHECK looked for 'Economy of language':
@@ -563,6 +576,16 @@ if [ -d "$GODSPEED/.git" ] && command -v git >/dev/null 2>&1; then
         || log "PUSH FAILED, so today's work exists on this machine only: $(printf '%s' "$PUSH_OUT" | grep -v '^$' | tail -3 | tr '\n' ' ' | cut -c1-300)"
     fi
   fi
+fi
+# THE WORKING COPIES THE RUN LEAVES BEHIND. An item that needed a second copy of a project made one
+# with `mc-worktree`, and the copy is that item's to keep until the item is verified. So this runs
+# after the register has had its say: it lets go of the copies whose item is verified and whose
+# commit can provably be fetched again, and keeps every other one with the reason beside its path
+# (tools/worktree.js says the rules). It never fails the run and it never removes anything the
+# register has not closed, so a copy still being worked in is simply named. A dry run changes
+# nothing here either.
+if [ "$DRY" -eq 0 ]; then
+  reconcile_worktrees
 fi
 [ -n "$MISSING" ] && log "not on this computer:$MISSING"
 log "run end: $N taken, $DONE attempted, $VERIFIED verified"

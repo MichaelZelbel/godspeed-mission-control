@@ -418,6 +418,30 @@ it fetches Calendula 1.0.0 (pinned by its SHA-256 in `calendula.json`) into
 `node notebook/scripts/brief-calendar.mjs add <label> -`, which reads it from standard input, so it
 never stands in a command line (`notebook/core/brief-calendar.mjs` says the rest).
 
+**`mc-worktree`** keeps the working copies your assistant makes out of your projects folder.
+When an assistant works on a project it makes a second copy of it, so your own copy keeps
+whatever you had open. Those copies used to be made next to the projects, and they piled up:
+one computer had 160 of them, 11 with unsaved changes, mixed in with the projects themselves.
+Now `mc-worktree new` makes each one under `.godspeed/worktrees/<project>/<name>` inside your
+mission control, grouped by project, and prints the full path so a later session can open the
+same copy. Two projects with the same folder name get two different places.
+
+`mc-worktree done` and `mc-worktree reconcile` let a finished copy go, and only when every one
+of these is true: the job that owns it is finished, Git has nothing in flight and no lock there,
+there is no file change of any kind (untracked and ignored files included, because an installed
+dependency folder is still somebody's bandwidth), and the exact commit the copy is on can be
+fetched again from a remote read in that same run or from a bundle Git has just verified.
+Anything else keeps its files, and the answer says where the copy is and what stopped it. The
+branch always stays.
+
+`mc-worktree preview` reads your projects folder and changes nothing: it lists the Git worktrees
+in it, says which could be moved, and flags the ones with unsaved work or with commits no remote
+has. `mc-worktree plan <path>` writes down an approval for exactly the paths you name, backing up
+anything unsaved first, and `mc-worktree move --plan <id>` carries it out with `git worktree move`
+once it has checked that nothing changed since you approved it. It prints the old place, the new
+place and the one command that puts it back. A copy that was moved in this way is never released
+by itself afterwards.
+
 **`mc-uninstall`** removes Godspeed Mission Control's own programs from a Mac or Linux computer:
 the notebook's background service, its scheduled jobs, the programs in `~/.local/bin` and
 `~/.godspeed`. Your mission control folder, with your notebook, photos, files and backups, stays
