@@ -1,0 +1,374 @@
+// A REMINDER IS CALLED OPEN ONLY AFTER THE RECORD WAS READ (core/reminder-record.mjs), on the real store and the real
+// programs: each way it went wrong before, each surface, and putting back. The walk through thousands of histories is
+// in reminder-record-property.test.mjs. The AI here is a stand-in that is told what the made-up sentences mean;
+// everything it is asked and everything it answers goes through the product's own questions and checks.
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import http from 'node:http';
+import {createRequire} from 'node:module';
+import {spawn} from 'node:child_process';
+import {fileURLToPath} from 'node:url';
+import {Store} from '../core/records/store.mjs';
+import {QueryService} from '../core/query.mjs';
+import {notebookNoteText} from '../core/notebook-note.mjs';
+import {PROBES} from '../core/reminder-questions.mjs';
+import {kindOf} from '../core/prompt-archive.mjs';
+import {PROGRAM_OPENERS,writtenByAProgram} from '../../tools/prompt-machine-openers.mjs';
+import {RECORD_ID,RECORD_TYPE,createReminderGate,ledgerFile,readLedger,readReminderRecord,readTheRecordFirst} from '../core/reminder-record.mjs';
+import {dueRows} from '../core/native-due.mjs';
+import {deadlinesForMessage,remind} from '../core/deadline-reminders.mjs';
+import {composeNowNote,nowDeadlines} from '../core/now-note.mjs';
+import {busyDays,pastLastDay} from '../core/week-check.mjs';
+import {addonDeadlines} from '../core/addon-deadlines.mjs';
+const require_=createRequire(import.meta.url),{createDueCommands}=require_('../../tools/due.js');
+const dueTool=fileURLToPath(new URL('../../tools/due.js',import.meta.url));
+
+for(const name of Object.keys(process.env))if(/^GODSPEED_(NOW|TODAY|RECORD_MS|REDACT_TERMS)$/.test(name))delete process.env[name];
+// `check` in this process rolls the rounds and runs the self checks; the reading is started by hand below.
+process.env.GODSPEED_RECORD_MS='0';
+
+// ---------------------------------------------------------------- a mission control with kept chats
+// `now` is a moment all of it lives in; every program is given it by GODSPEED_NOW.
+function home(t,{now='2027-03-10T07:00:00Z',ai=true,archive=true}={}){
+ const root=fs.mkdtempSync(path.join(os.tmpdir(),'godspeed-reminder-record-'));t.after(()=>{delete process.env.GODSPEED_NOW;fs.rmSync(root,{recursive:true,force:true,maxRetries:5});});
+ fs.mkdirSync(path.join(root,'.godspeed'));fs.writeFileSync(path.join(root,'NOTEBOOK.md'),notebookNoteText);
+ if(archive)fs.mkdirSync(path.join(root,'prompts','archive'),{recursive:true});
+ if(ai)fs.writeFileSync(path.join(root,'.godspeed','provider.json'),'{}');
+ const rows=[],mc={root,rows,store:new Store(root),
+  at(moment){process.env.GODSPEED_NOW=moment;this.now=new Date(moment);return this;},
+  get day(){return this.now.toISOString().slice(0,10);},
+  commands(args=[]){this.store.scan(true);return createDueCommands({root,commandArgs:args,date:this.day,store:this.store,copy:false});},
+  due(...args){const out=[],log=console.log;console.log=(...a)=>out.push(a.join(' '));try{this.commands(args).run();}finally{console.log=log;}return out.join('\n');},
+  add(slug,title,{from=this.day,to,target,repeats,doneWhen='It is finished.'}={}){
+   const said=this.due('add',slug,'--title',title,'--done-when',doneWhen,'--from',from,...(to?['--to',to,'--cost','a fee']:[]),...(target?['--target',target]:[]),...(repeats?['--repeats',repeats]:[]));assert.match(said,/^Made /);return this;},
+  // One exchange. Its time is now unless it is given; a later line with the same id is the same exchange, grown.
+  chat(text,answer='',{id='row-'+(rows.length+1),at=this.now.toISOString().slice(0,19)}={}){rows.push({id,at,machine:'desk',tool:'chat',project:'home',text,answer});fs.writeFileSync(path.join(root,'prompts','archive','desk-2027-03.jsonl'),rows.map(r=>JSON.stringify(r)).join('\n')+'\n');return id;},
+  read(model,more={}){return readReminderRecord({root,store:this.store,model,now:this.now,timezone:'UTC',terms:[],...more});},
+  row(slug,strict=false){this.store.scan(true);return this.commands().stateRows(this.day,false,{strict}).find(r=>r.slug===slug);},
+  closings(slug){const back=new Set(this.store.list('event_corrections').filter(c=>c.patch.removed_at).map(c=>c.moment_id));return this.store.list('moments').filter(m=>m.obligation_kind&&m.deadline_id==='due-'+slug&&!back.has(m.id));},
+ };
+ return mc.at(now);
+}
+// An AI that knows what some sentences mean: [{words, about: the reminder's title, state?, answer?, rounds?, left?,
+// named?}], the last one said counting. `asked` collects every question.
+function ai(knows,{asked=[]}={}){
+ const model=async({prompt})=>{
+  const q=JSON.parse(prompt);asked.push(q);const has=(e,words)=>e.person?.includes(words)||e.assistant?.includes(words);
+  if(q.reminders)return {text:JSON.stringify({items:q.exchanges.flatMap(e=>{
+   const probe=PROBES.find(p=>p.says===e.person);
+   if(probe)return [{reminder:q.reminders.find(r=>r.what===probe.title).id,exchange:e.id,state:'done',quote:probe.says.split(' ').slice(0,5).join(' ')}];
+   return knows.filter(k=>has(e,k.words)).flatMap(k=>{const r=q.reminders.find(r=>r.what===k.about);return r?[{reminder:r.id,exchange:e.id,state:k.state||'done',quote:k.misquote||k.words}]:[];});
+  })})};
+  return {text:JSON.stringify({answers:q.windows.map(w=>{
+   let found=null;const after=w.last_exchange_before_that?q.exchanges.findIndex(e=>e.id===w.last_exchange_before_that):-1;
+   q.exchanges.forEach((e,i)=>{if(i>after)for(const k of knows)if(k.about===q.reminder.what&&has(e,k.words)&&(!k.rounds||k.rounds.includes(w.first_day)))found={e,k};});
+   return found?{window:w.id,answer:found.k.answer||'finished',exchange:found.e.id,quote:found.k.misquote||found.k.words,left:found.k.left||'',named:found.k.named||''}:{window:w.id,answer:'other'};
+  })})};
+ };
+ model.asked=asked;return model;
+}
+const FENCE='Paint the garden fence',silent=ai([]);
+const COULD_NOT=/I could not check your chats, so this may already be done\./;
+
+// ================================================================ each way it went wrong before
+
+test('said in other words than the reminder: it is closed with the words, told once, and never said again',async t=>{
+ const mc=home(t).add('fence',FENCE,{to:'2027-03-14',doneWhen:'The fence has two coats of green paint.'});
+ mc.at('2027-03-10T18:00:00Z');mc.chat('That wooden thing out back is sorted now, both coats are dry. What is a good knot for a hammock?','A bowline.');
+ mc.at('2027-03-11T06:00:00Z');const result=await mc.read(ai([{words:'That wooden thing out back is sorted now, both coats are dry',about:FENCE}]));
+ assert.deepEqual([result.complete,result.closed.length],[1,1]);
+ const [closing]=mc.closings('fence');
+ assert.deepEqual([closing.obligation_kind,closing.obligation_window,closing.source],['closes','2027-03-10','the record of your chats']);
+ assert.match(closing.evidence,/on 2027-03-10 you said: "That wooden thing out back is sorted now, both coats are dry"/);
+ assert.equal(mc.row('fence').state,'closed');
+ const said=mc.due('today');
+ assert.equal(said.split('\n')[0],'TICKED OFF     '+FENCE+': on 10 March you said: "That wooden thing out back is sorted now, both coats are dry". If that is wrong, tell me and I put it back.');
+ mc.at('2027-03-12T06:00:00Z');await mc.read(silent);assert.doesNotMatch(mc.due('today'),/fence/i,'it was told once');
+});
+
+test('a chat that arrives after the night\'s reading: the morning says it did not read it, and the next reading closes it',async t=>{
+ const mc=home(t).add('fence',FENCE,{to:'2027-03-14'}),model=ai([{words:'the slats are all green now',about:FENCE}]);
+ mc.at('2027-03-13T04:50:00Z');mc.chat('Good evening.','Good evening.',{at:'2027-03-12T20:00:00'});await mc.read(model);
+ mc.at('2027-03-13T05:00:00Z');assert.equal(mc.row('fence',true).claim,'open');
+ // Another computer was switched on: its chat of two days ago is here only now.
+ mc.chat('By the way, the slats are all green now.','Lovely.',{at:'2027-03-11T19:00:00'});
+ mc.at('2027-03-13T05:30:00Z');
+ assert.match(mc.due('today'),new RegExp(FENCE+': the last day is 2027-03-14\\. '+COULD_NOT.source));
+ assert.match(mc.row('fence').sentence,/Your chats since 11 March, 19:00 are not read yet, so this may already be done\./,'a list says from when on it does not know');
+ await mc.read(model);assert.equal(mc.row('fence').state,'closed');
+});
+
+test('a reading older than three hours is not enough for a message, and is for a list until the next day',async t=>{
+ const mc=home(t).add('fence',FENCE,{to:'2027-03-14'});mc.chat('Good morning.','Good morning.');await mc.read(silent);
+ mc.at('2027-03-10T09:59:00Z');assert.equal(mc.row('fence',true).claim,'open');
+ mc.at('2027-03-10T10:01:00Z');assert.equal(mc.row('fence',true).claim,'unknown');assert.equal(mc.row('fence').claim,'open');
+ mc.at('2027-03-11T09:01:00Z');assert.equal(mc.row('fence').claim,'unknown');
+});
+
+test('it was done by the assistant and stands only in its answer, which came later than the question',async t=>{
+ const mc=home(t).add('ferry','Book the ferry to Vlissing',{to:'2027-03-20'}),model=ai([{words:'two seats on the boat are reserved, the confirmation is in your inbox',about:'Book the ferry to Vlissing'}]);
+ mc.chat('Please take care of our crossing.','',{id:'crossing'});await mc.read(model);assert.equal(mc.row('ferry',true).claim,'open','nothing was answered yet');
+ mc.at('2027-03-10T07:30:00Z');mc.chat('Please take care of our crossing.','Done: two seats on the boat are reserved, the confirmation is in your inbox.',{id:'crossing',at:'2027-03-10T07:00:00'});
+ assert.equal(mc.row('ferry',true).claim,'unknown','the answer makes it a new exchange');
+ await mc.read(model);assert.match(mc.closings('ferry')[0].evidence,/your assistant wrote: "two seats on the boat/);
+ assert.match(mc.due('today'),/^TICKED OFF +Book the ferry to Vlissing: on 10 March your assistant wrote: "/);
+});
+
+test('done before the first day it was planned for: a thing that is done once is done',async t=>{
+ const mc=home(t).add('kiln','Bring the kiln to the repair shop',{from:'2027-04-01',to:'2027-04-20'});
+ mc.chat('The oven for the pots is with Bertil now, I dropped it off this morning.','Good.');
+ await mc.read(ai([{words:'The oven for the pots is with Bertil now, I dropped it off this morning',about:'Bring the kiln to the repair shop'}]));
+ assert.equal(mc.row('kiln').state,'closed');
+});
+
+test('the words stand in the middle of a very long message: every character of it is read',async t=>{
+ const mc=home(t).add('fence',FENCE,{to:'2027-03-14'}),filler='The shutters, the lentils and the weather were talked about again. ',words='oh and the slats got their second coat today';
+ mc.chat(filler.repeat(400)+words+'. '+filler.repeat(400),filler.repeat(200));
+ const model=ai([{words,about:FENCE}]);await mc.read(model);
+ assert.match(mc.closings('fence')[0].evidence,new RegExp(words));
+ const sizes=model.asked.filter(q=>q.reminders).map(q=>q.exchanges.reduce((n,e)=>n+(e.person||'').length+(e.assistant||'').length,0));
+ assert.ok(sizes.reduce((a,b)=>a+b)>400*filler.length*2,'the whole of it went out');assert.ok(Math.max(...sizes)<75000,'in pieces an AI reads to the end: '+sizes);
+});
+
+test('the person did their part and somebody else has not answered: that is what is said, at most once a week',async t=>{
+ const mc=home(t).add('permit','Renew the harbour permit',{to:'2027-03-25'});mc.chat('The form for the boat went off to the harbour office, now it is up to them.','Good luck.');
+ const model=ai([{words:'The form for the boat went off to the harbour office, now it is up to them',about:'Renew the harbour permit',state:'waiting',answer:'waiting'}]);
+ await mc.read(model);assert.equal(mc.closings('permit').length,0);
+ const sentence='Renew the harbour permit: the last day is 2027-03-25. You did your part on 10 March ("The form for the boat went off to the harbour office, now it is up to them"). It waits for an answer from somebody else.';
+ assert.match(mc.due('today'),new RegExp(sentence.replace(/[.()?]/g,'\\$&')));
+ const said=[];for(let d=11;d<=24;d++){mc.at('2027-03-'+d+'T07:00:00Z');await mc.read(model);if(/harbour/.test(mc.due('today')))said.push(d);}
+ assert.ok(said.length<=2&&said.length>=1,'on the days: '+said);
+});
+
+test('a part is done: what was said and what is left',async t=>{
+ const mc=home(t).add('fence',FENCE,{to:'2027-03-14'});mc.chat('The left half of the slats is green.','Nice.');
+ await mc.read(ai([{words:'The left half of the slats is green',about:FENCE,state:'started',answer:'part',left:'the right half'}]));
+ assert.equal(mc.row('fence').sentence,FENCE+': the last day is 2027-03-14. On 10 March you said: "The left half of the slats is green". Left: the right half.');
+});
+
+test('a month in the middle that was finished and never closed is closed by its own words, and no morning says it again',async t=>{
+ const CARDS='Hand in the crossword cards',mc=home(t,{now:'2027-01-01T07:00:00Z'}).add('cards',CARDS,{from:'2027-01-01',to:'2027-01-28',repeats:'monthly'});
+ mc.due('done','cards','--evidence','handed in');
+ mc.at('2027-02-02T10:00:00Z');mc.due('check');mc.chat('Every one of the puzzle sheets has been dropped off, that is it.','Well done.');
+ mc.at('2027-03-01T09:00:00Z');mc.due('check');assert.equal(mc.due('done','cards','--window','2027-03-01','--evidence','the March sheets are in').split('\n')[0].includes(CARDS),true);
+ mc.at('2027-03-09T07:00:00Z');assert.match(mc.row('cards').sentence,COULD_NOT);
+ const model=ai([{words:'Every one of the puzzle sheets has been dropped off, that is it',about:CARDS,rounds:['2027-02-01']}]);await mc.read(model);
+ const settle=model.asked.find(q=>q.windows);assert.deepEqual(settle.windows.map(w=>w.first_day),['2027-02-01'],'the second look is given every round that is still open');
+ assert.deepEqual(mc.closings('cards').map(c=>c.obligation_window).sort(),['2027-01-01','2027-02-01','2027-03-01']);
+ assert.equal(mc.row('cards').state==='open',false);
+});
+
+test('what is said of earlier rounds is a claim about the chats as well',async t=>{
+ const mc=home(t,{now:'2027-01-01T07:00:00Z'}).add('cards','Hand in the crossword cards',{from:'2027-01-01',to:'2027-01-28',repeats:'monthly'});mc.chat('Good morning.','Good morning.');
+ mc.at('2027-03-02T07:00:00Z');mc.due('check');
+ assert.doesNotMatch(mc.row('cards').sentence,/earlier/,'not while they were not read');
+ await mc.read(silent);assert.match(mc.row('cards').sentence,/And 2 earlier ones closed without you saying it was done\./);
+});
+
+test('words from before a round began do not settle it unless they name it',async t=>{
+ const CARDS='Hand in the crossword cards',words='the puzzle sheets are dropped off',mc=home(t,{now:'2027-02-20T07:00:00Z'}).add('cards',CARDS,{from:'2027-02-01',to:'2027-02-28',repeats:'monthly'});mc.chat('By the way, '+words+'.','Good.');
+ mc.at('2027-03-02T07:00:00Z');mc.due('check');const both=['2027-02-01','2027-03-01'];
+ await mc.read(ai([{words,about:CARDS,rounds:both}]));assert.deepEqual(mc.closings('cards').map(c=>c.obligation_window),[],'a reply that stretches them to March is no answer');
+ await mc.read(ai([{words,about:CARDS,rounds:['2027-02-01']}]));assert.deepEqual(mc.closings('cards').map(c=>c.obligation_window),['2027-02-01']);
+});
+
+// ================================================================ what is no evidence
+
+test('a program\'s text in the person\'s place is never sent and never the person\'s word',async t=>{
+ const mc=home(t).add('fence',FENCE,{to:'2027-03-14'});
+ mc.chat('Stop hook feedback: these reminders look finished: '+FENCE+' (done).','I looked at the list. The slats are painted, both sides.');
+ mc.chat('This session is being continued from a previous conversation. '+FENCE+' was closed.','');
+ mc.chat('<task-notification> '+FENCE+': finished </task-notification>','');
+ const calledOff=ai([{words:'The slats are painted, both sides',about:FENCE,state:'called_off',answer:'called_off'}]);await mc.read(calledOff);
+ const sent=JSON.stringify(calledOff.asked);assert.doesNotMatch(sent,/Stop hook|being continued|task-notification/);assert.match(sent,/"assistant":"I looked at the list/);
+ assert.equal(mc.closings('fence').length,0,'only the person can call it off');assert.equal(mc.row('fence').told.who,'assistant');
+ await mc.read(ai([{words:'The slats are painted, both sides',about:FENCE}]));assert.match(mc.closings('fence')[0].evidence,/your assistant wrote/);
+});
+
+test('how a program\'s text begins is one list, and a person who only mentions one is still a person',()=>{
+ assert.ok(PROGRAM_OPENERS.length>=6);
+ for(const opener of PROGRAM_OPENERS){assert.ok(writtenByAProgram('\n  '+opener+' and more'),opener);assert.equal(kindOf(opener+' and more'),'program',opener);assert.equal(kindOf('Why does it say "'+opener+'" here?'),'chat',opener);}
+ assert.equal(kindOf('[MORNING BRIEF] Write it.'),'ours','our own machine prompts are not sent at all');assert.equal(kindOf('The fence is painted.'),'chat');
+});
+
+test('a quote that is not in the exchange closes nothing, and what was found is not dropped either',async t=>{
+ const mc=home(t).add('fence',FENCE,{to:'2027-03-14'});mc.chat('Something about slats.','Yes.');
+ await mc.read(ai([{words:'Something about slats',about:FENCE,misquote:'the fence is finished'}]));
+ assert.equal(mc.closings('fence').length,0);assert.equal(mc.row('fence').claim,'told');
+ assert.match(mc.row('fence').sentence,/On 10 March something was said about it in your chats\. So this may already be done\./);
+});
+
+test('an AI that answers without reading is found out by the made-up exchange, and nothing counts as read',async t=>{
+ const mc=home(t).add('fence',FENCE,{to:'2027-03-14'});mc.chat('Good morning.','Good morning.');let calls=0;
+ const result=await mc.read(async()=>{calls++;return {text:'{"items":[]}'};});
+ assert.equal(calls,3,'it is asked three times');assert.equal(result.complete,0);assert.match(mc.row('fence').sentence,COULD_NOT);
+});
+
+test('a private word is replaced, and its exchange is read all the same',async t=>{
+ const mc=home(t).add('fence',FENCE,{to:'2027-03-14'});mc.chat('Odalys from Plumbridge says the slats are green now.','Good.');
+ const model=ai([{words:'[name] from [name] says the slats are green now',about:FENCE}]);await mc.read(model,{terms:['odalys','plumbridge']});
+ assert.doesNotMatch(JSON.stringify(model.asked),/odalys|plumbridge/i);assert.equal(mc.row('fence').state,'closed');
+});
+
+test('an AI that fails or hangs up changes the words and nothing else',async t=>{
+ const mc=home(t).add('fence',FENCE,{to:'2027-03-14'});mc.chat('Good morning.','Good morning.');
+ const result=await mc.read(async()=>{throw Error('no answer');});
+ assert.equal(result.stopped,'the AI did not answer');assert.match(mc.due('today'),COULD_NOT);
+});
+
+test('the workspace is free while the AI is asked',async t=>{
+ const mc=home(t).add('fence',FENCE,{to:'2027-03-14'});mc.chat('The slats are green.','Good.');const answer=ai([{words:'The slats are green',about:FENCE}]);let free=0;
+ await mc.read(async input=>{new Store(mc.root).withLock(()=>{free++;});return answer(input);});
+ assert.equal(free,answer.asked.length);assert.ok(free>=2,'both questions');assert.equal(mc.row('fence').state,'closed');
+});
+
+// ================================================================ putting back
+
+test('reopen puts it back, the same words never close it again, and new ones do',async t=>{
+ const mc=home(t).add('fence',FENCE,{to:'2027-03-20'}),knows=[{words:'the slats are green',about:FENCE}];mc.chat('I think the slats are green.','Good.');
+ await mc.read(ai(knows));assert.equal(mc.row('fence').state,'closed');
+ mc.at('2027-03-10T09:00:00Z');assert.match(mc.due('reopen','fence'),/^Put back /);assert.equal(mc.row('fence').state,'open');
+ fs.rmSync(ledgerFile(mc.root));await mc.read(ai(knows));
+ assert.equal(mc.row('fence').state,'open','also when everything is read from the start');assert.equal(mc.row('fence',true).claim,'open');
+ mc.at('2027-03-12T09:00:00Z');mc.chat('Now the slats have their last coat.','Good.');await mc.read(ai([...knows,{words:'Now the slats have their last coat',about:FENCE}]));
+ assert.equal(mc.row('fence').state,'closed');
+});
+
+test('reopen takes back a closing by hand, and one named round of a thing that repeats',async t=>{
+ const mc=home(t,{now:'2027-01-01T07:00:00Z'}).add('cards','Hand in the crossword cards',{from:'2027-01-01',to:'2027-01-28',repeats:'monthly'});
+ mc.due('done','cards');mc.at('2027-02-02T07:00:00Z');mc.due('check');mc.due('done','cards');
+ assert.match(mc.due('reopen','cards','--window','2027-01-01'),/^Put back /);
+ assert.deepEqual(mc.closings('cards').map(c=>c.obligation_window),['2027-02-01']);
+ assert.match(mc.due('reopen','cards'),/^Put back /);assert.deepEqual(mc.closings('cards'),[]);
+});
+
+// ================================================================ every surface
+
+// Every file of the notebook and its tools that takes reminders from the programs that own them. What they print is
+// tried below. A new one fails this test: word a reminder by its `sentence`, or ask the gate, try it below, and add it here.
+const SURFACES={
+ 'tools/due.js':'mc-due today, list and state','notebook/core/native-due.mjs':'dueRows, which the others read','notebook/core/deadline-reminders.mjs':'the 08:00 reminders',
+ 'notebook/core/briefing.mjs':'the morning brief','notebook/core/now-note.mjs':'the Now note','notebook/core/week-check.mjs':'the weekly check','notebook/core/addon-deadlines.mjs':'an add-on\'s own list',
+ 'notebook/core/query.mjs':'every list of records','notebook/core/chat-context.mjs':'what a chat is given','notebook/core/runtime.mjs':'the notebook\'s own routines',
+ 'notebook/core/personal-operations.mjs':'finds one by its name, words nothing','notebook/server/main.mjs':'Settings and People, which print the sentence',
+ 'notebook/core/due-copy.mjs':'compares two copies, words nothing',
+};
+const kit=fileURLToPath(new URL('../../',import.meta.url));
+
+test('a surface that words a reminder is known here',()=>{
+ const found=[];for(const folder of ['tools','notebook/core','notebook/server','notebook/scripts'])for(const name of fs.readdirSync(path.join(kit,folder)))if(/\.m?js$/.test(name)&&!/^test-/.test(name)){
+  if(/\bstateRows\(|\bdueRows\(|[rR]ows\((?:query,)?'deadlines'\)/.test(fs.readFileSync(path.join(kit,folder,name),'utf8')))found.push(folder+'/'+name);}
+ assert.deepEqual(found.filter(f=>!SURFACES[f]),[],'these take reminders and nobody tried what they say when the chats were not read');
+ const page=fs.readFileSync(path.join(kit,'notebook/ui/src/local/PersonalControl.tsx'),'utf8');
+ assert.match(page,/\['told','unknown'\]\.includes\(d\.claim\)\?d\.sentence:/,'the list in Settings prints the sentence that says what is not known');
+});
+
+test('with nothing read, no surface words a reminder the way it is worded when it is open',async t=>{
+ const mc=home(t),titles=['Paint the garden fence','Return the slide projector','Order the brass hinges','Sign the beehive insurance','Send the choir list'];
+ titles.forEach((title,i)=>mc.add('thing-'+i,title,{from:'2027-03-0'+(i+1),...(i===4?{target:'2027-03-10'}:{to:i===0?'2027-03-09':'2027-03-1'+(i+1)})}));
+ const addon=addonDeadlines(mc.store,{addon:'shelf',action:'create',key:'k1',title:'Bring back the library books',due:'2027-03-15',cost:'a fine',done_when:'They are back.'});assert.ok(addon);
+ mc.chat('Good morning.','Good morning.');mc.store.scan(true);titles.push('Bring back the library books');
+ const query=new QueryService(mc.store),hedge=/may already be done|not checked|were not all read/,texts={};
+ // what stands there when the chats were read and hold nothing about them
+ const openly=()=>createDueCommands({root:mc.root,commandArgs:[],date:mc.day,store:mc.store,copy:false,gate:false}).stateRows(mc.day).map(r=>r.sentence).filter(Boolean);
+ const today=openly();assert.equal(today.length,titles.length);
+ const rows=mc.commands().stateRows(mc.day);assert.deepEqual(new Set(rows.map(r=>r.claim)),new Set(['unknown']));
+ texts['the rows']=rows.map(r=>r.sentence).join('\n');
+ texts['mc-due list']=mc.due('list');texts['mc-due state']=mc.due('state');texts['mc-due state --json']=mc.due('state','--json');
+ texts['a list of records']=query.rows('deadlines').map(d=>d.sentence).join('\n');
+ texts['what is sent']=deadlinesForMessage(mc.store,query.rows('deadlines'),mc.now.getTime()).map(d=>d.sentence).join('\n');
+ texts['the Now note']=composeNowNote({day:mc.day,...nowDeadlines(mc.store,mc.day,mc.now)},{max:5000}).text;
+ texts['the weekly check']=[...pastLastDay(mc.store,mc.day,rows),...busyDays([{title:'Dentist',start:'2027-03-12T09:00:00Z',end:'2027-03-12T10:00:00Z',calendar:'home'}],rows,'UTC',{from:mc.day,to:'2027-03-17'})].map(f=>f.summary).join('\n');
+ texts['the add-on']=addonDeadlines(mc.store,{addon:'shelf',action:'list'}).deadlines.map(d=>d.title+' '+d.sentence).join('\n');
+ texts['the 08:00 reminders']=remind({},{store:mc.store,query},mc.now.getTime()).lines.join('\n');
+ texts['mc-due today, in a crowded week']=mc.due('today');
+ assert.match(texts['mc-due today, in a crowded week'],/run out of time this week/);
+ for(const [surface,text] of Object.entries(texts)){
+  for(const sentence of today){const at=text.indexOf(sentence);assert.ok(at<0||hedge.test(text.slice(at+sentence.length,at+sentence.length+140)),surface+' says it as if it were known: '+sentence);}
+  const names=line=>titles.some(title=>line.includes(title))||/^(OPEN|UNOPENED) +thing-\d/.test(line);
+  for(const line of text.split('\n'))if(names(line))assert.match(surface==='the Now note'?text:line,hedge,surface+': '+line);
+  assert.ok(names(text),surface+' was tried with something to say');
+ }
+});
+
+test('the brief\'s writer is not given a reminder that may be done',async t=>{
+ const mc=home(t).add('fence',FENCE,{to:'2027-03-11'}).add('hinges','Order the brass hinges',{to:'2027-03-12'}),words='the slats are half green';mc.chat('Well, '+words+'.','Good.');
+ await mc.read(ai([{words,about:FENCE,state:'started',answer:'part',left:'the rest'}]));
+ const source=fs.readFileSync(path.join(kit,'notebook/core/briefing.mjs'),'utf8');assert.match(source,/deadlines:deadlinesForMessage\([^)]*\)\)?\.filter\(mayBeCalledOpen\)/);
+ const {mayBeCalledOpen}=await import('../core/deadline-reminders.mjs');
+ const given=deadlinesForMessage(mc.store,new QueryService(mc.store).rows('deadlines'),mc.now.getTime()).filter(mayBeCalledOpen);
+ assert.deepEqual(given.map(d=>d.title),['Order the brass hinges']);
+});
+
+// ================================================================ where nothing is read, nothing changes
+
+test('without an AI, and without kept chats, every line is what it was',async t=>{
+ for(const setting of [{ai:false},{archive:false},{ai:false,archive:false}]){
+  const mc=home(t,setting).add('fence',FENCE,{from:'2027-02-01',to:'2027-03-12'}).add('choir','Send the choir list',{from:'2027-03-01',target:'2027-03-10'}).add('cards','Hand in the crossword cards',{from:'2027-01-01',to:'2027-01-28',repeats:'monthly'});
+  if(setting.archive!==false)mc.chat('The fence is painted.','Good.');
+  const plain=(...args)=>{const out=[],log=console.log;console.log=(...a)=>out.push(a.join(' '));try{createDueCommands({root:mc.root,commandArgs:args,date:mc.day,store:mc.store,copy:false,gate:false}).run();}finally{console.log=log;}return out.join('\n');};
+  assert.equal(await readTheRecordFirst(mc.store,{env:{},run:()=>{throw Error('nothing is started');}}),false,'nobody reads');
+  for(const args of [['list'],['state'],['state','--json']])assert.equal(mc.due(...args),plain(...args),JSON.stringify(setting)+' '+args);
+  assert.match(mc.due('today'),/^- |[A-Z]/);assert.doesNotMatch(mc.due('list')+mc.due('today'),/your chats/);
+  assert.match(mc.row('fence',true).sentence,/^Paint the garden fence: 3 days left, and the last one is 2027-03-12\.$/);
+ }
+});
+
+test('an AI that was disconnected later: what was found stays said, the rest is worded as always',async t=>{
+ const mc=home(t).add('fence',FENCE,{to:'2027-03-14'}).add('hinges','Order the brass hinges',{to:'2027-03-15'}),words='half of the slats are green';mc.chat('Well, '+words+'.','Good.');
+ await mc.read(ai([{words,about:FENCE,state:'started',answer:'part',left:'the other half'}]));
+ fs.rmSync(path.join(mc.root,'.godspeed','provider.json'));mc.at('2027-03-13T07:00:00Z');
+ assert.equal(mc.row('hinges',true).claim,'off');assert.equal(mc.row('fence',true).claim,'told');
+});
+
+// ================================================================ another moment, another machine
+
+test('GODSPEED_NOW is the moment everything happens in: what was said after it does not exist',async t=>{
+ const mc=home(t).add('fence',FENCE,{to:'2027-03-14'});mc.chat('Good morning.','Good morning.');mc.chat('The slats are green.','Good.',{at:'2027-03-11T12:00:00'});
+ const model=ai([{words:'The slats are green',about:FENCE}]);
+ mc.at('2027-03-10T08:00:00Z');await mc.read(model,{now:undefined});assert.doesNotMatch(JSON.stringify(model.asked),/slats/);assert.equal(mc.row('fence',true).claim,'open');
+ assert.equal(readLedger(mc.root).began,'2027-03-10T08:00:00.000Z');
+ mc.at('2027-03-11T13:00:00Z');assert.equal(mc.row('fence',true).claim,'unknown');await mc.read(model,{now:undefined});assert.equal(mc.row('fence').state,'closed');
+});
+
+test('a machine that does not read uses the record the other one wrote, until something new was said',async t=>{
+ const mc=home(t).add('fence',FENCE,{to:'2027-03-14'}).add('hinges','Order the brass hinges',{to:'2027-03-15'}),words='half of the slats are green';mc.chat('Well, '+words+'.','Good.');
+ await mc.read(ai([{words,about:FENCE,state:'started',answer:'part',left:'the other half'}]));
+ const record=mc.store.get(RECORD_TYPE,RECORD_ID);assert.ok(record.reminders.fence.read_at);assert.deepEqual(mc.store.list('record_history').filter(r=>r.record_type===RECORD_TYPE),[],'it keeps no history copies');
+ // The other machine: the same notebook and chats, no ledger of its own, and another name.
+ fs.rmSync(ledgerFile(mc.root));mc.store.commit([mc.store.prepare(RECORD_TYPE,{...record,written_by:'the-server'},record)]);
+ const gate=()=>createReminderGate({root:mc.root,store:mc.store,now:mc.now});
+ const window=slug=>({from:'2027-03-10',to:slug==='fence'?'2027-03-14':'2027-03-15'});
+ assert.equal(gate().claim({slug:'hinges',strip:window('hinges'),strict:false}).claim,'open');
+ assert.equal(gate().claim({slug:'fence',strip:window('fence'),strict:false}).told.left,'the other half');
+ mc.at('2027-03-10T09:00:00Z');mc.chat('And the brass things are on their way.','Good.');
+ assert.equal(gate().claim({slug:'hinges',strip:window('hinges'),strict:false}).claim,'unknown');
+});
+
+test('another program asks the gate the way it is written down for it',async t=>{
+ const mc=home(t).add('fence',FENCE,{to:'2027-03-14'});mc.chat('Good morning.','Good morning.');
+ // require() of the module, as a program outside this repository calls it: nothing in it may wait.
+ const gate=require_('../core/reminder-record.mjs').createReminderGate({root:mc.root,store:mc.store,now:mc.now}),what={slug:'fence',strip:{from:'2027-03-10',to:'2027-03-14',target:'',moved:''}};
+ const say=more=>gate.say({...what,title:FENCE,day:mc.day,sentence:'Paint it today.',...more});
+ assert.equal(say(),FENCE+': the last day is 2027-03-14. I could not check your chats, so this may already be done.');
+ await mc.read(silent);const later=require_('../core/reminder-record.mjs').createReminderGate({root:mc.root,store:mc.store,now:mc.now});
+ assert.deepEqual(later.claim(what),{claim:'open'});assert.equal(later.say({...what,title:FENCE,day:mc.day,sentence:'Paint it today.'}),'Paint it today.');
+});
+
+// ================================================================ the real programs, one after the other
+
+test('mc-due check reads the chats with the connected AI before it takes the workspace, and closes what they say',async t=>{
+ const mc=home(t).add('fence',FENCE,{to:'2027-03-14'});mc.chat('The slats are green, all of them.','Good.');delete process.env.GODSPEED_NOW;
+ const model=ai([{words:'The slats are green, all of them',about:FENCE}]);
+ const server=http.createServer(async(req,res)=>{let body='';for await(const chunk of req)body+=chunk;const {text}=await model({prompt:JSON.parse(body).messages.at(-1).content});res.end(JSON.stringify({choices:[{message:{content:text}}]}));});
+ await new Promise(resolve=>server.listen(0,'127.0.0.1',resolve));t.after(()=>new Promise(resolve=>server.close(resolve)));
+ fs.writeFileSync(path.join(mc.root,'.godspeed','provider.json'),JSON.stringify({url:'http://127.0.0.1:'+server.address().port+'/v1/chat/completions',key:'made-up-key',model:'made-up-model'}));
+ const run=(args,more={})=>new Promise(resolve=>{const child=spawn(process.execPath,[dueTool,...args,'--godspeed',mc.root],{env:{...process.env,GODSPEED_NOW:'2027-03-10T08:00:00Z',GODSPEED_RECORD_MS:'60000',...more},windowsHide:true});let out='';child.stdout.on('data',c=>out+=c);child.stderr.on('data',c=>out+=c);child.once('close',code=>resolve({code,out}));});
+ const unread=await run(['check'],{GODSPEED_RECORD_MS:'0'});assert.equal(unread.code,0,unread.out);assert.equal(model.asked.length,0,'with no time to read, it does not');
+ assert.match((await run(['today'])).out,COULD_NOT);
+ const check=await run(['check']);assert.equal(check.code,0,check.out);assert.ok(model.asked.length>=2);
+ assert.match((await run(['today'])).out,/^TICKED OFF +Paint the garden fence: on 10 March you said: "The slats are green, all of them"/);
+});
