@@ -30,6 +30,22 @@ Version 2 is the current edition. The install lines on this page install the cur
 
 Godspeed carries the Workouts add-on. With Hevy Pro, open **Settings** > **Workouts from Hevy**, make a Hevy developer key, and connect it there. The key stays in the add-on's private state; Settings shows the imported-row count and last run, and the one hourly **Workouts from Hevy** routine appears under **Settings** > **Routines**. When taking over a standalone add-on schedule, Godspeed first proves the carried routine can import; if setup fails, Settings names the safe reason and retry time while the existing schedule stays in place. If retiring that schedule fails after the proof, the carried routine keeps running and Settings reports the removal retry. Disconnect stops that routine while keeping the tracker and its rows.
 
+## New in 2.0.13
+
+What is done is never called open again. If you come from 2.0.3, what stands under 2.0.9, 2.0.8, 2.0.5 and 2.0.4 below is new for you too.
+
+- Before a message, a screen or a chat says that a reminder is still to do, Godspeed reads what you and your assistants wrote since that reminder began. When the words show that it is done, it closes the reminder, says so once and shows you the words.
+- It closes a reminder only when your words are about this very thing. When you cancelled one membership and the reminder is about another, or the words do not say which one, nothing is closed: the message tells you what you said and when, and you decide.
+- When a part is done, or you are waiting for somebody, the message says that instead of "still to do".
+- When Godspeed could not read everything, it says "I could not check", and never that something is still to do. When the chats of one of your computers stopped arriving, it names the computer.
+- Was something closed by mistake? Say so, and the reminder is back and stays open until you close it.
+- Your chats reach your mission control every hour instead of once a day.
+- Every word of a chat is kept: what you typed or pasted, and everything the assistant showed you. Before, answers after a finished background task, messages with a pasted text or an open file, and every second "Yes, please" were missing. The first run after the update fills in what the assistants on your computer still have.
+
+For this, Godspeed asks the AI you connected some short questions each day. The first time it asks more, because it reads back to the day each reminder began. Without a connected AI nothing is read, and reminders work as before.
+
+What you finish without a word in any chat, Godspeed cannot know. One sentence to it is enough ("the tax return is done").
+
 ## New in 2.0.9
 
 Repairs, and nothing new to learn. If you come from 2.0.3, what stands under 2.0.8, 2.0.5 and 2.0.4 below is new for you too.
