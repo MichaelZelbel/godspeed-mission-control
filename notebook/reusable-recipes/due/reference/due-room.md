@@ -152,7 +152,7 @@ likeliest reason is that you did it and forgot to say so. The full list keeps sh
 People finish things while they talk to an assistant, and nobody writes the closing. So before your
 mission control calls something open, it reads what your chats say about it: every exchange with any
 of your assistants since the reminder began, your words and the answers, whatever words were used.
-Your own AI does the reading, and then one of four things is said:
+Your own AI does the reading, and then this is said:
 
 - **Nothing in your chats says otherwise:** the reminder, as always.
 - **It was done, or you called it off:** it is closed with your words as its evidence, and the next
@@ -162,11 +162,17 @@ Your own AI does the reading, and then one of four things is said:
   that waits for an answer from somebody else is mentioned at most once a week.
 - **Your chats could not be read this time** (the AI did not answer, or your daily spending limit was
   reached): the reminder says so, because it may already be done.
+- **The chats from one of your computers stopped arriving** (it is off, or what collects them there
+  fails): every message says so once, for example `The chats from laptop last arrived on Friday, 18:00.
+  What you finished there since then is not known here.`
 
-`mc-due check` does the reading, for at most two and a half minutes, and the note your assistants read
+`mc-due check` does the reading, for at most two and a half minutes, after it has this computer
+file your latest chats, and the note your assistants read
 first does the long part at night. What was read is remembered, so the next reading costs only what is
 new. Without an AI connected, or without kept chats, nothing of this happens and nothing is said about
-it. Nothing is ever closed without a sentence that stands word for word in one of your chats.
+it. Nothing is ever closed without a sentence that stands word for word in one of your chats. With a
+private word in the reminder or in that sentence (`~/.godspeed/redact.txt`), two different things can look
+the same to your AI, so then you are told what you said and you close it yourself.
 
 ## Your keys are already among them
 

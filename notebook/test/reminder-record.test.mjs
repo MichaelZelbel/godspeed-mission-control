@@ -403,7 +403,7 @@ test('the brief asks again about every date said earlier that day, and never rep
  mc.at('2027-03-10T15:00:00Z');mc.chat('And the singers have their names on paper.','Good.');await mc.read(ai([...mc.knows,{words:'And the singers have their names on paper',about:'Send the choir list'}]));
  const later=savedBriefToday(mc.store,mc.now).note.content;assert.doesNotMatch(later,/choir/);assert.ok(later.includes(HALF)&&later.includes('One made-up step'),later);
  mc.at('2027-03-11T09:00:00Z');await mc.read(silent);await mc.brief(()=>'Another made-up step is ready for you today.\n\nNext: walk 30 minutes after lunch.');
- assert.match(mc.given.previous.at(-1).content,/One made-up step/);assert.doesNotMatch(JSON.stringify(mc.given.previous),/hinges|choir|fence/i);
+ assert.match(mc.given.previous.at(-1).content,/One made-up step/);assert.doesNotMatch(JSON.stringify([mc.given.previous,mc.given.day_notes]),/hinges|choir|fence/i);
 });
 
 test('what the chats closed counts as said only after the note that says it is saved',async t=>{

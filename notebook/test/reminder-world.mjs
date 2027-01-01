@@ -203,7 +203,7 @@ class World{
  }
  // ---- the AI: right, unless `fails` picks something else for this call
  ai(fails){
-  const bad=()=>this.r.odds(fails)?this.r.pick(['throws','garbage','empty','no probe','wrong quote','half','wrong round']):'';
+  const bad=()=>this.r.odds(fails)?this.r.pick(['throws','garbage','empty','no probe','wrong quote','half','wrong round','wrong round','wrong round']):'';
   return async({system,prompt})=>{
    const asked=JSON.parse(prompt),bug=bad();if(this.store.holding)throw Error('The AI was asked while the workspace was held');
    if(bug==='throws')throw Error('no answer');if(bug==='garbage')return {text:'I am sorry, I cannot {help}'};
