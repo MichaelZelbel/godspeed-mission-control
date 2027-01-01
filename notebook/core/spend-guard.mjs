@@ -23,7 +23,9 @@ export function spendGuardKeys({state,hermesHome}={}){
    const key=envValue(env,'OPENROUTER_API_KEY')||unquote(readConfigValue(config,['model','api_key']));if(key)keys.push(key);
   }
   for(const entry of fallbackEntries(config).filter(entry=>entry.provider==='openrouter')){
-   const key=entry.api_key||envValue(env,entry.key_env);if(key)keys.push(key);
+   // Hermes' own order (resolve_entry_api_key): the entry's key, then the variable it names if that holds a value,
+   // then the standard OPENROUTER_API_KEY. An entry may name no key at all (the Telegram route can write one).
+   const key=entry.api_key||(entry.key_env&&envValue(env,entry.key_env))||envValue(env,'OPENROUTER_API_KEY');if(key)keys.push(key);
   }
  }
  return [...new Set(keys)];
