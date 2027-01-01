@@ -5,8 +5,9 @@
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import {createHash} from 'node:crypto';
 import {hash} from './records/store.mjs';
-import {MACHINE_BANNER,writtenByAProgram} from '../../tools/prompt-machine-openers.mjs';
+import {personsWords} from '../../tools/prompt-machine-openers.mjs';
 
 const field=value=>typeof value==='string'?value:'';
 const folderOf=root=>path.join(root,'prompts','archive');
@@ -14,8 +15,8 @@ const filesIn=folder=>{try{return fs.readdirSync(folder).filter(n=>/^[^.][^/]*\.
 // The archive writes `at` as UTC with no zone mark (2026-12-01T23:30:00): read it as UTC, never as this machine's time.
 export const instant=at=>Date.parse(/(?:Z|[+-]\d\d:?\d\d)$/i.test(String(at))?at:at+'Z');
 
-// The rows of one file. `place` says where the exchange was held (machine, tool, project), so the
-// exchanges before and after it in the same conversation can be found.
+// The rows of one file. `said` is what of `text` the person wrote themselves. `place` says where the exchange was
+// held (machine, tool, project), so the exchanges before and after it in the same conversation can be found.
 function rowsOf(folder,name){
  let text='';try{text=fs.readFileSync(path.join(folder,name),'utf8').replace(/^\uFEFF/,'');}catch{return [];}
  const rows=[];let line=0;
@@ -27,7 +28,7 @@ function rowsOf(folder,name){
   const question=field(item.text),answer=field(item.answer);
   if(!question.trim()&&!answer.trim())continue;
   const id=typeof item.id==='string'&&/^[\w-]{1,64}$/.test(item.id)?item.id:hash([name,line,item.at,question]).slice(0,32);
-  rows.push({id,at:field(item.at),text:question,answer,place:[item.machine,item.tool,item.project].map(field).join('|')});
+  rows.push({id,at:field(item.at),text:question,said:personsWords(question),answer,machine:field(item.machine),place:[item.machine,item.tool,item.project].map(field).join('|')});
  }
  return rows;
 }
@@ -35,13 +36,11 @@ const lastWins=lists=>{const rows=new Map();for(const list of lists)for(const ro
 // Every row of the archive, the later line of the same id winning (as past-chats.mjs does).
 export function archiveRows(root){const folder=folderOf(root);return lastWins(filesIn(folder).map(name=>rowsOf(folder,name)));}
 
-// WHAT A ROW HAS IN IT, WITHOUT ITS TEXT: its id, its time, and how long both sides are. An answer
-// that is added later changes the mark, so "was this row read?" can be asked of marks alone.
-// kind: 'ours' is one of our own machine prompts (never sent to an AI), 'program' a text an
-// assistant's own program wrote in the person's place (only its answer is anybody's words), 'chat'
-// everything else.
-export const kindOf=text=>MACHINE_BANNER.test(text.trim())?'ours':writtenByAProgram(text)?'program':'chat';
-export const markOf=row=>({id:row.id,at:instant(row.at),text:row.text.length,answer:row.answer.length,kind:kindOf(row.text)});
+// WHAT A ROW HAS IN IT, WITHOUT ITS TEXT: its id, its time, a print of what the person and the assistant said, and
+// how long both are. An answer that is added or corrected later changes the print, so "was this row read?" can be
+// asked of marks alone; the lengths only say how it is cut into parts.
+const printOf=row=>createHash('sha1').update(row.said).update('\0').update(row.answer).digest('hex').slice(0,10);
+export const markOf=row=>({id:row.id,at:instant(row.at),machine:row.machine,print:printOf(row),said:row.said.length,answer:row.answer.length});
 // The archive can be some 90 MB, so a process reads each file once, and again only when it changed. While nothing
 // changed the very same list comes back.
 const SEEN=new Map();

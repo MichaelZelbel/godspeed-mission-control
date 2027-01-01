@@ -9,8 +9,8 @@
 //   not read, the text says so.
 //
 // THREE PARTS, in this order below:
-//   1. What was read. Every exchange of the prompt archive has a mark (its id and how long both sides
-//      are). The ledger, .godspeed/reminder-record.json on this machine, keeps blocks of marks and for
+//   1. What was read. Every exchange of the prompt archive has a mark (its id and a print of what both
+//      sides said). The ledger, .godspeed/reminder-record.json on this machine, keeps blocks of marks and for
 //      each block the reminders it was read for. What is not in there was not read, whatever its date.
 //   2. The reading (readReminderRecord). Nothing is found by searching, because searching misses: each
 //      block goes to the AI whole, with a made-up probe in it that shows whether it was really read.
@@ -101,15 +101,13 @@ function subjectsOf(store){
   get:slug=>{const o=keep.parseFile(slug);return o?reminderSubject(o,keep.reopened(slug)):null;}};
 }
 
-// The pieces of one exchange that are read, by the lengths in its mark alone. None for our own machine
-// prompts; only the answer when a program wrote the text.
+// The pieces of one exchange that are read, by its mark alone: what the person said and what was answered.
 const parts=(length,[whole,size])=>!length?0:length<=whole?1:Math.ceil(length/size);
 function segmentsOf(mark){
- if(mark.kind==='ours')return [];
- const person=parts(mark.kind==='program'?0:mark.text,PERSON_PART),answer=parts(mark.answer,ANSWER_PART),of=Math.max(person,answer);
- const name=mark.id+':'+mark.text+(mark.kind==='program'?'p':'')+':'+mark.answer;
+ const person=parts(mark.said,PERSON_PART),answer=parts(mark.answer,ANSWER_PART),of=Math.max(person,answer);
+ const name=mark.id+':'+mark.print;
  return Array.from({length:of},(_,k)=>({key:name+(of>1?':'+(k+1)+'/'+of:''),k,of,person,answer,
-  size:(k<person?mark.text/person:0)+(k<answer?mark.answer/answer:0)+(k?OVERLAP*2:0)}));
+  size:(k<person?mark.said/person:0)+(k<answer?mark.answer/answer:0)+(k?OVERLAP*2:0)}));
 }
 
 const emptyLedger=()=>({version:1,began:'',ai:true,next:1,blocks:[],reminders:{}});
@@ -202,7 +200,7 @@ function standing(entry,subject,from){
 const slice=(text,k,of)=>{const size=Math.ceil(text.length/of);return text.slice(Math.max(0,k*size-(k?OVERLAP:0)),(k+1)*size);};
 // One segment of an exchange as the AI gets it, with the private names taken out.
 function exchangeOf(row,segment,zone,clean){
- const at=instant(row.at),person=segment.person?clean(row.text):'',answer=clean(row.answer),{k,of}=segment;
+ const at=instant(row.at),person=clean(row.said),answer=clean(row.answer),{k,of}=segment;
  return {row:row.id,at:Number.isFinite(at)?at:null,day:dayAt(at,zone),...(of>1?{part:(k+1)+' of '+of+' of one long exchange',span:[k,segment.person,segment.answer]}:{}),
   ...(k&&person?{began:person.slice(0,200)}:{}),person:k<segment.person?slice(person,k,segment.person):'',assistant:k<segment.answer?slice(answer,k,segment.answer):''};
 }
@@ -239,7 +237,7 @@ function tidyBlocks(ledger,segment){
 // Everything found about one reminder with the talk around it: each exchange something was found in, and the two
 // before and the two after it in the same conversation. A long one keeps its beginning, its end and the passage
 // each thing was found in.
-function talkAround(items,rowOf,byPlace,kind,zone,clean){
+function talkAround(items,rowOf,byPlace,zone,clean){
  const take=new Map();
  for(const item of items){
   const row=rowOf.get(item.ex);if(!row)continue;
@@ -261,8 +259,8 @@ function talkAround(items,rowOf,byPlace,kind,zone,clean){
   return joined.map(([a,b])=>text.slice(a,b)).join(' ... ');
  };
  return all.sort((a,b)=>(instant(a.row.at)||0)-(instant(b.row.at)||0)).map(({row,about:found})=>{
-  const at=instant(row.at),type=kind.get(row.id),limit=found.length?Math.min(9000,ABOUT_CHARS/about/2):Math.min(1500,CONTEXT_CHARS/(all.length-about)/2);
-  return {row:row.id,at:Number.isFinite(at)?at:null,day:dayAt(at,zone),about:found.length>0,person:type==='chat'?shorten(clean(row.text),limit,found,'person'):'',assistant:type==='ours'?'':shorten(clean(row.answer),limit,found,'answer')};
+  const at=instant(row.at),limit=found.length?Math.min(9000,ABOUT_CHARS/about/2):Math.min(1500,CONTEXT_CHARS/(all.length-about)/2);
+  return {row:row.id,at:Number.isFinite(at)?at:null,day:dayAt(at,zone),about:found.length>0,person:shorten(clean(row.said),limit,found,'person'),assistant:shorten(clean(row.answer),limit,found,'answer')};
  }).filter(e=>e.person||e.assistant);
 }
 
@@ -286,7 +284,7 @@ export async function readReminderRecord({root,store,model,now=clockNow(),timezo
 async function readLocked({root,store,model,now,timezone:zone,rows,terms,maxCalls,deadline,concurrency,reminders,close,random,clock}){
  const clean=nameless(terms),began=now.toISOString();
  rows=rows.filter(row=>!notYet(instant(row.at),now));
- const marks=rows.map(markOf),kind=new Map(marks.map(m=>[m.id,m.kind])),rowOf=new Map(rows.map(r=>[r.id,r]));
+ const marks=rows.map(markOf),rowOf=new Map(rows.map(r=>[r.id,r]));
  const ledger=readLedger(root)||emptyLedger();ledger.ai=true;
  // ---- the reminders, each with its number in the ledger
  const everyone=reminders(),subjects=everyone.filter(takesPart),entryOf=s=>ledger.reminders[s.slug];
@@ -342,7 +340,7 @@ async function readLocked({root,store,model,now,timezone:zone,rows,terms,maxCall
   const entry=entryOf(s),question=s.slug+' '+entry.items.length;if(!room(until)||inVain.has(question))return;
   if(!byPlace){byPlace=new Map();for(const row of [...rows].sort((a,b)=>(instant(a.at)||0)-(instant(b.at)||0))){if(!byPlace.has(row.place))byPlace.set(row.place,[]);byPlace.get(row.place).push(row);}}
   const items=[...entry.items].sort((a,b)=>(b.at??Infinity)-(a.at??Infinity)).slice(0,ITEMS_SHOWN),covered=items.map(i=>i.id);
-  const exchanges=talkAround(items,rowOf,byPlace,kind,zone,clean);if(!exchanges.length)return;
+  const exchanges=talkAround(items,rowOf,byPlace,zone,clean);if(!exchanges.length)return;
   const windows=s.windows.slice(-WINDOWS_ASKED).map(w=>{const back=putBack(s,w.from);return {...w,...(Number.isFinite(back.at)?{reopened:{at:back.at,day:dayAt(back.at,zone)}}:{})};});
   const settled=await ask(options=>settleRequest({subject:{...s,title:clean(s.title),doneWhen:clean(s.doneWhen)},windows,exchanges,...options}),checkSettled,until);
   if(!settled.ok){if(settled.useless)inVain.add(question);return;}
@@ -353,11 +351,12 @@ async function readLocked({root,store,model,now,timezone:zone,rows,terms,maxCall
  const began_=clock(),most=began_+(deadline-began_)*0.7;
  await readBlocks(most);await lookAgain(deadline);await readBlocks(deadline);await lookAgain(deadline);
 
- // ---- what the record settles is closed, each with its quote, and only when nothing said since is still unread
- const unread=unreadIn(ledger,marks),closings=[];
+ // ---- what the record settles is closed, each with its quote, and only when nothing said since is still unread. With a
+ // name taken out of the question or the quote, two different things can look the same, so that is told and not closed.
+ const unread=unreadIn(ledger,marks),closings=[],named=text=>clean(text)!==text||text.includes('[name]');
  for(const s of subjects)for(const w of s.windows){
   const what=standing(entryOf(s),s,w.from);
-  if(!what||!s.closable||!['finished','called_off'].includes(what.answer)||what.at===null)continue;
+  if(!what||!s.closable||[s.title,s.doneWhen,what.quote].some(named)||!['finished','called_off'].includes(what.answer)||what.at===null)continue;
   if(unread(entryOf(s).n,Math.max(what.at,startOf(s)))!==null)continue;
   closings.push({slug:s.slug,window:w.from,calledOff:what.answer==='called_off',drop:what.answer==='called_off'&&(!s.repeats||!!what.for_good),day:what.day,who:what.who,quote:what.quote,exchange:what.ex});
  }

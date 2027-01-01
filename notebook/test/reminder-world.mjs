@@ -2,7 +2,7 @@
 // one can, runs that are cut off, and time passing. test/reminder-record-property.test.mjs walks through thousands
 // of these and asks every surface after every step. Run by itself it walks through a range of them:
 //
-//   node notebook/test/reminder-world.mjs --from 1 --count 500 [--break probe|lengths|late|strict|crowd|...] [--trace]
+//   node notebook/test/reminder-world.mjs --from 1 --count 500 [--break probe|print|late|strict|crowd|...] [--trace]
 //
 // --break takes one guard out of the product's source as it is loaded (never in the product itself), to show
 // that the walk finds out. It prints one line of JSON: how many it walked, what it saw, and the first thing that
@@ -17,8 +17,10 @@ import {pathToFileURL} from 'node:url';
 export const GUARDS={
  // A reply that misses the made-up probe is no reading.
  probe:['core/reminder-questions.mjs',"if(!probeSeen)return refuse(","if(false)return refuse("],
- // An answer that is added later makes a new mark.
- lengths:['core/reminder-record.mjs',"const name=mark.id+':'+mark.text+(mark.kind==='program'?'p':'')+':'+mark.answer;","const name=mark.id;"],
+ // An answer that is added or corrected later makes a new mark, also one that is exactly as long as before.
+ print:['core/reminder-record.mjs',"const name=mark.id+':'+mark.print;","const name=mark.id+':'+mark.said+':'+mark.answer;"],
+ // What the person typed behind a program's text is read.
+ behind:['../tools/prompt-machine-openers.mjs',"if(!opener)return rest;","if(!opener)return rest;return '';"],
  // An exchange that was not read counts as unread whatever its date, also one that arrives days late.
  late:['core/reminder-record.mjs',"for(const mark of marks)for(const {key} of segmentsOf(mark)){","for(const mark of marks)if(!(mark.at<=Date.parse(ledger.began)))for(const {key} of segmentsOf(mark)){"],
  // A message wants a reading of the last hours and nothing unread since.
@@ -83,6 +85,10 @@ const DAY=86400000,iso=at=>new Date(at).toISOString(),dayOf=at=>iso(at).slice(0,
 const TITLES=['Paint the garden fence','Hand in the crossword prize form','Bring the kiln to the repair shop','Order the brass hinges','Send the choir list to Odette','Renew the harbour permit','Water the allotment of Bertil','Return the slide projector','Sign the beehive insurance','Book the ferry to Vlissing'];
 const A=['amber','quiet','seventh','crooked','paper','winter','copper','hollow','striped','velvet'],B=['otter','lantern','bucket','violin','ladder','pebble','saddle','turnip','compass','feather'];
 const FILLER='We also talked about the weather, the colour of the shutters and a recipe with lentils that nobody finished. ';
+// What a program writes before the person's own words, in the same message. (The last is one of our own headings.)
+const BEFORE=['Base directory for this skill: /home/skills/journal\n\n# Journal\nWrite down what is said.\n\nARGUMENTS: ','[System note: the turn before this was cut off [after 3 minutes]. The interrupted request was:]\n\n',
+ '# AGENTS.md instructions for home\n\n<INSTRUCTIONS>\nBe brief.\n</INSTRUCTIONS><environment_context>\n  <cwd>home</cwd>\n</environment_context>\n','<task-notification>\n<summary>A job has ended</summary>\n</task-notification>\n','[DONE] '];
+const STILL='I am still looking into it, one moment please. '.padEnd(140,'.');
 const HEDGE=/already be done|not checked|you said|your assistant wrote|You did your part|something was said about it/;
 
 // What a made-up sentence means, which only this world and its AI know. The sentence never names the reminder.
@@ -132,11 +138,11 @@ class World{
  }
  talk(){
   const m=this.r.pick(this.reminders),at=this.now-(this.r.odds(0.25)?this.r.int(6*DAY):0),words=this.r.odds(0.6)?this.phrase(m,at):null;
-  const row={id:'row-'+(this.rows.length+1),at:iso(at).slice(0,19),machine:this.r.pick(['desk','attic']),tool:'chat',project:'home',text:this.r.pick(['What is a good knot for a hammock?','Please sort these names.','Thanks, next question.']),answer:this.r.odds(0.7)?this.r.pick(['Here you are.','Sorted.','A bowline.']):''};
+  const row={id:'row-'+(this.rows.length+1),at:iso(at).slice(0,19),machine:this.r.pick(['desk','attic']),tool:'chat',project:'home',text:this.r.pick(['What is a good knot for a hammock?','Please sort these names.','Thanks, next question.']),answer:this.r.odds(0.7)?this.r.pick(['Here you are.','Sorted.','A bowline.',STILL]):''};
   const calledOff=words&&this.means.get(words).kind==='called_off';
   if(words){
    const long=this.r.odds(0.12)?FILLER.repeat(40+this.r.int(120)):'';
-   if(this.r.odds(0.5)||calledOff)row.text=(long+row.text+' By the way, '+words+'. '+long).trim();else row.answer=(long+'I looked: '+words+'. '+long).trim();
+   if(this.r.odds(0.5)||calledOff)row.text=(this.r.odds(0.3)?this.r.pick(BEFORE):'')+(long+row.text+' By the way, '+words+'. '+long).trim();else row.answer=(long+'I looked: '+words+'. '+long).trim();
   }else if(this.r.odds(0.2)){
    // A program wrote this into the person's place: it lists the reminder as finished, and nobody said so.
    row.text='Stop hook feedback: finished or closed: '+m.title;
@@ -146,9 +152,10 @@ class World{
   this.now+=1000*(1+this.r.int(90));
  }
  answerLater(){
-  const row=this.r.pick(this.rows.filter(r=>!r.answer));if(!row)return;
+  const row=this.r.pick(this.rows.filter(r=>!r.answer||r.answer===STILL));if(!row)return;
   const words=this.r.odds(0.7)?this.phrase(this.r.pick(this.reminders),Date.parse(row.at+'Z')):null;
-  row.answer=words&&this.means.get(words).kind!=='called_off'?'All right: '+words+'.':'All right.';this.write();
+  // A corrected answer is as long as the one that stood there.
+  row.answer=(words&&this.means.get(words).kind!=='called_off'?'All right: '+words+'.':'All right.').padEnd(row.answer.length,'.');this.write();
  }
  write(){for(const machine of ['desk','attic'])fs.writeFileSync(path.join(this.root,'prompts','archive',machine+'-2027-03.jsonl'),this.rows.filter(r=>r.machine===machine).map(r=>JSON.stringify(r)).join('\n')+'\n');}
  // ---- what the chats really say about one round now: the meaning of the last words about it since it was put back

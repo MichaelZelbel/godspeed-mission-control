@@ -18,8 +18,7 @@ import {chatContext} from '../core/chat-context.mjs';
 import {mcp} from '../server/mcp.mjs';
 import {notebookNoteText} from '../core/notebook-note.mjs';
 import {PROBES} from '../core/reminder-questions.mjs';
-import {kindOf} from '../core/prompt-archive.mjs';
-import {PROGRAM_OPENERS,writtenByAProgram} from '../../tools/prompt-machine-openers.mjs';
+import {PROGRAM_OPENERS,personsWords} from '../../tools/prompt-machine-openers.mjs';
 import {RECORD_ID,RECORD_TYPE,createReminderGate,ledgerFile,readLedger,readReminderRecord,readTheRecordFirst} from '../core/reminder-record.mjs';
 import {dueRows} from '../core/native-due.mjs';
 import {deadlinesForMessage,remind} from '../core/deadline-reminders.mjs';
@@ -191,10 +190,33 @@ test('a program\'s text in the person\'s place is never sent and never the perso
  await mc.read(ai([{words:'The slats are painted, both sides',about:FENCE}]));assert.match(mc.closings('fence')[0].evidence,/your assistant wrote/);
 });
 
-test('how a program\'s text begins is one list, and a person who only mentions one is still a person',()=>{
- assert.ok(PROGRAM_OPENERS.length>=6);
- for(const opener of PROGRAM_OPENERS){assert.ok(writtenByAProgram('\n  '+opener+' and more'),opener);assert.equal(kindOf(opener+' and more'),'program',opener);assert.equal(kindOf('Why does it say "'+opener+'" here?'),'chat',opener);}
- assert.equal(kindOf('[MORNING BRIEF] Write it.'),'ours','our own machine prompts are not sent at all');assert.equal(kindOf('The fence is painted.'),'chat');
+test('what the person wrote behind a program\'s text is found for each way such a text begins',()=>{
+ const skill='Base directory for this skill: /home/skills/journal\n\nSay it with "\nARGUMENTS: <what was typed>".\n\nARGUMENTS: ',note='[System note: cut off [after 3 minutes]. The interrupted request was:]\n\n',words='I painted the fence today.';
+ const agents='# AGENTS.md instructions for home\n\n<INSTRUCTIONS>\nBe brief.\n</INSTRUCTIONS>',where='<environment_context>\n<cwd>home</cwd>\n</environment_context>\n',ended='<task-notification>\n<summary>'+words+'</summary>\n</task-notification>';
+ const before={'Base directory for this skill:':[skill],'[System':[note],'# AGENTS.md instructions':[agents,agents+where],'<task-notification':[ended,ended+ended],'Stop hook feedback':[],'This session is being continued from a previous conversation':[]};
+ assert.deepEqual(PROGRAM_OPENERS.map(o=>o.begins).sort(),Object.keys(before).sort(),'a new one is tried here');
+ for(const [begins,texts] of Object.entries(before)){
+  for(const text of [...texts,...texts.map(text=>note+'\n  '+text)]){assert.equal(personsWords(text+words).trim(),words,text);assert.equal(personsWords(text).trim(),'',text);}
+  if(!texts.length)assert.equal(personsWords('\n  '+begins+': '+words),'');
+  assert.equal(personsWords('Why does it say "'+begins+'" here?'),'Why does it say "'+begins+'" here?');
+ }
+ assert.equal(personsWords('Base directory for this skill: /home/skills/journal\n\n'+words),'','nothing was typed after it');
+ for(const text of ['[System of pulleys: '+words,'[DONE] '+words])assert.equal(personsWords(text),text,'that is not how the program writes, so it is read');
+});
+
+test('the person\'s words behind a slash command, a system note or a heading close it like any others',async t=>{
+ for(const before of ['Base directory for this skill: /home/skills/journal\n\n# Journal\n\nARGUMENTS: ','[System note: the turn was cut off. The interrupted request was:]\n\n','[DONE] ']){
+  const mc=home(t).add('fence',FENCE,{to:'2027-03-14'});mc.chat(before+'The slats are green, all of them.','');
+  assert.equal(mc.row('fence',true).claim,'unknown');const model=ai([{words:'The slats are green, all of them',about:FENCE}]);await mc.read(model);
+  assert.match(mc.closings('fence')[0]?.evidence||'not closed',/you said: "The slats are green, all of them"/,before);assert.doesNotMatch(JSON.stringify(model.asked),/skills\/journal|System note/);
+ }
+});
+
+test('an answer corrected to one of the same length is read again',async t=>{
+ const mc=home(t).add('fence',FENCE,{to:'2027-03-14'}),model=ai([{words:'the slats are now done',about:FENCE}]);
+ mc.chat('How far are you?','As I see it, the slats are not done.',{id:'slats'});await mc.read(model);assert.equal(mc.row('fence',true).claim,'open');
+ mc.chat('How far are you?','As I see it, the slats are now done.',{id:'slats'});
+ assert.equal(mc.row('fence',true).claim,'unknown');await mc.read(model);assert.equal(mc.row('fence').state,'closed');
 });
 
 test('a quote that is not in the exchange closes nothing, and what was found is not dropped either',async t=>{
@@ -211,9 +233,18 @@ test('an AI that answers without reading is found out by the made-up exchange, a
 });
 
 test('a private word is replaced, and its exchange is read all the same',async t=>{
- const mc=home(t).add('fence',FENCE,{to:'2027-03-14'});mc.chat('Odalys from Plumbridge says the slats are green now.','Good.');
- const model=ai([{words:'[name] from [name] says the slats are green now',about:FENCE}]);await mc.read(model,{terms:['odalys','plumbridge']});
- assert.doesNotMatch(JSON.stringify(model.asked),/odalys|plumbridge/i);assert.equal(mc.row('fence').state,'closed');
+ const mc=home(t).add('fence',FENCE,{to:'2027-03-14'});mc.chat('Odalys from Plumbridge came by. The slats are green now.','Good.');
+ const model=ai([{words:'The slats are green now',about:FENCE}]);await mc.read(model,{terms:['odalys','plumbridge']});
+ const sent=JSON.stringify(model.asked);assert.match(sent,/\[name\] from \[name\] came by/);assert.doesNotMatch(sent,/odalys|plumbridge/i);assert.equal(mc.row('fence').state,'closed');
+});
+
+test('with a name taken out two things can look the same: it is told and never closed',async t=>{
+ const terms=['odalys','plumbridge'],words='the letter is in the post';
+ for(const [title,doneWhen,said] of [['Write to Odalys','It is sent.',words],['Write the letter','It is on its way to Plumbridge.',words],['Write the letter','It is sent.','the letter to Plumbridge is in the post']]){
+  const mc=home(t).add('letter',title,{to:'2027-03-14',doneWhen});mc.chat('By the way, '+said+'.','Good.');
+  const hide=text=>text.replace(/odalys|plumbridge/gi,'[name]');await mc.read(ai([{words:hide(said),about:hide(title)}]),{terms});
+  assert.deepEqual(mc.closings('letter'),[],title);assert.equal(mc.row('letter').sentence,title+': the last day is 2027-03-14. On 10 March you said: "'+hide(said)+'". So this may already be done.');
+ }
 });
 
 test('an AI that fails or hangs up changes the words and nothing else',async t=>{
