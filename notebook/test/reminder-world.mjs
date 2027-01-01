@@ -299,7 +299,7 @@ class World{
   this.collect();const must=this.mustSay();
   for(const s of this.surfaces()){
    const quiet=(s.whole.match(QUIET)||[]).length;if(quiet!==Number(must))wrong(s.from+(must?' says '+quiet+' times, not once, that the chats from the attic stopped arriving':' says that the chats from the attic stopped arriving, and they did not'),{text:s.text,attic:this.attic,now:iso(this.now)});
-   const hedged=HEDGE.test(s.text);this.seen[!hedged?'open':s.claim==='unknown'||/already be done|not checked/.test(s.text)&&!/said|wrote/.test(s.text)?'unknown':'told']++;if(must&&!hedged)this.seen.silent++;
+   const hedged=HEDGE.test(s.text)&&!/^OPEN /.test(s.text);this.seen[!hedged?'open':s.claim==='unknown'||/already be done|not checked/.test(s.text)&&!/said|wrote/.test(s.text)?'unknown':'told']++;if(must&&!hedged)this.seen.silent++;
    const truth=this.truth(s.slug,s.round);
    if(!hedged&&truth&&truth.kind!=='undone')wrong(s.from+' calls it open although the chats say otherwise',{text:s.text,round:s.round,truth});
    const before=s.text.match(/And (\d+) earlier one/);

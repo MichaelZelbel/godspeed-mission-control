@@ -170,8 +170,8 @@ the mistake in that answer. Then this is said:
   fails): every message says so once, for example `The chats from laptop last arrived on Friday, 18:00.
   What you finished there since then is not known here.`
 
-`mc-due check` does the reading, for at most two and a half minutes, after it has this computer
-file your latest chats, and the note your assistants read
+`mc-due check` takes at most two and a half minutes for this: it has this computer file your latest
+chats, and then it reads. The note your assistants read
 first does the long part at night. What was read is remembered, so the next reading costs only what is
 new. Without an AI connected, or without kept chats, nothing of this happens and nothing is said about
 it. Nothing is ever closed without a sentence that stands word for word in one of your chats. With a
@@ -214,7 +214,7 @@ mc-due drop <name> --yes   call it off; nothing is deleted
 mc-due reopen <name>       it was not done after all: takes its last closing back (--window D too)
 mc-due check [<name>]      read what your chats say, run the self checks, close what is done (with
                            <name>: only that one's self check)
-mc-due state               which are open, and what closed the others
+mc-due state               which are open (OPEN? when it may already be done), and what closed the others
 ```
 
 The card is `procedures/what-runs-out-and-when.md` in the kit. The guide: https://godspeedmissioncontrol.com/guide/deadlines

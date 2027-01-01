@@ -1,5 +1,6 @@
 #!/usr/bin/env node
-// THE WEEKLY CHECK (ticket #1650; core/week-check.mjs says what it looks for). It only reads.
+// THE WEEKLY CHECK (ticket #1650; core/week-check.mjs says what it looks for). It reads what the person's chats
+// say about their deadlines first, which closes what they finished, and changes nothing else.
 //
 //   GODSPEED_WORKSPACE=<mission control> node notebook/scripts/week-check.mjs [--date YYYY-MM-DD] [--json] [--godspeed <mission control>]
 //
@@ -11,10 +12,11 @@ import {pathToFileURL} from 'node:url';
 import {Store} from '../core/records/store.mjs';
 import {machineDevice} from '../core/device-id.mjs';
 import {weekCheck,weekCheckText} from '../core/week-check.mjs';
+import {clockNow} from '../core/reminder-record.mjs';
 
 const CALENDAR_TIMEOUT_MS=120000;
 
-export async function run({root,date,json=false,now=new Date(),out=text=>process.stdout.write(text),readEvents}){
+export async function run({root,date,json=false,now=clockNow(),out=text=>process.stdout.write(text),readEvents}){
  const store=new Store(root,{device:machineDevice(root).id});
  const result=await weekCheck(store,{date,now,signal:AbortSignal.timeout(CALENDAR_TIMEOUT_MS),...(readEvents?{readEvents}:{})});
  out(json?JSON.stringify(result,null,2)+'\n':weekCheckText(result));

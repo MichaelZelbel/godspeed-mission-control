@@ -2,9 +2,9 @@
 // inbox and catches two pages that disagree, but three things slipped through although the data is
 // there: a deadline that passed with nothing showing it was done, a day that holds two commitments or
 // overlapping events, and a page whose current state is older than its own newest history line. They are
-// mechanical facts, so this finds them every time and the review leads with them. It only reads: it
-// changes no deadline, page or calendar entry, and it never prints a calendar's link (calendarEvents
-// gives titles, times and the calendar's label, nothing else).
+// mechanical facts, so this finds them every time and the review leads with them. It changes no
+// deadline, page or calendar entry itself (reading the chats first closes what they call done), and it never
+// prints a calendar's link (calendarEvents gives titles, times and the calendar's label, nothing else).
 //
 //   1. past-last-day  an open deadline whose last day passed. A target day is never one.
 //   2. overlap        two timed events that overlap, 7 days back to 7 days ahead (not two repeating ones).
@@ -21,6 +21,7 @@ import path from 'node:path';
 import {createRequire} from 'node:module';
 import {calendarEvents} from './brief-calendar.mjs';
 import {whoIsSilent} from './deadline-reminders.mjs';
+import {readTheRecordFirst} from './reminder-record.mjs';
 import {localParts,addDays} from '../../third-party/addons/godspeed-coach/lib/clock.mjs';
 
 const require_=createRequire(import.meta.url);
@@ -32,10 +33,10 @@ const RANK={'past-last-day':1,overlap:2,'busy-day':3,'stale-state':4};
 const zoneOf=store=>store.get('settings','installation')?.timezone||'UTC';
 const rel=(store,file)=>path.relative(store.root,file).split(path.sep).join('/');
 
-// Every deadline row the program reads, with the page of each open one.
+// Every deadline row the program reads, worded as for a message: this is sent to the person.
 function deadlineRows(store,day){
  const {createDueCommands}=require_('../../tools/due.js');
- return createDueCommands({root:store.root,commandArgs:[],date:day,store,copy:false}).stateRows(day);
+ return createDueCommands({root:store.root,commandArgs:[],date:day,store,copy:false}).stateRows(day,false,{strict:true});
 }
 
 export function pastLastDay(store,day,rows){
@@ -127,10 +128,13 @@ export function stalePages(store){
 }
 
 // {date, from, to, problems: [{kind, day, summary, source, ...}], not_checked: [string]}.
-// readEvents: what reads the calendars (the tests give a fake one).
-export async function weekCheck(store,{date,now=new Date(),signal=null,readEvents=calendarEvents}={}){
+// readEvents: what reads the calendars (the tests give a fake one). The chats are read before a deadline is called
+// open, as for the brief, and the calendars meanwhile, so that an assistant's time for one command is enough for both.
+export async function weekCheck(store,{date,now=new Date(),signal=null,readEvents=calendarEvents,readFirst=readTheRecordFirst}={}){
  const zone=zoneOf(store),today=DAY.test(date||'')?date:localParts(now,zone).date,from=addDays(today,-WINDOW_DAYS),to=addDays(today,WINDOW_DAYS);
  const problems=[],notChecked=[];
+ const calendars=Promise.resolve().then(()=>readEvents(store,{first:from,last:to,now,signal})).catch(()=>null);
+ await readFirst(store);
  let rows=[];
  try{rows=deadlineRows(store,today);}catch{notChecked.push('The deadlines could not be read, so none were checked.');}
  for(const r of rows.filter(r=>r.state==='needs-a-look'))notChecked.push('The reminder file '+(r.file||'due/'+r.slug+'.md')+' could not be read ('+String(r.problem||'it needs a look').slice(0,120)+'), so it was not checked.');
@@ -138,7 +142,7 @@ export async function weekCheck(store,{date,now=new Date(),signal=null,readEvent
  problems.push(...pastLastDay(store,today,rows));
  let events=[];
  try{
-  const read=await readEvents(store,{first:from,last:to,now,signal});
+  const read=await calendars;
   events=read.events;
   for(const x of read.errors||[])notChecked.push('Some events of the calendar "'+x.label+'" could not be read ('+(x.codes||[]).join(', ')+'; '+x.count+' in all), so they were not checked.');
   for(const c of read.notChecked)notChecked.push(c.kind==='no-link-here'?'The calendar "'+c.label+'" keeps its link on another computer, so its events were not checked here.':'The calendar "'+c.label+'" could not be read ('+c.kind+'), so its events were not checked.');

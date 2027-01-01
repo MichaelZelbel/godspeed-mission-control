@@ -619,7 +619,7 @@ out="$(GODSPEED_RECORD_MS=60000 c check)"; rc=$?
 check "an AI that does not answer never stops the check" "$rc" "0"
 contains "  and the list says the chats were not read" "$(c list)" "I could not check your chats, so this may already be done."
 contains "  and so does today" "$(c today)" "Paint the garden fence: the last day is 2026-10-13. I could not check your chats, so this may already be done."
-check "  and nothing was closed" "$(c state | grep -c '^OPEN .*fence')" "1"
+check "  and nothing was closed, and the state has a question mark" "$(c state | grep -c '^OPEN? .*fence')" "1"
 rm "$CH/.godspeed/provider.json"
 # Putting back, and one round of a thing that repeats.
 DAY=2026-10-12; c done fence --evidence "painted" >/dev/null
