@@ -170,7 +170,7 @@ the mistake in that answer. Then this is said:
   fails): every message says so once, for example `The chats from laptop last arrived on Friday, 18:00.
   What you finished there since then is not known here.`
 
-`mc-due check` takes at most two and a half minutes for this: it has this computer file your latest
+`mc-due check` takes about two minutes for this: it has this computer file your latest
 chats, and then it reads. The note your assistants read
 first does the long part at night. What was read is remembered, so the next reading costs only what is
 new. Without an AI connected, or without kept chats, nothing of this happens and nothing is said about

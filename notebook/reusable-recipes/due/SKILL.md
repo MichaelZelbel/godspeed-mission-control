@@ -91,7 +91,7 @@ mc-due check      # roll the windows forward, read what the chats say, run the s
 ```
 
 **Run `check` before `today` or the list, every time.** It reads the person's chats for their
-obligations first, with the AI that is connected, for at most two and a half minutes. What it could
+obligations first, with the AI that is connected, for about two minutes, three at most. What it could
 not read, `today` says it did not check; repeat those words as they are and never shorten them to
 "still open". The same for its line that the chats from a computer last arrived some days ago: say it once. The deadline-reminder routine reads the same way. You are here for the three things a
 program cannot do: creating one, closing one on the person's word in this session, and the calendar.

@@ -4,7 +4,7 @@
 // write. It prints one line for a person who runs it by hand, and it never fails its caller: what could not
 // be read is said by the sentences themselves.
 //
-//   node notebook/scripts/reminder-record.mjs --godspeed <mission control> [--ms 150000] [--calls 40]
+//   node notebook/scripts/reminder-record.mjs --godspeed <mission control> [--ms 120000] [--calls 40]
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -14,7 +14,7 @@ import {runChild} from '../core/child-process.mjs';
 import {Store,NIGHTLY_LOCK_WAIT_MS} from '../core/records/store.mjs';
 import {machineDevice} from '../core/device-id.mjs';
 import {overSpendLimit} from '../core/day-log.mjs';
-import {clockNow,hasAI,readReminderRecord,recordWithoutAI} from '../core/reminder-record.mjs';
+import {CALL_EXTRA_MS,READ_MS,clockNow,hasAI,readReminderRecord,recordWithoutAI} from '../core/reminder-record.mjs';
 
 const MODEL=fileURLToPath(new URL('../bin/godspeed-model.mjs',import.meta.url));
 
@@ -44,7 +44,7 @@ export function collectHere({root,env=process.env,home=os.homedir(),collector=CO
 }
 
 // Everything here is inside `maxMs`: whether an AI is connected, the collector, and then the reading with what is left.
-export async function run({root,maxMs=150000,maxCalls=40,now=clockNow(),modelCommand=MODEL,collect=collectHere,clock=Date.now}){
+export async function run({root,maxMs=READ_MS,maxCalls=40,now=clockNow(),modelCommand=MODEL,collect=collectHere,clock=Date.now}){
  const deadline=clock()+maxMs,atMost=ms=>Math.max(1000,Math.min(ms,deadline-clock()));
  const store=new Store(root,{device:machineDevice(root).id,waitMs:NIGHTLY_LOCK_WAIT_MS});
  const command=[modelCommand,'--workspace',root];
@@ -57,7 +57,7 @@ export async function run({root,maxMs=150000,maxCalls=40,now=clockNow(),modelCom
  if(overSpendLimit(store,now))return {skipped:'today\'s spending limit is reached'};
  await collect({root,ms:atMost(COLLECTOR_MS)});
  const model=async input=>{
-  const result=await runChild(process.execPath,command,{cwd:root,env:process.env,input:JSON.stringify(input),timeoutMs:input.timeout_ms+5000,maxBytes:1024*1024});
+  const result=await runChild(process.execPath,command,{cwd:root,env:process.env,input:JSON.stringify(input),timeoutMs:input.timeout_ms+CALL_EXTRA_MS,maxBytes:1024*1024});
   if(result.code!==0)throw Error('The AI did not answer');
   return JSON.parse(result.stdout);
  };
@@ -69,7 +69,7 @@ if(import.meta.url===pathToFileURL(process.argv[1]||'').href){
  const root=option('--godspeed',process.env.GODSPEED_WORKSPACE||process.env.GODSPEED_ROOT);
  const number=(name,otherwise)=>{const n=Number(option(name,''));return Number.isFinite(n)&&n>0?n:otherwise;};
  if(!root){console.error('The reading of the chats does not know which mission control to read (--godspeed).');process.exit(2);}
- const maxMs=number('--ms',150000);
+ const maxMs=number('--ms',READ_MS);
  try{
   const result=await run({root:path.resolve(root),maxMs,maxCalls:number('--calls',Math.max(40,Math.round(maxMs/4000)))});
   console.log(result.skipped?'Not read: '+result.skipped+'.':'Read for '+result.complete+' of '+result.reminders+' reminders, '+result.calls+' questions, '+result.closed.length+' closed.');

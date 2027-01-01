@@ -36,6 +36,10 @@ export const GUARDS={
  // Nothing is closed on the second look alone, and with something found nothing is called open on it alone.
  off:['core/reminder-record.mjs',"(['waiting','part'].includes(a.answer)?{}:{unchecked:true})","(a.answer!=='other'?{}:{unchecked:true})"],
  open:['core/reminder-record.mjs',"(['waiting','part'].includes(a.answer)?{}:{unchecked:true})","(['waiting','part','other'].includes(a.answer)?{}:{unchecked:true})"],
+ // When more was found than one look can be shown, the words that may settle it are shown first, and when not even all
+ // of those could be shown, it is not called open.
+ chosen:['core/reminder-record.mjs',"found.sort((a,b)=>decisive.has(b)-decisive.has(a))","found"],
+ unseen:['core/reminder-record.mjs',"if(unseen)answers[w.from]=","if(false)answers[w.from]="],
  // A quote must stand word for word in the exchange it is given for.
  quote:['core/reminder-questions.mjs',"if(!who)return refuse('A quote did not","if(!exchange)return refuse('A quote did not"],
  // Words from before a round began are about another round unless they name this one.
@@ -98,7 +102,7 @@ const BEFORE=['Base directory for this skill: /home/skills/journal\n\n# Journal\
 const STILL='I am still looking into it, one moment please. '.padEnd(140,'.');
 // The line for a machine whose chats stopped arriving.
 const QUIET=/The chats from attic last arrived on [^.]+\. What you finished there since then is not known here\./g;
-const SEEN=['open','told','unknown','closed','ticked','cut','skipped','silent','overlooked','doubted'];
+const SEEN=['open','told','unknown','closed','ticked','cut','skipped','silent','overlooked','doubted','chatter'];
 const HEDGE=/already be done|not checked|you said|your assistant wrote|You did your part|something was said about it/;
 
 // What a made-up sentence means, which only this world and its AI know. The sentence never names the reminder.
@@ -110,7 +114,8 @@ class World{
   fs.mkdirSync(path.join(this.root,'.godspeed'));fs.mkdirSync(path.join(this.root,'prompts','archive'),{recursive:true});
   fs.writeFileSync(path.join(this.root,'.godspeed','provider.json'),'{}');
   this.store=new MemoryStore(this.root);this.rows=[];this.means=new Map();this.putBack=[];this.count=0;this.seen=Object.fromEntries(SEEN.map(key=>[key,0]));
-  // What a reading overlooked once (no sentence is overlooked twice), and the reminders a second look was wrong about.
+  // What a reading overlooked once (no sentence is overlooked twice), and the reminders a second look was wrong about
+  // or could not be shown everything about.
   this.overlooked=new Set();this.misjudged=new Set();
   const titles=[...TITLES].sort(()=>this.r.next()-0.5).slice(0,1+this.r.int(this.r.odds(0.25)?6:3));
   this.reminders=titles.map((title,i)=>({slug:'thing-'+(i+1),title}));
@@ -165,12 +170,12 @@ class World{
   return this.page(m).windows.map(w=>w.start).filter(from=>!mine.some(x=>x.obligation_window===from));
  }
  // ---- the chats
- phrase(m,at){
+ phrase(m,at,kinds=['done','done','done','done','waiting','part','undone','plan','called_off']){
   // Nothing is said about a thing before it began: that is before what the reading promises to have read.
   if(dayOf(at)<m.began)return null;
   const today=dayOf(at),all=this.page(m).windows.map(w=>w.start),begun=all.filter(from=>from<=today),open=this.openWindows(m);
   const words=this.r.pick(A)+' '+this.r.pick(B)+' '+(++this.count);
-  const kind=this.r.pick(['done','done','done','done','waiting','part','undone','plan','called_off']);
+  const kind=this.r.pick(kinds);
   let windows=m.repeats?(begun.length?[begun.at(-1)]:[]):[all[0]],named='';
   if(m.repeats&&open.length&&this.r.odds(0.4)){const one=this.r.pick(open);windows=[one];if(one>today)named=' for the round of '+one;}
   if(m.repeats&&this.r.odds(0.2)&&begun.length)windows=begun;
@@ -193,6 +198,15 @@ class World{
   this.rows.push(row);this.write();
   // No two things are said in the same second, so "the last word" is always one of them.
   this.now+=1000*(1+this.r.int(90));
+ }
+ // It is done, and then talked about so often that one look cannot be shown all of it. In every second world with this
+ // each of those words sounds to the first reading as if it might be done as well.
+ chatter(){
+  const m=this.r.pick(this.reminders),words=this.phrase(m,this.now,['done']);if(!words)return;
+  const {slug,windows}=this.means.get(words),state=this.r.pick(['done','started']);this.seen.chatter++;if(state==='done')this.misjudged.add(slug);
+  const say=text=>{this.rows.push({id:'row-'+(this.rows.length+1),at:iso(this.now).slice(0,19),machine:'desk',tool:'chat',project:'home',text:'By the way, '+text+'.',answer:'Sorted.'});this.now+=1000;};
+  say(words);for(let i=0;i<62;i++){const text='the '+this.r.pick(A)+' '+this.r.pick(B)+' '+(++this.count)+' matter was talked about';this.means.set(text,{slug,kind:'plan',state,windows,named:''});say(text);}
+  this.write();
  }
  answerLater(){
   const row=this.r.pick(this.rows.filter(r=>(!r.answer||r.answer===STILL)&&!(this.attic?.dead&&r.machine==='attic')));if(!row)return;
@@ -229,7 +243,7 @@ class World{
    for(const [words,m] of this.means)for(const side of [e.person,e.assistant])if(side?.includes(words)){
     const r=reminders.find(r=>this.reminders.find(x=>x.title===r.what)?.slug===m.slug);
     if(r&&bug==='overlooks'&&!this.overlooked.has(words)){missed.add(words);continue;}
-    if(r&&!(bug==='half'&&this.r.odds(0.7)))items.push({reminder:r.id,exchange:e.id,state:{undone:'started',part:'started',plan:this.r.pick(['done','started'])}[m.kind]||m.kind,quote:bug==='wrong quote'?'the thing is all done':words});
+    if(r&&!(bug==='half'&&this.r.odds(0.7)))items.push({reminder:r.id,exchange:e.id,state:m.state||{undone:'started',part:'started',plan:this.r.pick(['done','started'])}[m.kind]||m.kind,quote:bug==='wrong quote'?'the thing is all done':words});
    }
   }
   for(const words of missed)this.overlooked.add(words);this.seen.overlooked+=missed.size;
@@ -335,14 +349,14 @@ class World{
   for(let i=0;i<4;i++)await this.read({fails:0,cut:false,maxCalls:400});
   this.check();
   for(const m of this.reminders)for(const from of this.openWindows(m)){
-   // Where a second look was wrong and its check caught that, it stays told until something new is said.
+   // Where a second look was wrong and its check caught that, or it was not shown everything, it stays told until something new is said.
    if(this.misjudged.has(m.slug))continue;
    const truth=this.truth(m.slug,from);if(truth&&(truth.kind==='done'||truth.kind==='called_off'))throw Object.assign(Error('It stayed open although everything was read and the chats say it is done'),{more:{slug:m.slug,from,truth}});
    if(!truth){const claim=createReminderGate({root:this.root,store:this.store,now:new Date(this.now)}).claim({slug:m.slug,strip:{from}}).claim;if(claim!=='open')throw Object.assign(Error('Nothing was said about it and everything was read, yet it is not called open'),{more:{slug:m.slug,from,claim}});}
   }
   this.seen.closed+=this.closings().filter(x=>x.shown_by).length;
  }
- async walk(steps=6+this.r.int(10)){for(let i=0;i<steps;i++){this.doing=i;await this.step();this.check();}await this.settleAll();}
+ async walk(steps=6+this.r.int(10)){if(this.r.odds(0.03))this.chatter();for(let i=0;i<steps;i++){this.doing=i;await this.step();this.check();}await this.settleAll();}
  remove(){fs.rmSync(this.root,{recursive:true,force:true,maxRetries:3});}
 }
 

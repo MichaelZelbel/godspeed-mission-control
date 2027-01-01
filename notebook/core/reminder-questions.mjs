@@ -169,23 +169,23 @@ This reminder comes back, and every window is a round of its own.
 - For "called_off", set "for_good" to true when the person ends the whole thing and not just this round.`;
 const LEFT_OUT=`
 
-"older_ones_left_out" is how many more exchanges about the reminder there are that you are not shown. All of them are older than the ones you get.`;
+"others_left_out" is how many more exchanges about the reminder there are that you are not shown. Those that seemed to say it is done or called off were chosen first, and the newest first.`;
 const FORM=`
 Answer with JSON only, in this form, one entry for each window:
 {"answers":[{"window":"w1","answer":"finished","exchange":"e3","quote":"...","left":"","named":""}]}`;
 
 // `windows`: [{from, to, target, reopened?: {day, at}}] (`reopened`: it was closed and put back). `exchanges`: [{row, at, day, person, assistant, about, first}],
-// oldest first; `about` marks the ones an item was found in, and `older` is how many more of those there are before them.
-export function settleRequest({subject,windows,exchanges,older=0,timeoutMs=120000,again=''}){
+// oldest first; `about` marks the ones an item was found in, and `leftOut` is how many more of those there are.
+export function settleRequest({subject,windows,exchanges,leftOut=0,timeoutMs=120000,again=''}){
  const anyReopened=windows.some(w=>w.reopened),lastBefore=at=>{const i=exchanges.findLastIndex(e=>!(e.at>at));return i<0?undefined:'e'+(i+1);};
  const prompt={
   reminder:{what:subject.title,done_when:subject.doneWhen||undefined,made_on:subject.made||undefined},
   windows:windows.map((w,i)=>({id:'w'+(i+1),first_day:w.from||undefined,last_day:w.to||undefined,aimed_for:w.target||undefined,...(w.reopened?{put_back_on:w.reopened.day,last_exchange_before_that:lastBefore(w.reopened.at)}:{})})),
-  older_ones_left_out:older||undefined,
+  others_left_out:leftOut||undefined,
   exchanges:exchanges.map((e,i)=>({id:'e'+(i+1),...(e.about?{about_it:true}:{}),...shown(e)})),
   ...(again?{your_last_reply_was_refused:again}:{}),
  };
- const system=SETTLE+(subject.repeats?ROUNDS:ONCE)+(anyReopened?'\nA window with "put_back_on" was called done before, and then it was put back, because it was not. Only exchanges after "last_exchange_before_that" count for it.':'')+(older?LEFT_OUT:'')+FORM;
+ const system=SETTLE+(subject.repeats?ROUNDS:ONCE)+(anyReopened?'\nA window with "put_back_on" was called done before, and then it was put back, because it was not. Only exchanges after "last_exchange_before_that" count for it.':'')+(leftOut?LEFT_OUT:'')+FORM;
  return {input:{system,prompt:JSON.stringify(prompt),timeout_ms:timeoutMs,max_tokens:4096},
   key:{windows:new Map(windows.map((w,i)=>['w'+(i+1),w])),exchanges:new Map(exchanges.map((e,i)=>['e'+(i+1),e])),repeats:subject.repeats}};
 }
@@ -244,16 +244,16 @@ This reminder comes back. This is only about its round from "first_day" on: word
 
 // `answer` is one of checkSettled: 'finished' and 'called_off' would take the reminder off the list, 'other' would have
 // it called open. `exchanges` are the ones the second look was given that count for this window.
-export function doubtRequest({subject,window,answer,exchanges,older=0,timeoutMs=120000,again=''}){
+export function doubtRequest({subject,window,answer,exchanges,leftOut=0,timeoutMs=120000,again=''}){
  const open=answer.answer==='other',because=exchanges.findIndex(e=>e.row===answer.ex);
  const prompt={
   reminder:{what:subject.title,done_when:subject.doneWhen||undefined,first_day:window.from||undefined,last_day:window.to||undefined,aimed_for:window.target||undefined,made_on:subject.made||undefined},
   ...(open?{}:{because:{exchange:'e'+(because+1),day:answer.day||undefined,said_by:answer.who,sentence:answer.quote}}),
-  older_ones_left_out:older||undefined,
+  others_left_out:leftOut||undefined,
   exchanges:exchanges.map((e,i)=>({id:'e'+(i+1),...shown(e)})),
   ...(again?{your_last_reply_was_refused:again}:{}),
  };
- return {input:{system:(open?OPEN:OFF)+(subject.repeats?ONE_ROUND:'')+(older?LEFT_OUT:'')+(open?OPEN_FORM:OFF_FORM),prompt:JSON.stringify(prompt),timeout_ms:timeoutMs,max_tokens:2048},
+ return {input:{system:(open?OPEN:OFF)+(subject.repeats?ONE_ROUND:'')+(leftOut?LEFT_OUT:'')+(open?OPEN_FORM:OFF_FORM),prompt:JSON.stringify(prompt),timeout_ms:timeoutMs,max_tokens:2048},
   key:{open,exchanges:new Map(exchanges.map((e,i)=>['e'+(i+1),e]))}};
 }
 // {ok:true, agrees:true}, or {ok:true, agrees:false, exchange?, quote?, who?} (the passage that speaks against calling

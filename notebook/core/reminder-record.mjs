@@ -49,9 +49,16 @@ const BLOCK_CHARS=60000,BLOCK_ROWS=80;
 // A long text is never cut, it is read in parts that overlap: [read whole up to, size of a part].
 const PERSON_PART=[6000,5700],ANSWER_PART=[3000,2700],OVERLAP=300;
 const PER_CALL=40,ATTEMPTS=3,CALL_MS=120000,LAST_CALL_MS=15000;
-// The second look: at most this many exchanges something was found in (the newest, because the latest word counts) and
-// windows, and this many characters of talk in all.
-const ABOUT_SHOWN=60,WINDOWS_ASKED=40,ABOUT_CHARS=100000,CONTEXT_CHARS=40000;
+// THE TIME OF ONE READING (scripts/reminder-record.mjs). READ_MS is for whether an AI is connected, this computer's
+// collector and every question. What may still come after it is, in all, less than STOP_AFTER_MS, when whoever started
+// it stops it: the last question runs CALL_EXTRA_MS over, closing and saving each wait LOCK_MS for the workspace, and
+// 20 seconds are left for the writing itself (5 + 10 + 10 + 20 = 45). Both together are 165 seconds, because an
+// assistant gives a command about three minutes. A closing that did not get the workspace is made by the next reading
+// from what the ledger holds, and until then it is told.
+export const READ_MS=120000,STOP_AFTER_MS=45000,CALL_EXTRA_MS=5000,LOCK_MS=10000;
+// The second look: at most this many exchanges something was found in and windows, and this many characters of talk in
+// all. An exchange with a find that may be the word that settles it goes before the others.
+const ABOUT_SHOWN=60,WINDOWS_ASKED=40,ABOUT_CHARS=100000,CONTEXT_CHARS=40000,DECISIVE=['done','called_off','unclear'];
 export const SOURCE='the record of your chats';
 
 // What "now" is. GODSPEED_NOW (a moment written as 2027-03-12T08:00:00Z) replays another moment: what the
@@ -294,7 +301,7 @@ const runsTheRoutines=(store,root)=>{const owner=store.get('settings','installat
 // max_tokens})` resolves to the AI's reply or throws. At most `maxCalls` calls, `concurrency` at a time, and none
 // that could not end within `maxMs` (or by `deadline`, for a caller whose time began before this). Everything it learns is in the ledger after each answer, so a run that is cut
 // off loses nothing but the question it was at.
-export async function readReminderRecord({root,store,model,maxMs=150000,clock=Date.now,deadline=clock()+maxMs,now=clockNow(),timezone=zoneOf(store),rows=archiveRows(root),terms=redactionTerms(),maxCalls=40,concurrency=3,reminders=doors(store).reminders,close=doors(store).close,random=Math.random}){
+export async function readReminderRecord({root,store,model,maxMs=READ_MS,clock=Date.now,deadline=clock()+maxMs,now=clockNow(),timezone=zoneOf(store),rows=archiveRows(root),terms=redactionTerms(),maxCalls=40,concurrency=3,reminders=doors(store).reminders,close=doors(store).close,random=Math.random}){
  fs.mkdirSync(path.join(root,'.godspeed'),{recursive:true});
  return withFileLockAsync(ledgerFile(root)+'.lock',()=>readLocked({root,store,model,now,timezone,rows,terms,maxCalls,deadline,concurrency,reminders,close,random,clock}),{timeoutMs:Math.max(1,deadline-clock())});
 }
@@ -363,24 +370,30 @@ async function readLocked({root,store,model,now,timezone:zone,rows,terms,maxCall
   const entry=entryOf(s),unsettled=()=>s.windows.filter(w=>standing(entry,s,w.from)?.answer==='heard'),question=s.slug+' '+entry.items.length;
   if(!unsettled().length||!room(until)||inVain.has(question))return;
   if(!byPlace){byPlace=new Map();for(const row of [...rows].sort((a,b)=>(instant(a.at)||0)-(instant(b.at)||0))){if(!byPlace.has(row.place))byPlace.set(row.place,[]);byPlace.get(row.place).push(row);}}
-  const newest=[...entry.items].sort((a,b)=>(b.at??Infinity)-(a.at??Infinity)),found=[...new Set(newest.map(i=>i.ex))],about=new Set(found.slice(0,ABOUT_SHOWN)),items=newest.filter(i=>about.has(i.ex)),older=found.length-about.size;
+  const newest=[...entry.items].sort((a,b)=>(b.at??Infinity)-(a.at??Infinity)),found=[...new Set(newest.map(i=>i.ex))],decisive=new Set(newest.filter(i=>DECISIVE.includes(i.state)).map(i=>i.ex));
+  const about=new Set(found.sort((a,b)=>decisive.has(b)-decisive.has(a)).slice(0,ABOUT_SHOWN)),items=newest.filter(i=>about.has(i.ex)),leftOut=found.length-about.size;
   const exchanges=talkAround(items,rowOf,byPlace,zone,clean);if(!exchanges.length)return;
   const subject={...s,title:clean(s.title),doneWhen:clean(s.doneWhen)},words=({exchange:e,quote,who})=>({ex:e.row,at:e.at,day:e.day,who,quote});
   const open=unsettled();
   if(open.some(w=>!answerFor(entry,s,w.from))){
    const windows=(s.windows.length>WINDOWS_ASKED?open:s.windows).slice(-WINDOWS_ASKED).map(w=>{const back=putBack(s,w.from);return {...w,...(Number.isFinite(back.at)?{reopened:{at:back.at,day:dayAt(back.at,zone)}}:{})};});
-   const settled=await ask(options=>settleRequest({subject,windows,exchanges,older,...options}),checkSettled,until);
+   const settled=await ask(options=>settleRequest({subject,windows,exchanges,leftOut,...options}),checkSettled,until);
    if(!settled.ok){if(settled.useless)inVain.add(question);return;}
    // It is asked about every round at once. What was settled for one of them before, and checked, stays.
    const answers=Object.fromEntries(Object.entries(entry.look?.windows||{}).filter(([from])=>s.windows.some(w=>w.from===from)&&!open.some(w=>w.from===from)));
    for(const a of settled.answers)if(open.some(w=>w.from===a.window.from))answers[a.window.from]={answer:a.answer,...(a.answer==='other'?{}:{...words(a),left:a.left}),...(a.forGood?{for_good:true}:{}),...(['waiting','part'].includes(a.answer)?{}:{unchecked:true})};
+   // When not even all of the decisive ones could be shown, "nothing" is no answer about the rest: the newest of them is told.
+   for(const w of open)if(answers[w.from]?.answer==='other'){
+    const back=putBack(s,w.from),unseen=newest.find(i=>!about.has(i.ex)&&DECISIVE.includes(i.state)&&counts(back,i));
+    if(unseen)answers[w.from]={answer:'careful',ex:unseen.ex,at:unseen.at,day:unseen.day,who:unseen.who,quote:unseen.quote,left:''};
+   }
    entry.look={covered:newest.map(i=>i.id),windows:answers};saveLedger(root,ledger);
   }
   // Nothing is closed and nothing is called open on that one answer.
   for(const w of unsettled()){
    const back=putBack(s,w.from),answer=answerFor(entry,s,w.from);if(!answer||inVain.has(question+' '+w.from))continue;
    const given=exchanges.filter(e=>counts(back,{ex:e.row,at:e.at}));if(!given.length||answer.ex&&!given.some(e=>e.row===answer.ex))continue;
-   const checked=await ask(options=>doubtRequest({subject,window:w,answer,exchanges:given,older,...options}),checkDoubt,until);
+   const checked=await ask(options=>doubtRequest({subject,window:w,answer,exchanges:given,leftOut,...options}),checkDoubt,until);
    if(!checked.ok){if(checked.useless)inVain.add(question+' '+w.from);continue;}
    const {unchecked:_,...sure}=answer;
    entry.look.windows[w.from]=checked.agrees?sure:answer.answer==='other'?{answer:'careful',...words(checked),left:''}:{...sure,answer:'kept'};
@@ -399,7 +412,7 @@ async function readLocked({root,store,model,now,timezone:zone,rows,terms,maxCall
   if(unread(entryOf(s).n,Math.max(what.at,startOf(s)))!==null)continue;
   closings.push({slug:s.slug,window:w.from,calledOff:what.answer==='called_off',drop:what.answer==='called_off'&&(!s.repeats||!!what.for_good),day:what.day,who:what.who,quote:what.quote,exchange:what.ex});
  }
- let closed=[];if(closings.length)try{closed=close(closings)||[];}catch{/* the workspace was busy: it stays worded as told, and the next run closes it */}
+ let closed=[];if(closings.length)try{closed=await store.withLockAsync(()=>close(closings),{timeoutMs:LOCK_MS})||[];}catch{/* the workspace was busy: it stays worded as told, and the next run closes it */}
  // ---- when each was last read completely
  let complete=0;
  for(const s of subjects)if(unread(entryOf(s).n,startOf(s))===null){entryOf(s).read_at=began;complete++;}
@@ -412,12 +425,12 @@ async function readLocked({root,store,model,now,timezone:zone,rows,terms,maxCall
 export const worthReading=root=>hasAI(root)&&fs.existsSync(path.join(root,'prompts','archive'))||!!readLedger(root);
 // READ BEFORE SOMETHING IS WRITTEN: the morning brief, the Now note and the notebook's own reminders wait for this. It
 // runs scripts/reminder-record.mjs as a program of its own, which files this computer's latest chats first and then
-// reads, all of it within `maxMs` and a few seconds to put down what it learned; it never fails, and does nothing
+// reads, all of it in `maxMs` and STOP_AFTER_MS to put down what it learned; it never fails, and does nothing
 // without an AI or with GODSPEED_RECORD_MS=0. tools/due.js does the same for `mc-due check`.
-export async function readTheRecordFirst(store,{maxMs=150000,env=process.env,run=runChild}={}){
+export async function readTheRecordFirst(store,{maxMs=READ_MS,env=process.env,run=runChild}={}){
  const wish=String(env.GODSPEED_RECORD_MS||'').trim(),ms=/^\d+$/.test(wish)?Math.min(Number(wish),maxMs):maxMs;
  if(!ms||!worthReading(store.root))return false;
- try{await run(process.execPath,[fileURLToPath(new URL('../scripts/reminder-record.mjs',import.meta.url)),'--godspeed',store.root,'--ms',String(ms)],{cwd:store.root,env,timeoutMs:ms+10000,maxBytes:65536});}
+ try{await run(process.execPath,[fileURLToPath(new URL('../scripts/reminder-record.mjs',import.meta.url)),'--godspeed',store.root,'--ms',String(ms)],{cwd:store.root,env,timeoutMs:ms+STOP_AFTER_MS,maxBytes:65536});}
  catch{/* the sentences say what was not read */}
  store.scan(true);return true;
 }
@@ -434,7 +447,7 @@ async function publish(store,{began,ai,ledger,marks=[],subjects=[],root}){
   store.commit([store.prepare(RECORD_TYPE,{id:RECORD_ID,uid:hash('reminder-record/current').slice(0,32),written_by:machineDevice(root).id,began,ai,days,reminders},old)]);
   const gone=old?['record_history/'+old.uid+'-'+old.revision+'-'+old._hash.slice(0,12)].filter(key=>store.get('record_history',key.slice('record_history/'.length))):[];
   if(gone.length)store.commit([],{removeKeys:gone});
- },{timeoutMs:30000});
+ },{timeoutMs:LOCK_MS});
 }
 // No AI is connected (any more): what was read stays, and nothing claims to be checking.
 export async function recordWithoutAI({root,store,now=clockNow()}){

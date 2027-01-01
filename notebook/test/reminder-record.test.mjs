@@ -19,7 +19,7 @@ import {mcp} from '../server/mcp.mjs';
 import {notebookNoteText} from '../core/notebook-note.mjs';
 import {PROBES} from '../core/reminder-questions.mjs';
 import {PROGRAM_OPENERS,personsWords} from '../../tools/prompt-machine-openers.mjs';
-import {RECORD_ID,RECORD_TYPE,createReminderGate,ledgerFile,readLedger,readReminderRecord,readTheRecordFirst} from '../core/reminder-record.mjs';
+import {CALL_EXTRA_MS,LOCK_MS,READ_MS,RECORD_ID,RECORD_TYPE,STOP_AFTER_MS,createReminderGate,ledgerFile,readLedger,readReminderRecord,readTheRecordFirst} from '../core/reminder-record.mjs';
 import {dueRows} from '../core/native-due.mjs';
 import {deadlinesForMessage,remind} from '../core/deadline-reminders.mjs';
 import {composeNowNote,nowDeadlines} from '../core/now-note.mjs';
@@ -305,15 +305,30 @@ test('something was found and the second look says it is nothing: it is called o
  assert.match(mc.row('fence',true).sentence,/you said: "we put a hedge there and sold the slats"\. So this may already be done\./);
 });
 
-test('more was found than one look can be shown: the newest sixty settle it, it is told how many are older, and it is asked once',async t=>{
- const words='we talked about the slats',said=[FENCE,'Order the brass hinges'];const mc=home(t);for(const [i,title] of said.entries())mc.add('thing-'+i,title,{to:'2027-03-14'});
- for(let i=0;i<70;i++)mc.chat('Number '+i+': '+words+'.','Yes.',{at:'2027-03-10T'+(i<60?'05':'06')+':'+String(i%60).padStart(2,'0')+':00'});
- mc.chat('The slats are green now.','Good.',{at:'2027-03-10T06:30:00'});
- const model=ai([...said.map(about=>({words,about,rounds:['none']})),{words:'The slats are green now',about:FENCE}]);await mc.read(model,{maxCalls:100});
+// Something said every minute from six o'clock on, each about these reminders.
+const chatter=(mc,count,words)=>Array.from({length:count},(_,i)=>{const text='Number '+i+': '+words;mc.chat(text+'.','Yes.',{at:'2027-03-10T0'+(i<60?6:7)+':'+String(i%60).padStart(2,'0')+':00'});return text;});
+
+test('more was found than one look can be shown: the words that may settle it are shown, however old they are, and it is asked once',async t=>{
+ const HINGES='Order the brass hinges',mc=home(t).add('fence',FENCE,{to:'2027-03-14'}).add('hinges',HINGES,{to:'2027-03-14'});mc.at('2027-03-10T08:00:00Z');
+ mc.chat('The slats are green now.','Good.',{at:'2027-03-10T05:30:00'});const said=chatter(mc,70,'how far are the slats and the hinges');
+ const talk=said.flatMap(words=>[FENCE,HINGES].map(about=>({words,about,state:'started',rounds:['none']})));
+ const model=ai([...talk,{words:'The slats are green now',about:FENCE}]);await mc.read(model,{maxCalls:100});
  const later=model.asked.filter(q=>!q.reminders);assert.equal(later.length,4,'a look and a check for each');
- for(const q of later){assert.equal(q.older_ones_left_out,q.reminder.what===FENCE?11:10);assert.match(q.system,/"older_ones_left_out" is how many/);if(q.windows)assert.equal(q.exchanges.filter(e=>e.about_it).length,60);}
- assert.match(mc.closings('thing-0')[0].evidence,/The slats are green now/);assert.equal(mc.row('thing-1',true).claim,'open');
+ for(const q of later){
+  const fence=q.reminder.what===FENCE;assert.equal(q.others_left_out,fence?11:10);assert.match(q.system,/"others_left_out" is how many/);
+  if(fence)assert.equal(q.exchanges[0].person,'The slats are green now.','oldest first');
+  if(q.windows)assert.deepEqual(q.exchanges.filter(e=>e.about_it).map(e=>e.person),[...(fence?['The slats are green now']:[]),...said.slice(fence?-59:-60)].map(text=>text+'.'));
+ }
+ assert.match(mc.closings('fence')[0]?.evidence||'not closed',/The slats are green now/);assert.equal(mc.row('hinges',true).claim,'open');
  const before=model.asked.length;await mc.read(model);assert.equal(model.asked.length,before,'nothing new was found');
+});
+
+test('more words that may settle it than one look can be shown: it is told and never called open',async t=>{
+ const mc=home(t).add('fence',FENCE,{to:'2027-03-14'});mc.at('2027-03-10T08:00:00Z');const said=chatter(mc,70,'the slats are done, I think');
+ const model=ai(said.map(words=>({words,about:FENCE,rounds:['none']})));await mc.read(model,{maxCalls:100});
+ assert.deepEqual(mc.closings('fence'),[]);assert.equal(mc.row('fence',true).claim,'told');
+ assert.equal(mc.row('fence',true).sentence,FENCE+': the last day is 2027-03-14. On 10 March you said: "'+said[9]+'". So this may already be done.','the newest of those that were not shown');
+ const before=model.asked.length;await mc.read(model);assert.equal(model.asked.length,before);
 });
 
 test('a "done" whose check failed closes nothing, and the next reading asks only the check',async t=>{
@@ -481,22 +496,34 @@ test('the weekly check reads first, and a reading of this morning is not enough 
 });
 
 test('the run that says the reminders each morning has time for the reading and for its turn at the notebook',()=>{
- const program=fs.readFileSync(path.join(kit,'notebook/core/routine-scripts/godspeed_routines.py'),'utf8'),due=fs.readFileSync(dueTool,'utf8');
+ const program=fs.readFileSync(path.join(kit,'notebook/core/routine-scripts/godspeed_routines.py'),'utf8');
  const limit=Number(program.match(/script, "check", "--godspeed", c\["root"\]\], c, env, timeout=(\d+)\)/)[1]),wait=Number(program.match(/"GODSPEED_LOCK_WAIT_MS": "(\d+)"/)[1]);
- const reading=Number(due.match(/const RECORD_MS = (\d+);/)[1])+Number(due.match(/timeout: ms \+ (\d+)/)[1]);
- assert.ok(limit*1000>=reading+2*wait+120000,limit+' seconds');
+ assert.ok(limit*1000>=READ_MS+STOP_AFTER_MS+2*wait+120000,limit+' seconds');
 });
 
 test('the time for the reading holds for everything before it, and an assistant\'s three minutes are enough',async t=>{
  const mc=home(t).add('fence',FENCE,{to:'2027-03-14'}),model=path.join(mc.root,'model.cjs');mc.chat('Good morning.','Good morning.');
  fs.writeFileSync(model,'const fs=require("fs");if(process.argv.includes("--check"))console.log(\'{"configured":true}\');else{fs.appendFileSync('+JSON.stringify(path.join(mc.root,'limits'))+',JSON.parse(fs.readFileSync(0,"utf8")).timeout_ms+"\\n");process.exit(1);}');
  const limits=()=>{try{return fs.readFileSync(path.join(mc.root,'limits'),'utf8').trim().split('\n').map(Number);}catch{return [];}};
- const during=async spent=>{let at=0,given=0;const result=await readingProgram({root:mc.root,maxMs:150000,now:mc.now,modelCommand:model,clock:()=>at,collect:async({ms})=>{given=ms;at+=spent;}});return [given,result.calls];};
- assert.deepEqual(await during(140000),[45000,0],'ten seconds are left, and no question is begun');assert.deepEqual(limits(),[]);
- const [given,calls]=await during(45000);assert.ok(given===45000&&calls>0);assert.ok(limits().every(ms=>ms<=105000),'each ends within what is left: '+limits());
- // The two that start this program stop it a few seconds after that.
- let most=0;await readTheRecordFirst(mc.store,{env:{},run:async(_,__,{timeoutMs})=>{most=timeoutMs;}});assert.equal(most,160000);
- assert.match(fs.readFileSync(dueTool,'utf8'),/const RECORD_MS = 150000;[\s\S]{0,900}timeout: ms \+ 10000,/);
+ const during=async spent=>{let at=0,given=0;const result=await readingProgram({root:mc.root,maxMs:READ_MS,now:mc.now,modelCommand:model,clock:()=>at,collect:async({ms})=>{given=ms;at+=spent;}});return [given,result.calls];};
+ assert.deepEqual(await during(110000),[45000,0],'ten seconds are left, and no question is begun');assert.deepEqual(limits(),[]);
+ const [given,calls]=await during(45000);assert.ok(given===45000&&calls>0);assert.ok(limits().every(ms=>ms<=75000),'each ends within what is left: '+limits());
+});
+
+test('a question asked at the last moment is over, closed and saved before the reading is stopped, and all of it within three minutes',async t=>{
+ // The last question over its time, one wait for the workspace to close and one to save, and 20 seconds to write.
+ assert.ok(CALL_EXTRA_MS+2*LOCK_MS+20000<=STOP_AFTER_MS);assert.ok(READ_MS+STOP_AFTER_MS<=170000);
+ // Those are the numbers that are used: by the two that start the program, by the question, and by the waits.
+ const mc=home(t).add('fence',FENCE,{to:'2027-03-14'}),words='the slats are green now';mc.chat('By the way, '+words+'.','Good.');
+ let most=0;await readTheRecordFirst(mc.store,{env:{},run:async(_,__,{timeoutMs})=>{most=timeoutMs;}});assert.equal(most,READ_MS+STOP_AFTER_MS);
+ assert.match(fs.readFileSync(dueTool,'utf8'),/ms = other \|\| READ_MS;[\s\S]{0,400}timeout: ms \+ STOP_AFTER_MS,/);
+ assert.match(fs.readFileSync(path.join(kit,'notebook/scripts/reminder-record.mjs'),'utf8'),/timeoutMs:input\.timeout_ms\+CALL_EXTRA_MS,/);
+ // Somebody else is writing all that time: nothing is closed, it is told, and the next reading closes it without a question.
+ const waits=[],free=mc.store.withLockAsync;mc.store.withLockAsync=async(_,{timeoutMs})=>{waits.push(timeoutMs);throw Error('Workspace is still being written.');};
+ const model=ai([{words,about:FENCE}]),busy=await mc.read(model);mc.store.withLockAsync=free;
+ assert.deepEqual([busy.closed,waits],[[],[LOCK_MS,LOCK_MS]]);assert.deepEqual(mc.closings('fence'),[]);
+ assert.equal(mc.row('fence',true).sentence,FENCE+': the last day is 2027-03-14. On 10 March you said: "'+words+'". So this may already be done.');
+ const before=model.asked.length;await mc.read(model);assert.equal(model.asked.length,before);assert.equal(mc.row('fence').state,'closed');
 });
 
 test('the brief\'s writer is not given a reminder that may be done',async t=>{
