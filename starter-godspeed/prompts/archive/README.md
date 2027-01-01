@@ -19,12 +19,12 @@ that rule is the only reason this drawer is safe to have.
 Every new conversation is saved, from the moment Godspeed was installed or
 updated on that computer: a program copies the conversation text that supported
 assistants keep as files there (Hermes, your own mission control's assistant
-included, Claude Code, Codex and OpenCode) once a day, and on a one-click server
-every hour. Chats from before that moment stay out, unless you ticked a tool on
-the installer's **Your conversations** page or named it after `--sources` on a
-Mac or Linux: then that tool's older chats are brought in too. The program cannot
-reach chats that live only in a browser or an online account, so the log never
-holds every conversation you have had with an AI.
+included, Claude Code, Codex and OpenCode) every hour. Chats from before that
+moment stay out, unless you ticked a tool on the installer's **Your
+conversations** page or named it after `--sources` on a Mac or Linux: then that
+tool's older chats are brought in too. The program cannot reach chats that live
+only in a browser or an online account, so the log never holds every conversation
+you have had with an AI.
 
 To stop one computer saving at all, add the line `GODSPEED_PROMPT_ARCHIVE=off` to
 `.godspeed/device.env` in your home folder on that computer. Deleting a file in
@@ -43,8 +43,8 @@ on the other computer.
 
 ## What a month file looks like
 
-One line per prompt, in the order you typed them, in a format made for machines
-to search rather than for you to read:
+One line for each thing you typed, in a format made for machines to search
+rather than for you to read:
 
 ```
 {"at": "2026-08-09T14:02:11", "machine": "laptop", "tool": "claude-code", "text": "the prompt you typed", "answer": "what the AI showed back"}
@@ -54,11 +54,14 @@ to search rather than for you to read:
 on your phone and the computer named in `machine` is only where the record was kept.
 
 `answer` holds only text you actually saw on the screen, never the AI's internal
-working or the commands it ran. Lines that look like a password are removed, and
-a reply longer than about twenty thousand characters is cut short with a marker
-saying so. That filter catches recognised patterns only, and private facts do not
-all look like passwords, so review this drawer before it goes to a remote backup
-(Chapter 21).
+working or the commands it ran. Some of it comes without a question of yours: a
+task it had started is finished, and it tells you. Such a line has an empty
+`text`, and `continues` names the line with your last question before it.
+
+Lines that look like a password are removed. When the thing you typed looks like
+one, all of it is removed, `text` says so, and the answer stays. That filter
+catches recognised patterns only, and private facts do not all look like
+passwords, so review this drawer before it goes to a remote backup (Chapter 21).
 
 ## How to look something up
 

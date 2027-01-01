@@ -4,7 +4,7 @@ import {hash,atomic,withFileLockAsync} from './records/store.mjs';
 import {fieldList} from './fields.mjs';
 import {rememberWhatYouSaidRoot} from './file-policy.mjs';
 import {sameValue as sameThing} from './same-thing.mjs';
-import {MACHINE_BANNER} from '../../tools/prompt-machine-openers.mjs';
+import {MACHINE_BANNER,personsWords} from '../../tools/prompt-machine-openers.mjs';
 import {dailyMemorySubjectId,normalName as normal} from './memory-daily-identity.mjs';
 import {MODEL_TEXT_BYTES} from './addon-model.mjs';
 import {localDay} from './day-log.mjs';
@@ -50,7 +50,7 @@ export function qualifiesMessage(row,{notBefore,consumed=new Set(),timezone='UTC
  const text=row.text.trim(),at=String(row.at||'');
  if(notBefore&&beforeWindow(at,notBefore,timezone))return {ok:false,reason:'before-first-run-window'};
  if(text.length<15||text.length>3000)return {ok:false,reason:'length'};
- if(MACHINE_BANNER.test(text))return {ok:false,reason:'machine-prompt'};
+ if(MACHINE_BANNER.test(text)||!personsWords(text).trim())return {ok:false,reason:'machine-prompt'};
  if(/^track\b/i.test(text))return {ok:false,reason:'tracker-prompt'};
  return {ok:true};
 }

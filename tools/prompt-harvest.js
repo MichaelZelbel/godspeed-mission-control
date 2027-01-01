@@ -36,6 +36,7 @@
  *                                  an earlier installer wrote (see unhourlySchedule below).
  *   node prompt-harvest.js --collector <args>   run mc-prompt-archive with a Python that works
  *                                  here (what `mc-prompt-archive` and its .cmd do; see below)
+ *   node prompt-harvest.js --unpack   unpack .zst files for mc-prompt-archive (see below)
  */
 
 'use strict';
@@ -46,6 +47,22 @@ const path = require('path');
 const unattended = require('./unattended-git.cjs');
 
 const ARGS = process.argv.slice(2);
+
+/* --unpack: Codex packs its older session files (.jsonl.zst), which Python opens from 3.14 on and
+ * Node.js from 22.15 on. mc-prompt-archive sends one path a line and reads the length and then the
+ * file's bytes, or -1 and why it could not be done. */
+if (ARGS[0] === '--unpack') {
+  const zlib = require('zlib');
+  require('readline').createInterface({ input: process.stdin }).on('line', (file) => {
+    try {
+      if (!zlib.zstdDecompressSync) throw new Error('Node.js ' + process.version + ' is too old for it, 22.15 is not');
+      const bytes = zlib.zstdDecompressSync(fs.readFileSync(file));
+      process.stdout.write(bytes.length + '\n');
+      process.stdout.write(bytes);
+    } catch (e) { process.stdout.write('-1 ' + String(e.message || e).replace(/\s+/g, ' ') + '\n'); }
+  });
+  return;
+}
 
 /* --collector: RUN mc-prompt-archive, NOTHING ELSE (2026-10-12). `mc-prompt-archive search ...`
  * is the command a reader's assistant types when it cannot recall an earlier conversation, and
@@ -63,7 +80,7 @@ if (ARGS[0] === '--collector') {
       + 'and no Hermes with its own). Install Python 3, or set GODSPEED_PYTHON in ~/.godspeed/device.env.\n');
     process.exit(1);
   }
-  const r = spawnSync(py.cmd, py.pre.concat([collector], ARGS.slice(1)), { stdio: 'inherit', windowsHide: true });
+  const r = spawnSync(py.cmd, py.pre.concat([collector], ARGS.slice(1)), { stdio: 'inherit', windowsHide: true, env: withNode() });
   process.exit(r.status === null ? 1 : r.status);
 }
 const VERBOSE = ARGS.includes('--verbose') || ARGS.includes('-v');
@@ -251,6 +268,9 @@ function deviceEnvValue(name) {
   return v;
 }
 
+/* The collector's environment: it asks this same Node.js to unpack (--unpack). */
+function withNode() { return Object.assign({}, process.env, { GODSPEED_NODE: process.execPath }); }
+
 function today() { return new Date().toISOString().slice(0, 10); }
 
 /* CHATS REACH THE MISSION CONTROL EVERY HOUR (2.0.13).
@@ -381,13 +401,16 @@ function receipt(fields) {
  * output rather than counted again here - two counters disagreeing is a bug you only meet on
  * the machine you are not sitting at. It prints "archived N prompts" and, when a source was
  * skipped, "not read, by your choice: <names>" (since 2026-10-12: "chats from before <day> not
- * brought in, by your choice: <names> (new ones are saved)"; the bracket is not a name). */
+ * brought in, by your choice: <names> (new ones are saved)"; the bracket is not a name), and
+ * "NOT READ: <chats>" when it could not read a chat that changed lately. */
 function readHarvestOutput(out) {
   const s = String(out || '');
-  const n = /archived\s+(\d+)\s+prompt/i.exec(s);
+  const n = /archived\s+(\d+)\s+prompt[^\n]*?(?:, and (\d+) answer|$)/im.exec(s);
+  const unread = /^\s*NOT READ: (.+)$/m.exec(s);
   const skipped = /(?:not read|not brought in), by your choice:\s*([^(\n]+)/i.exec(s);
   return {
-    added: n ? Number(n[1]) : 0,
+    added: n ? Number(n[1]) + Number(n[2] || 0) : 0,
+    unread: unread ? unread[1].trim() : '',
     skipped: skipped ? skipped[1].trim().split(/[,\s]+/).filter(Boolean) : []
   };
 }
@@ -460,7 +483,7 @@ function main() {
   const pulled = pullOrUndo();
   if (!pulled || pulled.status !== 0) say('pull failed (offline is fine): ' + String((pulled && pulled.stderr) || '').slice(0, 200));
 
-  const h = run(py.cmd, py.pre.concat([collector, '--godspeed', GODSPEED, 'archive']));
+  const h = run(py.cmd, py.pre.concat([collector, '--godspeed', GODSPEED, 'archive']), { env: withNode() });
   if (!h || h.status !== 0) {
     const msg = 'the harvester failed: '
       + String((h && (h.stderr || h.stdout)) || 'no output').slice(0, 400);
@@ -476,7 +499,13 @@ function main() {
    * one line that says this machine is alive and looking. A quiet day and a dead harvester
    * used to be the same picture from anywhere else. */
   const seen = readHarvestOutput(h.stdout);
-  receipt({ ok: true, added: seen.added, sources: { skipped: seen.skipped } });
+  /* A chat it could not read is a chat whose words are missing everywhere, and nobody would know:
+   * the receipt says the run was not in order, and the reminders then tell that this computer's
+   * chats are incomplete (silentMachines in notebook/core/prompt-archive.mjs). What was read is
+   * saved all the same. */
+  const unread = seen.unread && 'could not read: ' + seen.unread;
+  if (unread) warn(unread);
+  receipt({ ok: !unread, error: unread || null, added: seen.added, sources: { skipped: seen.skipped } });
 
   /* Commit ONLY the archive path. `git commit -- <path>` ignores whatever else is staged, so
    * a harvest that fires while you are mid-edit can never carry your unfinished work into a

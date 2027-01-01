@@ -15,14 +15,15 @@ the outside.
   Every run also leaves a receipt at `prompts/archive/status/<your machine>.json`
   saying whether it worked, which mission control it found and what went wrong if anything did.
   That file is the only way to tell "there was nothing new to save today" apart from
-  "this has not run in a week", which otherwise look identical from anywhere else.
+  "this has not run in a week", which otherwise look identical from anywhere else. It also names
+  a conversation that could not be read, because what was said there would be missing unseen.
 - **`mc-prompt-archive`** is the collector, and the interesting one. It reads the
-  conversation logs your AI tools keep on this computer, takes the turns a human
-  typed and the reply the AI showed for each of them, removes anything that looks
-  like a password or a private name, and writes what is left into
+  conversation logs your AI tools keep on this computer, takes everything a human
+  typed and everything the AI showed them, each once and with its time, removes
+  anything that looks like a password or a private name, and writes what is left into
   `prompts/archive/` in your mission control. It never keeps the AI's internal machinery, only
-  text you actually saw, so you can later ask "what was that answer again" as well
-  as "what did I type".
+  text you actually saw, and nothing its own program wrote in your place, so you can later
+  ask "what was that answer again" as well as "what did I type".
 
 Together they are the program that fills the optional `prompts/archive/` drawer
 (Chapter 2).
@@ -433,7 +434,7 @@ their own. Everything you ever do with the result is to ask your assistant, in w
 Search my prompt log for the one about the invoice reminder.
 ```
 
-If you want to prove they work rather than wait a day, run `mc-prompt-harvest`
+If you want to prove they work rather than wait an hour, run `mc-prompt-harvest`
 once from a terminal and read what it says.
 
 ## You choose which tools are read

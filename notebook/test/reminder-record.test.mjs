@@ -18,7 +18,7 @@ import {chatContext} from '../core/chat-context.mjs';
 import {mcp} from '../server/mcp.mjs';
 import {notebookNoteText} from '../core/notebook-note.mjs';
 import {PROBES} from '../core/reminder-questions.mjs';
-import {PROGRAM_OPENERS,personsWords} from '../../tools/prompt-machine-openers.mjs';
+import {PROGRAM_OPENERS,PROGRAM_TAGS,personsWords} from '../../tools/prompt-machine-openers.mjs';
 import {CALL_EXTRA_MS,CLOSING_MS,LOCK_MS,READ_MS,RECORD_ID,RECORD_TYPE,STOP_AFTER_MS,createReminderGate,ledgerFile,readLedger,readReminderRecord,readTheRecordFirst} from '../core/reminder-record.mjs';
 import {dueRows} from '../core/native-due.mjs';
 import {deadlinesForMessage,remind} from '../core/deadline-reminders.mjs';
@@ -52,7 +52,7 @@ function home(t,{now='2027-03-10T07:00:00Z',ai=true,archive=true}={}){
   add(slug,title,{from=this.day,to,target,repeats,doneWhen='It is finished.'}={}){
    const said=this.due('add',slug,'--title',title,'--done-when',doneWhen,'--from',from,...(to?['--to',to,'--cost','a fee']:[]),...(target?['--target',target]:[]),...(repeats?['--repeats',repeats]:[]));assert.match(said,/^Made /);return this;},
   // One exchange. Its time is now unless it is given; a later line with the same id is the same exchange, grown.
-  chat(text,answer='',{id='row-'+(rows.length+1),at=this.now.toISOString().slice(0,19)}={}){rows.push({id,at,machine:'desk',tool:'chat',project:'home',text,answer});fs.writeFileSync(path.join(root,'prompts','archive','desk-2027-03.jsonl'),rows.map(r=>JSON.stringify(r)).join('\n')+'\n');return id;},
+  chat(text,answer='',{id='row-'+(rows.length+1),at=this.now.toISOString().slice(0,19),continues}={}){rows.push({id,at,machine:'desk',tool:'chat',project:'home',text,answer,continues});fs.writeFileSync(path.join(root,'prompts','archive','desk-2027-03.jsonl'),rows.map(r=>JSON.stringify(r)).join('\n')+'\n');return id;},
   read(model,more={}){return readReminderRecord({root,store:this.store,model,now:this.now,timezone:'UTC',terms:[],...more});},
   row(slug,strict=false){this.store.scan(true);return this.commands().stateRows(this.day,false,{strict}).find(r=>r.slug===slug);},
   closings(slug){const back=new Set(this.store.list('event_corrections').filter(c=>c.patch.removed_at).map(c=>c.moment_id));return this.store.list('moments').filter(m=>m.obligation_kind&&m.deadline_id==='due-'+slug&&!back.has(m.id));},
@@ -204,9 +204,25 @@ test('a program\'s text in the person\'s place is never sent and never the perso
 
 test('what the person wrote behind a program\'s text is found for each way such a text begins',()=>{
  const skill='Base directory for this skill: /home/skills/journal\n\nSay it with "\nARGUMENTS: <what was typed>".\n\nARGUMENTS: ',note='[System note: cut off [after 3 minutes]. The interrupted request was:]\n\n',words='I painted the fence today.';
- const agents='# AGENTS.md instructions for home\n\n<INSTRUCTIONS>\nBe brief.\n</INSTRUCTIONS>',where='<environment_context>\n<cwd>home</cwd>\n</environment_context>\n',ended='<task-notification>\n<summary>'+words+'</summary>\n</task-notification>';
- const before={'Base directory for this skill:':[skill],'[System':[note],'# AGENTS.md instructions':[agents,agents+where],'<task-notification':[ended,ended+ended],'Stop hook feedback':[],'This session is being continued from a previous conversation':[]};
- assert.deepEqual(PROGRAM_OPENERS.map(o=>o.begins).sort(),Object.keys(before).sort(),'a new one is tried here');
+ const agents='# AGENTS.md instructions for home\n\n<INSTRUCTIONS>\nBe brief.\n</INSTRUCTIONS>',where='<environment_context>\n<cwd>home</cwd>\n</environment_context>\n',request='\n\n## My request for Codex:\n',page='<in-app-browser-context page="1">\n'+words+'\n</in-app-browser-context>';
+ const before={'Base directory for this skill:':[skill],'[System:':['[System: resumed.]'],'[System note:':[note],'# AGENTS.md instructions':[agents,agents+where],'[Request interrupted by user':['[Request interrupted by user]','[Request interrupted by user for tool use]'],
+  '<artifact-content-authored-by-others/>':['<artifact-content-authored-by-others/>\n'],'<in-app-browser-context':[page,page+request],'# Context from my IDE setup:':['# Context from my IDE setup:\n\n## Open tabs:\n- fence.md'+request],
+  '# Files mentioned by the user:':['# Files mentioned by the user:\n\n## fence.md: /home/fence.md'+request],'# Files pasted by the user:':['# Files pasted by the user:\n\n## text: /home/pasted.txt'+request],
+  '<image name=[Image #':['<image name=[Image #1]>','<image name=[Image #1]></image>'],'</image>':['</image>'],'<audio name=[Audio #':['<audio name=[Audio #1]>'],'</audio>':['</audio>'],
+  '[CONTEXT COMPACTION':['[CONTEXT COMPACTION - REFERENCE ONLY] '+words+'\n--- END OF CONTEXT SUMMARY \u2014 respond to the message below, not the summary above ---\n\n'],
+  'Stop hook feedback':[],'This session is being continued from a previous conversation':[],'[message removed: ':[],'[User dismissed':[],'[Your active task list was preserved across context compression]':[],'[Continuing toward your standing goal]':[]};
+ // Here the words stand inside the program's text. -> [the text with them, the command in front of them]
+ const within={'<command-name>':w=>['<command-name>/journal</command-name>\n<command-message>journal</command-message>\n<command-args>'+w+'</command-args>','/journal'],'<command-message>':w=>['<command-message>journal</command-message>\n<command-name>/journal</command-name>\n<command-args>'+w+'</command-args>','/journal'],
+  '[IMPORTANT: The user has invoked the ':w=>['[IMPORTANT: The user has invoked the "journal" skill. Follow it.]\n\nIts text.'+(w&&'\n\nThe user has provided the following instruction alongside the skill invocation: '+w)+'\n\n[Runtime note: now]','/journal'],
+  '<send_user_message_question_reply>':w=>['<send_user_message_question_reply>\n'+JSON.stringify([{questionItemId:'1',answer:w}])+'\n</send_user_message_question_reply>',''],'[OUT-OF-BAND USER MESSAGE':w=>['[OUT-OF-BAND USER MESSAGE - sent while you work]\n'+w+'\n[/OUT-OF-BAND USER MESSAGE]','']};
+ assert.deepEqual(PROGRAM_OPENERS.map(o=>o.begins).sort(),[...Object.keys(before),...Object.keys(within)].sort(),'a new one is tried here');
+ for(const text of Object.values(within))for(const w of [words,'']){const [whole,command]=text(w);assert.equal(personsWords(whole).trim(),(command+' '+w).trim(),whole);}
+ for(const name of PROGRAM_TAGS.map(tag=>tag.replace('\\w+','open_page'))){
+  const tagged='<'+name+' id="1">\n'+words+'\n</'+name+'>';
+  assert.equal(personsWords(tagged+tagged+'\n'+words).trim(),words,name);assert.equal(personsWords(tagged).trim(),'',name);
+  assert.equal(personsWords('<'+name+'> '+words),'<'+name+'> '+words,'without its end it is not the program\'s');
+ }
+ for(const name of ['pasted_content','bash-input'])assert.equal(personsWords('Look: <'+name+' id="1">'+words+'</'+name+' id="1">'),'Look: '+words,'what stands in it is the person\'s');
  for(const [begins,texts] of Object.entries(before)){
   for(const text of [...texts,...texts.map(text=>note+'\n  '+text)]){assert.equal(personsWords(text+words).trim(),words,text);assert.equal(personsWords(text).trim(),'',text);}
   if(!texts.length)assert.equal(personsWords('\n  '+begins+': '+words),'');
@@ -307,6 +323,16 @@ test('something was found and the second look says it is nothing: it is called o
 
 // Something said every minute from six o'clock on, each about these reminders.
 const chatter=(mc,count,words)=>Array.from({length:count},(_,i)=>{const text='Number '+i+': '+words;mc.chat(text+'.','Yes.',{at:'2027-03-10T0'+(i<60?6:7)+':'+String(i%60).padStart(2,'0')+':00'});return text;});
+
+test('what the assistant said after a finished task is shown with the words of the person that started it, however long ago',async t=>{
+ const mc=home(t).add('fence',FENCE,{to:'2027-03-14'}),words='both sides have their second coat now';mc.at('2027-03-10T08:00:00Z');
+ const id=mc.chat('Let the painter begin with the slats, please.','I have told him.',{at:'2027-03-10T05:00:00'});const said=chatter(mc,9,'how far are the hinges');
+ mc.chat('','The painter writes: '+words+'.',{at:'2027-03-10T07:00:00',continues:id});
+ const model=ai([{words,about:FENCE}]);await mc.read(model);
+ const [look]=model.asked.filter(q=>q.windows);
+ assert.deepEqual(look.exchanges.map(e=>e.person||e.assistant),['Let the painter begin with the slats, please.',...said.slice(-2).map(text=>text+'.'),'The painter writes: '+words+'.']);
+ assert.match(mc.closings('fence')[0]?.evidence||'not closed',/your assistant wrote: "both sides have their second coat now"/);
+});
 
 test('more was found than one look can be shown: the words that may settle it are shown, however old they are, and it is asked once',async t=>{
  const HINGES='Order the brass hinges',mc=home(t).add('fence',FENCE,{to:'2027-03-14'}).add('hinges',HINGES,{to:'2027-03-14'});mc.at('2027-03-10T08:00:00Z');

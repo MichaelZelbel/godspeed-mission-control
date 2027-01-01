@@ -1,6 +1,7 @@
 // THE PROMPT ARCHIVE, READ IN ONE PLACE. prompts/archive/<machine>-<yyyy-mm>.jsonl holds one row for
 // every exchange with any assistant: what the person wrote (`text`) and, once it is there, what the
-// assistant answered (`answer`). The day log, "Remember what you said" and the reminders' record all
+// assistant answered (`answer`). What the assistant said after a message of its own program is a row with an empty
+// `text`, and `continues` is the id of the person's row before it. The day log, "Remember what you said" and the reminders' record all
 // read it here. This module is light on purpose: tools/due.js loads it on every command.
 import fs from 'node:fs';
 import os from 'node:os';
@@ -15,7 +16,8 @@ const filesIn=folder=>{try{return fs.readdirSync(folder).filter(n=>/^[^.][^/]*\.
 // The archive writes `at` as UTC with no zone mark (2026-12-01T23:30:00): read it as UTC, never as this machine's time.
 export const instant=at=>Date.parse(/(?:Z|[+-]\d\d:?\d\d)$/i.test(String(at))?at:at+'Z');
 
-// The rows of one file. `said` is what of `text` the person wrote themselves. `place` says where the exchange was
+// The rows of one file. `said` is what of `text` the person wrote themselves (all of it where the collector says so,
+// with own_words: they typed something that only looks like a program's). `place` says where the exchange was
 // held (machine, tool, project), so the exchanges before and after it in the same conversation can be found.
 function rowsOf(folder,name){
  let text='';try{text=fs.readFileSync(path.join(folder,name),'utf8').replace(/^\uFEFF/,'');}catch{return [];}
@@ -28,7 +30,7 @@ function rowsOf(folder,name){
   const question=field(item.text),answer=field(item.answer);
   if(!question.trim()&&!answer.trim())continue;
   const id=typeof item.id==='string'&&/^[\w-]{1,64}$/.test(item.id)?item.id:hash([name,line,item.at,question]).slice(0,32);
-  rows.push({id,at:field(item.at),text:question,said:personsWords(question),answer,machine:field(item.machine),place:[item.machine,item.tool,item.project].map(field).join('|')});
+  rows.push({id,at:field(item.at),text:question,said:item.own_words===true?question:personsWords(question),answer,continues:field(item.continues),machine:field(item.machine),place:[item.machine,item.tool,item.project].map(field).join('|')});
  }
  return rows;
 }

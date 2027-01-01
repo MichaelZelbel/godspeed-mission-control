@@ -13,7 +13,8 @@
 #      a client's name turns up by accident, and a repository is forever. Checks 11 to 14 are
 #      that, and check 13 matters most: a line that still looks like a credential after
 #      scrubbing must be DROPPED, never half-cleaned. Losing one prompt costs nothing.
-#   2. A source that quietly reaches none of the drawer. Checks 24 to 28 are that.
+#   2. A source that quietly reaches none of the drawer. Checks 24 to 28 are that, and
+#      test-prompt-archive-property.js, which lets made-up chats grow and compares every word.
 #
 # Usage: bash tools/test-prompt-archive.sh
 set -u
@@ -56,6 +57,7 @@ w '{"type":"user","timestamp":"2026-07-01T10:06:00Z","message":{"content":"Autho
 # A credential shape nothing above matches by name. The last-resort guard must DROP this
 # whole line rather than store a partly-cleaned version of it.
 w '{"type":"user","timestamp":"2026-07-01T10:07:00Z","message":{"content":"use this value Xq7ZmP2vLd8RtY4wNb1CfH6jGk3sVe9AuQ5oIrTzB0xM as the credential"}}'
+w '{"type":"assistant","timestamp":"2026-07-01T10:07:05Z","message":{"content":[{"type":"text","text":"The harbour settings have it now."}]}}'
 printf 'Umbrella Consolidated\n' > "$W/home/.godspeed/redact.txt"
 
 ( export HOME="$W/home" GODSPEED_HOME="$W/home"; cd "$W" && "$PY" "$ARC" --godspeed "$W" archive ) >"$W/arc.out" 2>&1
@@ -75,6 +77,10 @@ done
 # 13. Half-cleaning is the dangerous outcome, so a still-risky line is dropped whole.
 grep -q "dropped" "$W/arc.out" && ok "13 a line that still looked like a credential was dropped, not patched" \
                               || bad "13 nothing was dropped, so the last-resort guard never fired" "$(cat "$W/arc.out")"
+# 13b. What was answered to it is no secret, and until 2.0.13 it was thrown away with the message.
+R13="$(echo "$A" | grep "harbour settings")"
+echo "$R13" | grep -q '"text": "\[message removed: it still looked like a credential\]"' && ! echo "$A" | grep -q "Xq7ZmP2v\|as the credential" \
+  && ok "13b its answer is kept, and the row says that the message was removed" || bad "13b the answer was lost with the message, or part of it was kept" "$R13"
 
 # 14. The name list is what protects his employer and clients, and it is kept OUTSIDE the repo.
 echo "$A" | grep -qi "Umbrella Consolidated" && bad "14 a named party reached the repository" \
@@ -311,7 +317,7 @@ w2 '{"type":"assistant","uuid":"a6","parentUuid":"u3","message":{"content":[{"ty
 "$PY" - "$W/home/.claude/projects/capproj" <<'PYEOF'
 import json, os, sys
 d = sys.argv[1]; os.makedirs(d, exist_ok=True)
-big = "many words of a very long reply " * 1000  # ~32,000 chars, over the cap
+big = "many words of a very long reply " * 1000 + "and the hedge is done"  # ~32,000 chars
 with open(os.path.join(d, "s.jsonl"), "w") as fh:
     fh.write(json.dumps({"type": "user", "uuid": "cu1", "timestamp": "2026-07-03T09:00:00Z",
                          "message": {"content": "cap test question"}}) + "\n")
@@ -364,11 +370,10 @@ else
   bad "34 the whole answer was lost for one risky line" "$ROW3"
 fi
 
-# 35. A reply longer than the cap is cut, and says so. An archive is for finding things
-#     again, not for storing every file a reply ever pasted.
-echo "$AN" | grep '"text": "cap test question' | grep -q "answer truncated by mc-prompt-archive" \
-  && ok "35 an oversized answer is capped with a marker saying so" \
-  || bad "35 an oversized answer was stored whole or lost"
+# 35. A long reply is kept to its end, where "done" stands. Until 2.0.13 it was cut after 20,000 characters.
+echo "$AN" | grep '"text": "cap test question' | grep -q 'and the hedge is done"' \
+  && ok "35 a very long answer is kept to its end" \
+  || bad "35 the end of a long answer is missing"
 
 # 36. Search finds a thing said only in an ANSWER, and marks which side matched, because
 #     "what was that answer again" is the question this whole field exists for.
@@ -450,7 +455,8 @@ fi
 
 # 40. A busy bot writes several messages within the same second, so insertion order is the
 #     only truth about who answered what. And a reply to our own machinery's work order must
-#     vanish with it, never leak backward onto the person's previous question.
+#     never leak backward onto the person's previous question: it is a row of its own (2.0.13,
+#     before that it was thrown away), and the work order itself is never kept.
 # The Windows shape, since the Hermes switch (2026-09-02): HERMES_HOME names the store, the
 # DEFAULT profile keeps its state.db at the ROOT of that folder (no profiles/ dir at all), and a
 # person's conversations arrive with source 'desktop' or 'cli', not only 'telegram'. Before
@@ -507,10 +513,11 @@ PYEOF
   cd "$W" && "$PY" "$ARC" --godspeed "$W" archive ) >"$W/ord.out" 2>&1
 OD="$(cat "$W/prompts/archive/"*.jsonl 2>/dev/null)"
 OD1="$(echo "$OD" | grep '"text": "order test question one')"
+OD1ID="$(echo "$OD1" | sed 's/^{"id": "\([0-9a-f]*\)".*/\1/')"
 if echo "$OD1" | grep -q "reply to question one" && ! echo "$OD1" | grep -q "reply meant for the machinery" \
-   && ! echo "$OD" | grep -q "reply meant for the machinery" \
+   && echo "$OD" | grep "reply meant for the machinery" | grep '"text": ""' | grep -q "\"continues\": \"$OD1ID\"" && ! echo "$OD" | grep -q "WORK ORDER FROM" \
    && echo "$OD" | grep '"text": "order test question two' | grep -q "reply to question two"; then
-  ok "40 same-second replies attach to their own questions; a work order swallows its reply"
+  ok "40 same-second replies attach to their own questions; the reply to a work order is a row of its own"
 else
   bad "40 answer attribution in the bot store went wrong" "$OD1"
 fi
@@ -998,7 +1005,7 @@ echo "$B4" | grep -q "a scheduled job's prompt in the new home" \
   && bad "71 a cron session in the second home was filed as a person's prompt" \
   || ok "71 the second home's scheduled jobs stay out, as in the first"
 # 71b. A job's delivery into the chat is the machine's words, his reply to it is his.
-if echo "$B4" | grep -q "Cron delivery\|Webhook delivery\|coach's own follow-up"; then
+if echo "$B4" | grep -q "Cron delivery\|Webhook delivery" || ! echo "$B4" | grep "coach's own follow-up" | grep -q '"text": ""'; then
   bad "71b a scheduled job's or webhook's delivery into the chat was filed as his prompt" "$B4"
 elif echo "$B4" | grep -q '"text": "done, ten head lifts"'; then
   ok "71b a job's delivery into the chat stays out, and his reply to it is kept"
@@ -1566,6 +1573,75 @@ FAKEJS
     || bad "109f the flag no longer works by hand" "$O109f $(cat "$R109/tab")"
 else
   echo "  --   109 skipped: no node, or a Windows shell without a crontab"
+fi
+
+# --- 110 to 114: every word of a chat is kept (2.0.13). test-prompt-archive-property.js has the rest. ---
+H110="$W/home110"; G110="$W/mc110"; C110="$H110/.claude/projects/p"; mkdir -p "$C110" "$H110/.codex/sessions" "$H110/.godspeed" "$G110/observations" "$G110/prompts/archive"
+printf 'GODSPEED_PROMPT_SOURCES=claude,codex\nGODSPEED_PROMPT_SINCE=2026-01-01T00:00:00Z\n' > "$H110/.godspeed/device.env"
+arc110() { ( export HOME="$H110" GODSPEED_HOME="$H110" USERPROFILE="$H110" GODSPEED_MACHINE=box110; cd "$W" && "$PY" "$ARC" --godspeed "$G110" "$@" 2>&1 ); }
+A110() { cat "$G110/prompts/archive/"*.jsonl 2>/dev/null; }
+printf '%s\n' \
+  '{"type":"user","timestamp":"2026-12-01T09:00:00Z","promptId":"1","message":{"content":"let the helper oil the shed hinge"}}' \
+  '{"type":"assistant","timestamp":"2026-12-01T09:00:02Z","message":{"content":[{"type":"text","text":"It has begun."}]}}' \
+  '{"type":"user","timestamp":"2026-12-01T09:05:00Z","promptId":"2","origin":{"kind":"task-notification"},"message":{"content":"<task-notification>the report of a program</task-notification>"}}' \
+  '{"type":"assistant","timestamp":"2026-12-01T09:05:04Z","message":{"content":[{"type":"text","text":"The marjoram pot is finished."}]}}' > "$C110/a.jsonl"
+O110="$(arc110 archive)"; S110="$(arc110 search marjoram)"
+echo "$O110" | grep -q "archived 1 prompt from this machine (box110), and 1 answer given after a program's message" && ! A110 | grep -q "report of a program" \
+  && echo "$S110" | grep -q "Q: .*let the helper oil the shed hinge" && echo "$S110" | grep -q "A: The marjoram pot is finished" \
+  && ok "110 what was said after a finished task is found, with the question it goes back to" || bad "110 the answer after a program's message is lost, or search does not say what it belongs to" "$O110 $S110"
+arc110 stats | grep -q "later answers    1 " && ok "110b and stats counts it apart" || bad "110b stats does not know it" "$(arc110 stats)"
+
+# 111. A chat that did not change is not opened again, and one whose rows are gone from the archive is.
+cp "$C110/a.jsonl" "$W/a110"; touch -r "$C110/a.jsonl" "$W/a110"
+tr 'a-z' 'x' < "$W/a110" > "$C110/a.jsonl"; touch -r "$W/a110" "$C110/a.jsonl"
+before110="$(A110)"; O111="$(arc110 archive)"
+echo "$O111" | grep -q "  0 already archived" && [ "$(A110)" = "$before110" ] && ok "111 a chat file that did not change is not read again" || bad "111 an unchanged file was read again" "$O111"
+cp "$W/a110" "$C110/a.jsonl"; touch -r "$W/a110" "$C110/a.jsonl"; rm -f "$G110/prompts/archive/"*.jsonl; arc110 archive >/dev/null
+[ "$(A110)" = "$before110" ] && ok "111b an archive that was thrown away is filled again" || bad "111b what was read once is not filed again when its rows are gone" "$(A110)"
+
+# 112. The stored answer: never less than it was, no longer cut, and without what an older collector had put there from a
+#      later message that it did not know for the person's.
+P112="$("$PY" - "$ARC" <<'PYEOF'
+import importlib.machinery, importlib.util, sys
+l = importlib.machinery.SourceFileLoader("pa", sys.argv[1]); m = importlib.util.module_from_spec(importlib.util.spec_from_loader("pa", l)); l.exec_module(m)
+def check(what, got, want):
+    if got != want:
+        print(what, repr(got))
+check("grown", m.completed("one", ["one", "two"], []), "one\n\ntwo")
+check("less", m.completed("one\n\ntwo", ["one"], []), "one\n\ntwo")
+check("another copy", m.completed("one\n\ntwo", ["one", "three"], []), "one\n\ntwo\n\nthree")
+check("moved", m.completed("one\n\ntwo", ["one"], [], {"one", "two"}), "one")
+check("cut", m.completed("the long\n[answer truncated by mc-prompt-archive: kept 8 of 20 characters]", ["the long answer", "done"], []), "the long answer\n\ndone")
+edited = "I have asked [name removed] about the fence and the gate, and both are fine."
+check("edited", m.completed(edited, [edited.replace("[name removed]", "Sam"), "Anything else?"], []), edited + "\n\nAnything else?")
+check("a key at the end of a piece", m.answer_of(["Here is the key:", "Done."], []), "Here is the key:\n\nDone.")
+PYEOF
+)"
+[ -z "$P112" ] && ok "112 a stored answer is completed, never shortened, and gives back what belongs to another message" || bad "112 a stored answer came out wrong" "$P112"
+
+# 113. Rescrub: a message that now looks like a credential goes, what was answered stays.
+printf '{"id": "aaaa110", "at": "2026-12-02T09:00:00", "machine": "box110", "tool": "codex", "project": "", "text": "use Xq7ZmP2vLd8RtY4wNb1CfH6jGk3sVe9AuQ5oIrTzB0xM now", "answer": "The saffron box has it."}\n' >> "$G110/prompts/archive/box110-2026-12.jsonl"
+arc110 rescrub >/dev/null
+! A110 | grep -q "Xq7ZmP2v" && A110 | grep "saffron box" | grep -q "message removed" && ok "113 rescrub removes the message and keeps its answer" || bad "113 rescrub kept the secret or lost the answer" "$(A110)"
+
+# 114. A chat that cannot be read, or that has messages in a form nobody knows, makes the receipt say so, and
+#      the rest is filed and committed. An old one, and a program's, do not.
+if command -v node >/dev/null 2>&1; then
+  git -C "$G110" init -q; git -C "$G110" -c user.name=T -c user.email=t@example.com commit -q --allow-empty -m start
+  harv110() { ( export HOME="$H110" USERPROFILE="$H110" GODSPEED_HOME="$H110" GODSPEED_DIR="$G110" GODSPEED_MACHINE=box110; node "$HERE/prompt-harvest.js" --no-push --verbose 2>&1 ); }
+  printf 'not packed at all' > "$H110/.codex/sessions/rollout-broken.jsonl.zst"
+  printf '{"kind":"message","message":{"who":"user","said":"hello"}}\n' > "$C110/newform.jsonl"
+  printf 'not packed at all' > "$H110/.codex/sessions/rollout-longago.jsonl.zst"; touch -t 202601020000 "$H110/.codex/sessions/rollout-longago.jsonl.zst"
+  printf '{"type":"queue-operation","operation":"enqueue"}\n{"type":"user","entrypoint":"sdk-cli","message":{"content":"a job"}}\n' > "$C110/job.jsonl"
+  printf '%s\n' '{"type":"user","timestamp":"2026-12-03T09:00:00Z","message":{"content":"is the tarragon up"}}' > "$C110/b.jsonl"
+  O114="$(harv110)"; R114="$(cat "$G110/prompts/archive/status/box110.json")"
+  echo "$R114" | grep -q '"ok": false' && echo "$R114" | grep '"error"' | grep "rollout-broken" | grep -q "newform" && ! echo "$R114" | grep -q "longago\|job.jsonl" \
+    && ok "114 a chat that could not be read is named in the receipt; an old one and a program's are not" || bad "114 the receipt is silent about a chat that could not be read" "$R114 $O114"
+  git -C "$G110" show --stat HEAD 2>/dev/null | grep -q "box110-2026-12.jsonl" && A110 | grep -q tarragon && ok "114b and what could be read is filed and committed" || bad "114b the rest was not saved" "$O114"
+  rm "$H110/.codex/sessions/rollout-broken.jsonl.zst" "$C110/newform.jsonl"; harv110 >/dev/null
+  grep -q '"ok": true' "$G110/prompts/archive/status/box110.json" && ok "114c once every chat can be read the receipt is in order again" || bad "114c the receipt stays bad" "$(cat "$G110/prompts/archive/status/box110.json")"
+else
+  echo "  --   114 skipped: node is not on this machine"
 fi
 
 # 108. No stand-in notebook is left running.
