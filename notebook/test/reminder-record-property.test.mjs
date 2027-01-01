@@ -1,7 +1,8 @@
 // NO TEXT CALLS A REMINDER OPEN UNLESS THE CHATS WERE READ FOR IT (core/reminder-record.mjs). This walks through
 // thousands of made-up worlds (test/reminder-world.mjs), asks every surface after every step, and never finds
-//   a) a reminder worded as open while the archive at that moment holds words that say otherwise, or
-//   b) a reminder closed that no words in the archive speak about.
+//   a) a reminder worded as open while the archive at that moment holds words that say otherwise,
+//   b) a reminder closed that no words in the archive speak about, or
+//   c) a message about reminders that does not say so when the chats of a machine stopped arriving.
 // Then it takes the guards away one at a time and wants to see the same walk fail, so that each one is known to matter.
 //
 //   GODSPEED_RECORD_WORLDS=20000 node --test notebook/test/reminder-record-property.test.mjs    a longer walk
@@ -30,7 +31,7 @@ test('in '+WORLDS+' made-up histories nothing is called open that the chats call
  t.diagnostic('from seed '+SEED+': '+JSON.stringify(saw));
  for(const {wrong} of walks)assert.equal(wrong,undefined,wrong&&'seed '+wrong.seed+', step '+wrong.step+': '+wrong.what+'\n'+JSON.stringify(wrong.more||wrong.stack,null,1)+'\n'+again(wrong.seed));
  // A walk that never meets these cases would prove nothing.
- for(const key of ['open','told','unknown','closed','ticked','cut','skipped'])assert.ok(saw[key]>WORLDS/100,'the walk met too few of: '+key+' ('+saw[key]+')');
+ for(const key of ['open','told','unknown','closed','ticked','cut','skipped','silent'])assert.ok(saw[key]>WORLDS/100,'the walk met too few of: '+key+' ('+saw[key]+')');
 });
 
 // Without each of these the walk must fail. They stop at the first failure, so they are quick.

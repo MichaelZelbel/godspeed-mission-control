@@ -56,6 +56,26 @@ export function archiveMarks(root){
  const all=lastWins([...files.values()].map(f=>f.marks));SEEN.set(folder,{files,all});return all;
 }
 
+// ---------------------------------------------------------------- machines whose chats stopped arriving
+// Each machine writes down in status/<machine>.json when its collector last ran and whether that worked, and the
+// other machines get that file at least once a day. In August 2026 one of them was dead for eight days, and "nothing was
+// said" looked the same as "nothing arrived". A machine the person talks on most days (chats on 7 different days of
+// the two weeks before its last good run) is silent when that run is more than 26 hours ago, or when its last run
+// failed: a failed run does not say when the last good one was, so its newest chat does. After two weeks without a run
+// the machine is out of use. -> [{machine, at}], the one that is silent longest first.
+const LATE_MS=26*3600000,USE_MS=14*86400000,USED_DAYS=7;
+export function silentMachines(root,now,marks=archiveMarks(root)){
+ const folder=path.join(folderOf(root),'status'),silent=[];let names=[];try{names=fs.readdirSync(folder).filter(n=>/^[^.].*\.json$/.test(n));}catch{}
+ for(const name of names){
+  let run=null;try{run=JSON.parse(fs.readFileSync(path.join(folder,name),'utf8'));}catch{}
+  const machine=field(run?.machine),ran=instant(run?.at),age=now.getTime()-ran;
+  if(!machine||!(age>=0&&age<USE_MS)||run.ok!==false&&age<=LATE_MS)continue;
+  const chats=marks.filter(m=>m.machine===machine&&m.at<=ran).map(m=>m.at),good=run.ok===false?Math.max(...chats):ran;
+  if(new Set(chats.filter(at=>at>good-USE_MS).map(at=>new Date(at).toISOString().slice(0,10))).size>=USED_DAYS)silent.push({machine,at:good});
+ }
+ return silent.sort((a,b)=>a.at-b.at);
+}
+
 // ---------------------------------------------------------------- words that never leave the machine
 // GODSPEED_REDACT_TERMS and ~/.godspeed/redact.txt, in small letters.
 export function redactionTerms({home=os.homedir(),env=process.env}={}){

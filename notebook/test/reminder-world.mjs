@@ -35,6 +35,8 @@ export const GUARDS={
  quote:['core/reminder-questions.mjs',"if(!who)return refuse('A quote did not","if(!exchange)return refuse('A quote did not"],
  // Words from before a round began are about another round unless they name this one.
  rounds:['core/reminder-questions.mjs',"if(key.repeats&&exchange.day&&window.from&&exchange.day<window.from){","if(false){"],
+ // A machine whose chats stopped arriving is said in every message.
+ silent:['core/reminder-record.mjs',"silent:off?[]:silentMachines(root,now,marks),","silent:[],"],
  // What was said before a closing was put back never closes it again.
  reopen:['core/reminder-record.mjs',"const counts=(back,item)=>!back.exchanges.has(item.ex)&&(item.at===null||item.at>back.at);","const counts=()=>true;"],
 };
@@ -89,6 +91,8 @@ const FILLER='We also talked about the weather, the colour of the shutters and a
 const BEFORE=['Base directory for this skill: /home/skills/journal\n\n# Journal\nWrite down what is said.\n\nARGUMENTS: ','[System note: the turn before this was cut off [after 3 minutes]. The interrupted request was:]\n\n',
  '# AGENTS.md instructions for home\n\n<INSTRUCTIONS>\nBe brief.\n</INSTRUCTIONS><environment_context>\n  <cwd>home</cwd>\n</environment_context>\n','<task-notification>\n<summary>A job has ended</summary>\n</task-notification>\n','[DONE] '];
 const STILL='I am still looking into it, one moment please. '.padEnd(140,'.');
+// The line for a machine whose chats stopped arriving.
+const QUIET=/The chats from attic last arrived on [^.]+\. What you finished there since then is not known here\./g;
 const HEDGE=/already be done|not checked|you said|your assistant wrote|You did your part|something was said about it/;
 
 // What a made-up sentence means, which only this world and its AI know. The sentence never names the reminder.
@@ -98,11 +102,40 @@ class World{
   this.r=chance(seed);this.seed=seed;this.now=Date.parse('2027-03-01T07:00:00Z')+this.r.int(40)*DAY;this.root=fs.mkdtempSync(path.join(os.tmpdir(),'reminder-world-'));
   fs.mkdirSync(path.join(this.root,'.godspeed'));fs.mkdirSync(path.join(this.root,'prompts','archive'),{recursive:true});
   fs.writeFileSync(path.join(this.root,'.godspeed','provider.json'),'{}');
-  this.store=new MemoryStore(this.root);this.rows=[];this.means=new Map();this.putBack=[];this.count=0;this.seen={open:0,told:0,unknown:0,closed:0,ticked:0,cut:0,skipped:0};
+  this.store=new MemoryStore(this.root);this.rows=[];this.means=new Map();this.putBack=[];this.count=0;this.seen={open:0,told:0,unknown:0,closed:0,ticked:0,cut:0,skipped:0,silent:0};
   const titles=[...TITLES].sort(()=>this.r.next()-0.5).slice(0,1+this.r.int(this.r.odds(0.25)?6:3));
   this.reminders=titles.map((title,i)=>({slug:'thing-'+(i+1),title}));
   for(const m of this.reminders)this.add(m);
+  // In some worlds each machine writes down when its collector last ran, and the attic was used on most days so far.
+  if(this.r.odds(0.4)){
+   this.attic={dead:'',good:0};
+   for(let d=1;d<=13;d++)if(this.r.odds(0.75))this.rows.push({id:'old-'+d,at:iso(this.now-d*DAY).slice(0,19),machine:'attic',tool:'chat',project:'home',text:'Please sort these names.',answer:'Sorted.'});
+  }
  }
+ // ---- the collectors: what was said on a machine is in the archive once its collector ran. The attic's can die, and
+ // then it either stays away or fails every hour, while the person goes on talking there.
+ collect(){
+  if(!this.attic)return this.write();
+  const {attic}=this,folder=path.join(this.root,'prompts','archive','status'),second=at=>iso(at).slice(0,19)+'Z';fs.mkdirSync(folder,{recursive:true});
+  const ran=(machine,at,ok=true)=>fs.writeFileSync(path.join(folder,machine+'.json'),JSON.stringify({at:second(at),machine,ok,error:ok?null:'no working python'}));
+  ran('desk',this.now);
+  // The other machines see a living one's file up to a day late.
+  if(!attic.dead){attic.good=Date.parse(second(this.now-this.r.int(25*3600000)));ran('attic',attic.good);for(const row of this.rows)row.unfiled=false;}
+  if(attic.dead==='fails')ran('attic',this.now,false);
+  this.write();
+ }
+ dies(){
+  const {attic}=this;if(attic.dead){attic.dead='';return;}
+  attic.good=this.now;this.collect();attic.good=Date.parse(iso(this.now).slice(0,19)+'Z');attic.dead=this.r.pick(['stays away','fails']);
+  if(attic.dead==='stays away')fs.writeFileSync(path.join(this.root,'prompts','archive','status','attic.json'),JSON.stringify({at:iso(attic.good).slice(0,19)+'Z',machine:'attic',ok:true}));
+ }
+ // Whether a message must say that the attic's chats stopped arriving.
+ mustSay(){
+  if(!this.attic?.dead)return false;
+  const chats=this.filed().filter(r=>r.machine==='attic').map(r=>Date.parse(r.at+'Z')).filter(at=>at<=this.now),last=this.attic.dead==='fails'?Math.max(...chats):this.attic.good,age=this.now-this.attic.good;
+  return (this.attic.dead==='fails'||age>26*3600000&&age<14*DAY)&&new Set(chats.filter(at=>at<=last&&at>last-14*DAY).map(dayOf)).size>=7;
+ }
+ filed(){return this.rows.filter(r=>!r.unfiled);}
  // ---- the reminders
  commands(args,more={}){process.env.GODSPEED_NOW=iso(this.now);return createDueCommands({root:this.root,commandArgs:args,date:dayOf(this.now),store:this.store,copy:false,...more});}
  run(...args){const out=[],log=console.log;console.log=(...a)=>out.push(a.join(' '));try{this.commands(args).run();}finally{console.log=log;}return out.join('\n');}
@@ -147,21 +180,22 @@ class World{
    // A program wrote this into the person's place: it lists the reminder as finished, and nobody said so.
    row.text='Stop hook feedback: finished or closed: '+m.title;
   }
+  if(this.attic?.dead&&row.machine==='attic')row.unfiled=true;
   this.rows.push(row);this.write();
   // No two things are said in the same second, so "the last word" is always one of them.
   this.now+=1000*(1+this.r.int(90));
  }
  answerLater(){
-  const row=this.r.pick(this.rows.filter(r=>!r.answer||r.answer===STILL));if(!row)return;
+  const row=this.r.pick(this.rows.filter(r=>(!r.answer||r.answer===STILL)&&!(this.attic?.dead&&r.machine==='attic')));if(!row)return;
   const words=this.r.odds(0.7)?this.phrase(this.r.pick(this.reminders),Date.parse(row.at+'Z')):null;
   // A corrected answer is as long as the one that stood there.
   row.answer=(words&&this.means.get(words).kind!=='called_off'?'All right: '+words+'.':'All right.').padEnd(row.answer.length,'.');this.write();
  }
- write(){for(const machine of ['desk','attic'])fs.writeFileSync(path.join(this.root,'prompts','archive',machine+'-2027-03.jsonl'),this.rows.filter(r=>r.machine===machine).map(r=>JSON.stringify(r)).join('\n')+'\n');}
+ write(){for(const machine of ['desk','attic'])fs.writeFileSync(path.join(this.root,'prompts','archive',machine+'-2027-03.jsonl'),this.filed().filter(r=>r.machine===machine).map(r=>JSON.stringify(r)).join('\n')+'\n');}
  // ---- what the chats really say about one round now: the meaning of the last words about it since it was put back
  truth(slug,from){
   const since=Math.max(-Infinity,...this.putBack.filter(p=>p.slug===slug&&(!p.from||p.from===from)).map(p=>p.at));let last=null;
-  for(const row of this.rows){
+  for(const row of this.filed()){
    const at=Date.parse(row.at+'Z');if(!(at>since))continue;
    for(const text of [row.text,row.answer])for(const [words,m] of this.means)if(m.slug===slug&&m.windows.includes(from)&&text.includes(words)&&(!last||at>=last.at))last={...m,at,words,row};
   }
@@ -214,24 +248,26 @@ class World{
   catch(error){if(error!==died)throw error;}
   finally{this.store.before=()=>{};}
  }
- // ---- what every surface says now, each piece with the reminder it is about and the round it means
+ // ---- what every surface says now, each piece with the reminder it is about, the round it means and the whole message
  surfaces(){
   const out=[],today=dayOf(this.now),rows=this.commands([]).stateRows(today),strict=this.commands([]).stateRows(today,false,{strict:true});
   const byTitle=line=>this.reminders.find(m=>line.includes(m.title)),round=new Map(rows.map(r=>[r.slug,r.firstDay]));
-  const lines=(from,text)=>{for(const line of text.split('\n')){const m=byTitle(line);if(m&&!/^(DONE|CALLED OFF|TICKED OFF)\b/.test(line))out.push({from,slug:m.slug,round:round.get(m.slug),text:line});}};
-  for(const r of rows)if(r.sentence)out.push({from:'a screen',slug:r.slug,round:r.firstDay,text:r.sentence,claim:r.claim});
-  for(const r of strict)if(r.sentence)out.push({from:'a message',slug:r.slug,round:r.firstDay,text:r.sentence,claim:r.claim});
+  const lines=(from,text)=>{for(const line of text.split('\n')){const m=byTitle(line);if(m&&!/^(DONE|CALLED OFF|TICKED OFF)\b/.test(line))out.push({from,slug:m.slug,round:round.get(m.slug),text:line,whole:text});}};
+  for(const r of rows)if(r.sentence)out.push({from:'a screen',slug:r.slug,round:r.firstDay,text:r.sentence,claim:r.claim,whole:r.silent||''});
+  for(const r of strict)if(r.sentence)out.push({from:'a message',slug:r.slug,round:r.firstDay,text:r.sentence,claim:r.claim,whole:r.silent||''});
   lines('mc-due',this.run('list'));
   lines('the Now note',composeNowNote({day:today,...nowDeadlines(this.store,today,new Date(this.now))},{max:5000}).text);
-  const state=this.run('state');for(const r of rows)if(r.sentence)out.push({from:'mc-due state',slug:r.slug,round:r.firstDay,text:state.split('\n').find(l=>new RegExp('\\b'+r.slug+'\\b').test(l))});
+  const state=this.run('state');for(const r of rows)if(r.sentence)out.push({from:'mc-due state',slug:r.slug,round:r.firstDay,text:state.split('\n').find(l=>new RegExp('\\b'+r.slug+'\\b').test(l)),whole:state});
   // `today` last: it writes down what it said.
   const said=this.run('today');lines('mc-due today',said);this.seen.ticked+=(said.match(/^(TICKED|CALLED) OFF/gm)||[]).length;
   return out;
  }
  check(){
   const wrong=(what,more)=>{throw Object.assign(Error(what),{more});};
+  this.collect();const must=this.mustSay();
   for(const s of this.surfaces()){
-   const hedged=HEDGE.test(s.text);this.seen[!hedged?'open':s.claim==='unknown'||/already be done|not checked/.test(s.text)&&!/said|wrote/.test(s.text)?'unknown':'told']++;
+   const quiet=(s.whole.match(QUIET)||[]).length;if(quiet!==Number(must))wrong(s.from+(must?' says '+quiet+' times, not once, that the chats from the attic stopped arriving':' says that the chats from the attic stopped arriving, and they did not'),{text:s.text,attic:this.attic,now:iso(this.now)});
+   const hedged=HEDGE.test(s.text);this.seen[!hedged?'open':s.claim==='unknown'||/already be done|not checked/.test(s.text)&&!/said|wrote/.test(s.text)?'unknown':'told']++;if(must&&!hedged)this.seen.silent++;
    const truth=this.truth(s.slug,s.round);
    if(!hedged&&truth&&truth.kind!=='undone')wrong(s.from+' calls it open although the chats say otherwise',{text:s.text,round:s.round,truth});
    const before=s.text.match(/And (\d+) earlier one/);
@@ -248,7 +284,8 @@ class World{
  }
  async step(){
   const m=this.r.pick(this.reminders),what=this.r.pick(['talk','talk','talk','read','read','read','time','time','answer','person']);
-  if(TRACE)console.error(this.doing,what,iso(this.now),what==='person'?m.slug:'');
+  if(this.attic&&this.r.odds(0.2))this.dies();
+  if(TRACE)console.error(this.doing,what,this.attic?.dead||'',iso(this.now),what==='person'?m.slug:'');
   if(what==='talk')this.talk();
   else if(what==='answer')this.answerLater();
   else if(what==='read')await this.read();
@@ -276,7 +313,7 @@ class World{
 }
 
 export async function walkWorlds({from,count,until=()=>false}){
- const saw={walked:0,open:0,told:0,unknown:0,closed:0,ticked:0,cut:0,skipped:0};
+ const saw={walked:0,open:0,told:0,unknown:0,closed:0,ticked:0,cut:0,skipped:0,silent:0};
  for(let seed=from;seed<from+count&&!until();seed++){
   const world=new World(seed);let wrong=null;
   try{await world.walk();}catch(error){wrong={seed,step:world.doing,what:error.message,more:error.more,...(error.more?{}:{stack:String(error.stack).split('\n').slice(1,5)})};}

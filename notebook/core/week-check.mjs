@@ -20,6 +20,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import {createRequire} from 'node:module';
 import {calendarEvents} from './brief-calendar.mjs';
+import {whoIsSilent} from './deadline-reminders.mjs';
 import {localParts,addDays} from '../../third-party/addons/godspeed-coach/lib/clock.mjs';
 
 const require_=createRequire(import.meta.url);
@@ -133,6 +134,7 @@ export async function weekCheck(store,{date,now=new Date(),signal=null,readEvent
  let rows=[];
  try{rows=deadlineRows(store,today);}catch{notChecked.push('The deadlines could not be read, so none were checked.');}
  for(const r of rows.filter(r=>r.state==='needs-a-look'))notChecked.push('The reminder file '+(r.file||'due/'+r.slug+'.md')+' could not be read ('+String(r.problem||'it needs a look').slice(0,120)+'), so it was not checked.');
+ notChecked.push(...whoIsSilent(rows));
  problems.push(...pastLastDay(store,today,rows));
  let events=[];
  try{

@@ -825,6 +825,7 @@ function cmdList(day, capped, said = false) {
       const c = claims.get(r);
       console.log("  - " + r.title + " (last day " + r.strip.to + (c.claim === "unknown" ? ", not checked" : c.claim === "told" ? "; " + gate.told(c, day) : "") + ")");
     }
+    sayWhoIsSilent(soon);
     return 0;
   }
   // AT MOST THREE A DAY, NOT THREE A CALL. Your brief gets re-run when a morning goes wrong, and a
@@ -875,8 +876,11 @@ function cmdList(day, capped, said = false) {
             ? selfCheckWords(c, scArg) : (r.o.head["SELF-CHECK"] || ""))));
     }
   }
+  sayWhoIsSilent(show);
   return 0;
 }
+// Once for everything that was just said: a machine whose chats stopped arriving, so what you finished there is not known.
+function sayWhoIsSilent(rows) { const line = gate && rows.some((r) => r.strip) && gate.silent(); if (line) console.log(line); }
 
 // WHAT YOUR CHATS CLOSED IS SAID ONCE, before the rest, so that a wrong closing can be put back the same
 // morning (mc-due reopen). The mark in its log names the moment; asking twice on one day gives the same page.
@@ -1323,7 +1327,7 @@ function stateRows(day=today(),mutate=false,{strict=false}={}) {
       // While a pause holds: the day it ends, so the notebook leaves the window out until then too.
       ...(r.strip && pausedOn(r.strip, day) ? { snoozedUntil: snoozedOf(r.strip) } : {}),
       // What the chats say about it, in every row that is not simply open (see claimOf).
-      ...(claim && gate ? { claim: claim.claim, ...(claim.told ? { told: claim.told } : {}), ...(claim.waiting ? { waiting: true } : {}) } : {}),
+      ...(claim && gate ? { claim: claim.claim, ...(claim.told ? { told: claim.told } : {}), ...(claim.waiting ? { waiting: true } : {}), ...(claim.silent ? { silent: gate.silent() } : {}) } : {}),
       doneWhen: (r.o.head["DONE-WHEN"] || "").trim(), closedOn: last ? last.closed : "", closedBy: last ? last.by : "",
       // Anything but "none" closes itself in `mc-due check`, so the stop check never guesses at it.
       selfCheck: (r.o.head["SELF-CHECK"] || "").trim().toLowerCase() || "none",
@@ -1338,6 +1342,7 @@ function cmdState(day) {
   if (has("--json")) { console.log(JSON.stringify(rows.map(({ claim, ...r }) => (claim && claim !== "off" ? { ...r, claim } : r)))); return 0; }
   for (const r of rows) console.log((r.state.toUpperCase() + " ").padEnd(9) + r.slug + (r.closedBy && r.state !== "open" ? "  (" + r.closedBy + ")" : "") + (r.problem ? "  (" + r.problem + ")" : "") +
     (r.claim === "told" ? "  (" + gate.told(r, day) + ")" : r.claim === "unknown" ? "  (your chats were not all read, so it may already be done)" : ""));
+  const quiet = rows.find((r) => r.silent); if (quiet) console.log(quiet.silent);
   return 0;
 }
 

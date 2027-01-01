@@ -24,15 +24,18 @@ export function deadlinesForMessage(store,rows,now=Date.now()){
  const strict=new Map(dueRows(store,new Date(now),{copy:false,strict:true}).map(d=>[d.native_slug,d]));
  return rows.map(d=>d.native_slug&&strict.get(d.native_slug)||d);
 }
-// Whether a deadline may be named as something still to do, in words that are not its own sentence.
-export const mayBeCalledOpen=d=>!d.claim||d.claim==='open'||d.claim==='off';
+// Whether a deadline may be named as something still to do, in words that are not its own sentence. Not while the chats of
+// a machine do not arrive: then only a message that says so may.
+export const mayBeCalledOpen=d=>!d.silent&&(!d.claim||d.claim==='open'||d.claim==='off');
+// That line, for a message that says any of these deadlines: [the line] or [].
+export const whoIsSilent=deadlines=>deadlines.filter(d=>d.silent).slice(0,1).map(d=>d.silent);
 // A deadline as an AI gets it that then words things itself (the chat, an assistant's list_records): one that may not
 // be called open comes with the sentence that says why, and without the "open", the date and the band that would say
 // otherwise beside it. Its id and hash stay, to close it or put it off with.
 export function forAnAssistant(d){
  if(d.status==='closed'||mayBeCalledOpen(d))return d;
  const {id,uid,type,title,native_slug,snoozed_until,completion_check,sentence,_hash}=d;
- return {id,uid,type,title,native_slug,status:'unknown',sentence,note:'Whether it is still to do is not known. Say about it only what its sentence says.',completion_check,...(snoozed_until?{snoozed_until}:{}),_hash};
+ return {id,uid,type,title,native_slug,status:'unknown',sentence,note:['Whether it is still to do is not known. Say about it only what its sentence says.',...whoIsSilent([d])].join(' '),completion_check,...(snoozed_until?{snoozed_until}:{}),_hash};
 }
 // `brief`: the morning brief runs these first and says what the chats closed itself, so they are left out here.
 export function remind(job,{store,query,notices,brief=false},now=Date.now()){
@@ -57,7 +60,7 @@ export function remind(job,{store,query,notices,brief=false},now=Date.now()){
  const changes=[];
  for(const d of due){const stage=d.native_file?d.band:!d.due_at?'target':Date.parse(d.due_at)<=now?'overdue':'approaching',key=hash([d.id,d.due_at||d.target_at,stage,...(d.native_file?[new Date(now).toISOString().slice(0,10)]:[])]);if(store.get('notifications',key))continue;changes.push({d,stage,key});if(changes.length===3)break;}
  if(!changes.length&&!ticked.length)return {verified:true,silent:true,lines:[]};
- const zone=store.get('settings','installation')?.timezone||'UTC',language=briefLanguage(store),lines=[...ticked.map(t=>t.line),...changes.map(({d,stage})=>reminderLine(d,stage,zone,language,now))];
+ const zone=store.get('settings','installation')?.timezone||'UTC',language=briefLanguage(store),lines=[...ticked.map(t=>t.line),...changes.map(({d,stage})=>reminderLine(d,stage,zone,language,now)),...whoIsSilent(changes.map(c=>c.d))];
  // The note says which day it was said on and which reminder file each line is, so the morning brief can ask for
  // that day's lines again (remindersOn). Whoever finds the note later reads that it is of that day.
  const day=localDay(now,zone),slugs=Object.fromEntries(changes.flatMap(({d},i)=>d.native_file&&d.native_slug?[[lines[ticked.length+i].trim(),d.native_slug]]:[]));
@@ -105,7 +108,9 @@ function reminderLine(d,stage,zone,language,now){
 // everything else the brief gives a model: a reminder note the person hid stays out.
 // A LINE SAID EARLIER IN THE DAY IS ASKED FOR AGAIN, NEVER REPEATED: the chats may have settled it since. One
 // that is closed or paused by now is gone, and the others say what may be said now.
-// -> Map of each line to its reminder file, '' for an obligation of the notebook's own.
+// -> Map of each line to its reminder file, '' for an obligation of the notebook's own, and SILENT for the line that the
+// chats of a machine stopped arriving, when one of the others needs it.
+const SILENT='!';
 export function remindersOn(query,day,now=Date.now()){
  const store=query.store,zone=store.get('settings','installation')?.timezone||'UTC',language=briefLanguage(store),lines=new Map();
  const live=deadlinesForMessage(store,query.rows('deadlines'),now).filter(d=>deadlineLive(d,now)),file=new Map(live.filter(d=>d.native_slug).map(d=>[d.native_slug,d]));
@@ -115,12 +120,14 @@ export function remindersOn(query,day,now=Date.now()){
   const slug=note.reminder_slugs?.[line],d=slug&&file.get(slug);
   if(d?.sentence)lines.set(d.sentence.trim(),slug);else if(!slug&&own.has(line))lines.set(line,'');
  }
- return new Map([...lines].slice(0,3));
+ const said=[...lines].slice(0,3);
+ return new Map([...said,...whoIsSilent(said.flatMap(([,slug])=>file.get(slug)||[])).map(line=>[line,SILENT])]);
 }
 // A brief that is read again later in the day: each of its date lines (`slugs`, line to reminder file) says what may
 // be said now, and one that is settled or paused by now is gone.
 export function datesAsNow(query,text,slugs,now=Date.now()){
  if(!slugs||!Object.values(slugs).some(Boolean))return text;
  const file=new Map(query.rows('deadlines').filter(d=>d.native_slug&&deadlineLive(d,now)).map(d=>[d.native_slug,d]));
- return String(text).split('\n').flatMap(line=>{const slug=slugs[line.trim()];return slug?file.get(slug)?.sentence??[]:line;}).join('\n').replace(/\n{3,}/g,'\n\n').trim();
+ const lines=String(text).split('\n').flatMap(line=>{const slug=slugs[line.trim()];return slug?file.get(slug)||[]:line;}),last=lines.findLastIndex(line=>line.sentence);
+ return lines.flatMap((line,i)=>line.sentence?[line.sentence,...(i===last?whoIsSilent([line]):[])]:line).join('\n').replace(/\n{3,}/g,'\n\n').trim();
 }

@@ -23,7 +23,8 @@ import {RECORD_ID,RECORD_TYPE,createReminderGate,ledgerFile,readLedger,readRemin
 import {dueRows} from '../core/native-due.mjs';
 import {deadlinesForMessage,remind} from '../core/deadline-reminders.mjs';
 import {composeNowNote,nowDeadlines} from '../core/now-note.mjs';
-import {busyDays,pastLastDay} from '../core/week-check.mjs';
+import {busyDays,pastLastDay,weekCheck,weekCheckText} from '../core/week-check.mjs';
+import {silentMachines} from '../core/prompt-archive.mjs';
 import {addonDeadlines} from '../core/addon-deadlines.mjs';
 import {briefing,savedBriefToday} from '../core/briefing.mjs';
 import {collectHere,run as readingProgram} from '../scripts/reminder-record.mjs';
@@ -468,6 +469,59 @@ test('another program asks the gate the way it is written down for it',async t=>
  assert.equal(say(),FENCE+': the last day is 2027-03-14. I could not check your chats, so this may already be done.');
  await mc.read(silent);const later=require_('../core/reminder-record.mjs').createReminderGate({root:mc.root,store:mc.store,now:mc.now});
  assert.deepEqual(later.claim(what),{claim:'open'});assert.equal(later.say({...what,title:FENCE,day:mc.day,sentence:'Paint it today.'}),'Paint it today.');
+});
+
+// ================================================================ a machine whose chats stopped arriving
+
+// A machine the person talked on, on each of the `days` days before its collector last ran, and what it wrote down then.
+function attic(mc,{days=9,at='2027-03-05T18:00:00Z',machine='attic',...more}={}){
+ const folder=path.join(mc.root,'prompts','archive'),last=Date.parse(at);fs.mkdirSync(path.join(folder,'status'),{recursive:true});
+ fs.writeFileSync(path.join(folder,machine+'-2027-03.jsonl'),Array.from({length:days},(_,i)=>JSON.stringify({id:machine+'-'+i,at:new Date(last-i*86400000-3600000).toISOString().slice(0,19),machine,tool:'chat',project:'home',text:'Please sort these names.',answer:'Sorted.'})).join('\n')+'\n');
+ fs.writeFileSync(path.join(folder,'status',machine+'.json'),JSON.stringify({at,machine,ok:true,error:null,...more}));
+}
+const QUIET='The chats from attic last arrived on Friday, 18:00. What you finished there since then is not known here.';
+
+test('a machine the person uses most days is silent after a day without a run, or after a run that failed',t=>{
+ const mc=home(t),silent=(moment='2027-03-10T07:00:00Z')=>silentMachines(mc.root,new Date(moment)).map(s=>[s.machine,new Date(s.at).toISOString()]),since=[['attic','2027-03-05T18:00:00.000Z']];
+ assert.deepEqual(silent(),[],'no machine says when it ran');
+ attic(mc);assert.deepEqual(silent(),since);assert.deepEqual(silent('2027-03-06T19:00:00Z'),[],'25 hours: its file travels once a day');assert.deepEqual(silent('2027-03-06T21:00:00Z'),since);
+ assert.deepEqual(silent('2027-03-19T17:00:00Z'),since);assert.deepEqual(silent('2027-03-19T19:00:00Z'),[],'two weeks: out of use');assert.deepEqual(silent('2027-03-05T17:00:00Z'),[],'a moment before that run');
+ attic(mc,{days:6});assert.deepEqual(silent(),[],'not used on most days');attic(mc,{days:7});assert.deepEqual(silent(),since);
+ // The run of an hour ago failed: the last chat that arrived says since when.
+ attic(mc);fs.writeFileSync(path.join(mc.root,'prompts','archive','status','attic.json'),JSON.stringify({at:'2027-03-10T06:00:00Z',machine:'attic',ok:false,error:'no working python'}));
+ assert.deepEqual(silent(),[['attic','2027-03-05T17:00:00.000Z']]);
+ fs.writeFileSync(path.join(mc.root,'prompts','archive','status','attic.json'),'half a file');assert.deepEqual(silent(),[]);
+});
+
+test('when the chats of a machine stopped arriving, every message about reminders says so, once',async t=>{
+ const mc=home(t).add('fence',FENCE,{to:'2027-03-11'}).add('hinges','Order the brass hinges',{to:'2027-03-11'});mc.chat('Good morning.','Good morning.');
+ assert.ok(addonDeadlines(mc.store,{addon:'shelf',action:'create',key:'k1',title:'Bring back the library books',due:'2027-03-15',cost:'a fine',done_when:'They are back.'}));
+ attic(mc);await mc.read(silent);mc.store.scan(true);const query=new QueryService(mc.store),texts={};
+ const gate=createReminderGate({root:mc.root,store:mc.store,now:mc.now});assert.deepEqual(gate.claim({slug:'fence',strip:{from:mc.day,to:'2027-03-11'}}),{claim:'open',silent:{machine:'attic',at:'2027-03-05T18:00:00.000Z'}});
+ assert.equal(gate.say({slug:'fence',strip:{from:mc.day,to:'2027-03-11'},title:FENCE,day:mc.day,sentence:'Paint it.'}),'Paint it.','it is said beside the sentences, not in each');
+ texts['mc-due list']=mc.due('list');texts['mc-due state']=mc.due('state');
+ texts['the Now note']=composeNowNote({day:mc.day,...nowDeadlines(mc.store,mc.day,mc.now)}).text;
+ texts['the weekly check']=weekCheckText(await weekCheck(mc.store,{date:mc.day,now:mc.now,readEvents:async()=>({events:[],notChecked:[]})}));
+ const note=mc.store.get('notes',remind({},{store:mc.store,query},mc.now.getTime()).record_id);texts['the 08:00 reminders']=note.content;
+ texts['mc-due today']=mc.due('today');
+ for(const [surface,text] of Object.entries(texts)){assert.match(text,/fence|hinges|library/i,surface+' says something');assert.equal(text.split(QUIET).length,2,surface+': '+text);}
+ // For a program and an assistant it is beside each reminder, and nothing there calls it open.
+ assert.ok(JSON.parse(mc.due('state','--json')).every(row=>row.silent===QUIET));assert.equal(addonDeadlines(mc.store,{addon:'shelf',action:'list'}).deadlines[0].silent,QUIET);assert.ok(query.rows('deadlines').every(d=>d.silent===QUIET));
+ for(const [surface,text] of Object.entries(await givenToAssistants(mc,query,['fence','hinges','library'])))for(const line of text.split('\n')){assert.ok(line.includes(QUIET),surface+': '+line);assert.doesNotMatch(line,/"status":"open"|due_at/,surface);}
+ // The brief: beside its date lines, and its writer does not get the reminders. Read again once the chats arrived, it is gone.
+ let given=null;const write=async input=>{if(input.kind==='brief-verification')return {passed:true,reason:'Made-up sources checked.'};given=input.context;return 'One made-up step is ready for you today.\n\nNext: walk 20 minutes after lunch.';};
+ const text=sentNote(mc.store,await briefing({id:'brief-quiet'},{store:mc.store,query,provider:jsonWriter(write),now:mc.now})).content;
+ assert.equal(text.split(QUIET).length,2,text);assert.match(text,/fence/);assert.deepEqual(given.deadlines,[]);assert.equal(given.due_lines.at(-1),QUIET);
+ assert.equal(savedBriefToday(mc.store,mc.now).note.content.split(QUIET).length,2);
+ attic(mc,{at:'2027-03-10T06:30:00Z'});await mc.read(silent);const later=savedBriefToday(mc.store,mc.now).note.content;assert.match(later,/fence/);assert.doesNotMatch(later,/last arrived/);assert.doesNotMatch(mc.due('list'),/last arrived/);
+});
+
+test('two silent machines are one line, and without an AI nothing is said of them',async t=>{
+ const mc=home(t).add('fence',FENCE,{to:'2027-03-14'});mc.chat('Good morning.','Good morning.');attic(mc);attic(mc,{machine:'cellar',at:'2027-02-28T09:30:00Z'});await mc.read(silent);
+ const line=()=>createReminderGate({root:mc.root,store:mc.store,now:mc.now}).silent();
+ assert.equal(line(),'The chats from cellar last arrived on 28 February, 09:30, and those from attic on Friday, 18:00. What you finished there since then is not known here.');
+ mc.store.save('settings',{id:'installation',timezone:'Europe/Berlin'});assert.match(line(),/Friday, 19:00/);
+ fs.rmSync(path.join(mc.root,'.godspeed','provider.json'));assert.equal(line(),'');assert.doesNotMatch(mc.due('list'),/last arrived/);
 });
 
 // ================================================================ what this computer has not filed yet

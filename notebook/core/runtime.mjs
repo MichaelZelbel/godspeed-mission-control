@@ -13,7 +13,7 @@ import {providerService} from './provider-service.mjs';
 import {visibleRows,knowledgeContext} from './visibility.mjs';
 import {assistantEnvironment} from './assistant-files.mjs';
 import {readTheRecordFirst} from './reminder-record.mjs';
-import {deadlinesForMessage,mayBeCalledOpen,remind} from './deadline-reminders.mjs';
+import {deadlinesForMessage,mayBeCalledOpen,remind,whoIsSilent} from './deadline-reminders.mjs';
 import {personalOperation} from './personal-operations.mjs';
 import {nativeCoachContext,nativeTick,dueCoachAreas,retainHabitReview} from './native-personal.mjs';
 import {briefing} from './briefing.mjs';
@@ -405,7 +405,7 @@ export function jobExecutor(configuredProvider,query) {
     if(procedureKinds.includes(job.kind)||['audit','profiling','watch','review','memory-review'].includes(job.kind))return procedure(job,{store,query,provider});
     if(job.kind==='deadline-reminder') {
       const due=deadlinesForMessage(store,query.rows('deadlines')).filter(d=>d.status!=='closed' && d.due_at && Date.parse(d.due_at)-Date.now()<3*86400000);
-      const result=store.save('notes',{title:'Deadlines needing attention',content:due.length?due.map(d=>mayBeCalledOpen(d)?`${d.title}: ${d.due_at}`:d.sentence).join('\n'):'No open deadlines are due within three days.',source_app:'deadline-reminder'});
+      const result=store.save('notes',{title:'Deadlines needing attention',content:due.length?[...due.map(d=>mayBeCalledOpen(d)?`${d.title}: ${d.due_at}`:d.sentence),...whoIsSilent(due)].join('\n'):'No open deadlines are due within three days.',source_app:'deadline-reminder'});
       return {verified:true,record_id:result.id,delivery:'notebook'};
     }
     if(!provider)throw new Error('Connect a supported assistant or model provider to run this routine');

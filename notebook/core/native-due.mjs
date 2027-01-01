@@ -18,9 +18,10 @@ const startOf=(day,zone)=>day?zonedToUtc(day,'00:00',zone).toISOString().replace
 const endOf=(day,zone)=>day?new Date(zonedToUtc(addDays(day,1),'00:00',zone).getTime()-1000).toISOString().replace('.000Z','Z'):null;
 // Whether the reminder itself changed: what its chats or the day make of it is no change of the reminder, or a
 // person could not close one in Settings while a chat goes on.
-const versionOf=({sentence:_said,attention:_loud,claim:_claim,told:_told,waiting:_waiting,...reminder})=>hash(reminder);
+const versionOf=({sentence:_said,attention:_loud,claim:_claim,told:_told,waiting:_waiting,silent:_silent,...reminder})=>hash(reminder);
 // `strict` is for whoever sends what it gets (the 08:00 reminders, the morning brief): then a reminder is called
 // open only when the chats were read today. Every row says what may be claimed (`claim`), and `sentence` says it.
+// `silent`: a machine's chats stopped arriving; a message says that line once, whichever row it takes it from.
 export function dueRows(store,now=clockNow(),{copy:alsoCopy=true,strict=false}={}){
  const timezone=store.get('settings','installation')?.timezone||'UTC',day=new Intl.DateTimeFormat('en-CA',{timeZone:timezone,year:'numeric',month:'2-digit',day:'2-digit'}).format(now);
  // THE STORE THIS SCREEN ALREADY HAS, and the lock it may already hold: tools/due.js reads the
@@ -28,7 +29,7 @@ export function dueRows(store,now=clockNow(),{copy:alsoCopy=true,strict=false}={
  // time and is never re-entered. It takes in what an older version left in due/ on the way, which
  // costs nothing when no file there has changed. A staged or read-only copy of the workspace is
  // only read (writable), and work that cannot finish is left to the next read.
- return createDueCommands({root:store.root,commandArgs:[],date:day,now,store,copy:alsoCopy&&writable(store)}).stateRows(day,false,{strict}).map(r=>({id:'due-'+r.slug,type:'deadlines',uid:hash('due/'+r.slug).slice(0,32),title:r.title,native_file:'due/'+r.slug+'.md',native_slug:r.slug,status:['closed','dropped'].includes(r.state)?'closed':r.state,...(r.problem?{problem:r.problem}:{}),start_at:startOf(r.firstDay,timezone),due_at:endOf(r.lastDay,timezone),target_at:endOf(r.targetDay,timezone),...(r.snoozedUntil?{snoozed_until:zonedToUtc(r.snoozedUntil,'00:00',timezone).toISOString()}:{}),completion_check:r.doneWhen,completion_evidence:r.closedBy,closed_at:r.closedOn,band:r.band,attention:r.attention,sentence:r.sentence,...(r.claim?{claim:r.claim}:{}),...(r.told?{told:r.told}:{}),_hash:versionOf(r),created_at:startOf(r.firstDay||day,timezone)}));
+ return createDueCommands({root:store.root,commandArgs:[],date:day,now,store,copy:alsoCopy&&writable(store)}).stateRows(day,false,{strict}).map(r=>({id:'due-'+r.slug,type:'deadlines',uid:hash('due/'+r.slug).slice(0,32),title:r.title,native_file:'due/'+r.slug+'.md',native_slug:r.slug,status:['closed','dropped'].includes(r.state)?'closed':r.state,...(r.problem?{problem:r.problem}:{}),start_at:startOf(r.firstDay,timezone),due_at:endOf(r.lastDay,timezone),target_at:endOf(r.targetDay,timezone),...(r.snoozedUntil?{snoozed_until:zonedToUtc(r.snoozedUntil,'00:00',timezone).toISOString()}:{}),completion_check:r.doneWhen,completion_evidence:r.closedBy,closed_at:r.closedOn,band:r.band,attention:r.attention,sentence:r.sentence,...(r.claim?{claim:r.claim}:{}),...(r.told?{told:r.told}:{}),...(r.silent?{silent:r.silent}:{}),_hash:versionOf(r),created_at:startOf(r.firstDay||day,timezone)}));
 }
 export function dueCommand(store,args,{copy:alsoCopy=true}={}){
  if(!Array.isArray(args)||!['add','done','target','snooze','drop','reopen','check','state','list','today','help','--help','-h','marker'].includes(args[0])||args.some(a=>typeof a!=='string'||a.length>20000)||args.some(a=>a==='--godspeed'||a.startsWith('--godspeed=')))throw Error('Unsupported obligation command');

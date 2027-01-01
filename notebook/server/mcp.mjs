@@ -9,7 +9,7 @@ import {VERSION} from '../core/version.mjs';
 import {contextStatus,markContext,setTimezone,keepAbout} from '../core/context-setup.mjs';
 import {linkTargets} from '../core/graph.mjs';
 import {latestPerDayMetric} from '../core/health-inputs.mjs';
-import {forAnAssistant,mayBeCalledOpen} from '../core/deadline-reminders.mjs';
+import {forAnAssistant,mayBeCalledOpen,whoIsSilent} from '../core/deadline-reminders.mjs';
 import {recordType,existingPerson,samePersonAnswer,collectionShape} from './save-record.mjs';
 const schema={type:'object',properties:{},additionalProperties:true};
 // A tool's object and list arguments are declared, so a client sends them as objects and lists.
@@ -57,7 +57,7 @@ export function declaredArguments(tool,args){
 // sentence instead (core/reminder-record.mjs).
 function saidOfDeadlines(query,hits){
   if(!hits.some(hit=>hit.type==='deadlines'))return hits;
-  const unsure=new Map(visibleRows(query,'deadlines').filter(d=>d.status!=='closed'&&!mayBeCalledOpen(d)).map(d=>[d.id,d.sentence]));
+  const unsure=new Map(visibleRows(query,'deadlines').filter(d=>d.status!=='closed'&&!mayBeCalledOpen(d)).map(d=>[d.id,[d.sentence,...whoIsSilent([d])].join(' ')]));
   return hits.map(hit=>hit.type==='deadlines'&&unsure.has(hit.id)?{...hit,snippet:unsure.get(hit.id)}:hit);
 }
 // The record types list_records and search_knowledge may return to an assistant:

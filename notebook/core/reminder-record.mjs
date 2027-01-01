@@ -26,7 +26,7 @@ import {createRequire} from 'node:module';
 import {fileURLToPath} from 'node:url';
 import {runChild} from './child-process.mjs';
 import {atomic,hash,withFileLockAsync} from './records/store.mjs';
-import {archiveMarks,archiveRows,instant,markOf,nameless,redactionTerms} from './prompt-archive.mjs';
+import {archiveMarks,archiveRows,instant,markOf,nameless,redactionTerms,silentMachines} from './prompt-archive.mjs';
 import {foundRequest,checkFound,settleRequest,checkSettled,placeOf} from './reminder-questions.mjs';
 import {createDueRecords} from './due-records.mjs';
 import {assistantConfiguration} from './running-notebook.mjs';
@@ -406,6 +406,7 @@ export async function recordWithoutAI({root,store,now=clockNow()}){
 
 // ================================================================ 3. what may be said
 
+const WEEKDAYS=['Sunday','Monday','Tuesday','Wednesday','Thursday','Friday','Saturday'];
 const MONTHS=['January','February','March','April','May','June','July','August','September','October','November','December'];
 // "12 March", with the year when it is not near.
 export function dayWords(day,today){
@@ -435,6 +436,9 @@ const datesOf=(strip,day)=>{
 //      {claim:'unknown', since?}   not everything was read; `since` is the earliest unread exchange (a list only)
 //   say({slug, strip, title, day, sentence, strict})  the text: `sentence` itself, or what may be said instead
 // strict (the default) is for a message somebody is sent; strict:false for a list or a screen.
+//   silent()  the line every message about reminders carries once, whatever its sentences are, or '': a machine whose
+//      chats stopped arriving, where something may have been finished that nobody here knows of. A claim then has
+//      silent:{machine, at} beside what it says.
 export function createReminderGate({root,store=null,now=clockNow(),subject=null}){
  const at=now.getTime();let known=null,find=subject,zone=null;
  const gate={};
@@ -447,23 +451,23 @@ export function createReminderGate({root,store=null,now=clockNow(),subject=null}
   const record=store?.get(RECORD_TYPE,RECORD_ID)||null,later=record&&!(ledger&&ledger.began>=record.began);
   const synced=later&&record.written_by!==machineDevice(root).id?record:null,source=synced||ledger;
   // Nobody reads for this mission control: no AI here and none behind the synced record, or nothing to read.
-  const reads=!!synced&&synced.ai!==false||ledger?.ai!==false&&hasAI(root);
-  known={off:!reads||!marks.length&&!source?.began,entries:source?.reminders||{},began:source?.began||'',
+  const reads=!!synced&&synced.ai!==false||ledger?.ai!==false&&hasAI(root),off=!reads||!marks.length&&!source?.began;
+  known={off,silent:off?[]:silentMachines(root,now,marks),entries:source?.reminders||{},began:source?.began||'',
    unread:!source?()=>-Infinity:source===ledger?unreadOnce(ledger,marks):unreadAgainst(source.days||{},Date.parse(source.began)||0,marks)};
   return known;
  }
  gate.claim=({slug,strip,strict=true})=>{
-  const {off,entries,unread,began}=knowledge(),s=subjectFor(slug);
+  const {off,entries,unread,began,silent}=knowledge(),s=subjectFor(slug),quiet=silent.length?{silent:{machine:silent[0].machine,at:new Date(silent[0].at).toISOString()}}:{};
   const mine=entries[slug],entry=mine&&s&&mine.def===definition(s)?mine:null,what=entry?standing(entry,s,strip?.from||''):null;
   // A reminder nothing was read for yet (made since): it is complete only when nothing at all was said since it began.
   const open=s?unread(entry?.n,startOf(s)):-Infinity,age=at-Date.parse(entry?entry.read_at:mine?'':began);
   const fresh=age>=-600000&&age<=(strict?MESSAGE_MS:SCREEN_MS),complete=fresh&&open===null;
   const left=what?.answer==='finished'&&s&&!s.closable?'put the new date into secrets/expires.txt, which is what ends this one':what?.left||'';
   if(what)return {claim:'told',told:{day:what.day,who:what.who,quote:what.quote,left},...(what.answer==='waiting'?{waiting:true}:{}),
-   ...(['finished','called_off'].includes(what.answer)||what.answer==='heard'&&['done','called_off','unclear'].includes(what.state)?{likely:true}:{}),...(off||complete?{}:{partly:true})};
+   ...(['finished','called_off'].includes(what.answer)||what.answer==='heard'&&['done','called_off','unclear'].includes(what.state)?{likely:true}:{}),...(off||complete?{}:{partly:true}),...quiet};
   if(off)return {claim:'off'};
-  if(complete)return {claim:'open'};
-  return {claim:'unknown',...(!strict&&fresh&&Number.isFinite(open)?{since:open}:{})};
+  if(complete)return {claim:'open',...quiet};
+  return {claim:'unknown',...(!strict&&fresh&&Number.isFinite(open)?{since:open}:{}),...quiet};
  };
  gate.say=({slug,strip,title,day,sentence,strict=true,claim=gate.claim({slug,strip,strict})})=>{
   if(claim.claim==='open'||claim.claim==='off')return sentence;
@@ -478,6 +482,12 @@ export function createReminderGate({root,store=null,now=clockNow(),subject=null}
   if(claim.waiting)return head+' You did your part on '+on+' ('+(told.who==='assistant'?by+': ':'')+'"'+quote+'"). It waits for an answer from somebody else.'+partly;
   const tell=quote?' On '+on+' '+by+': "'+quote+'"'+(/[.!?]$/.test(quote)?'':'.'):' On '+on+' something was said about it in your chats.';
   return head+tell+(told.left?' Left: '+sentenceOf(told.left):'')+(claim.likely?' So this may already be done.':'')+partly;
+ };
+ gate.silent=()=>{
+  const {silent}=knowledge();if(!silent.length)return '';
+  const today=localParts(now,zone??=zoneOf(store)).date,when=ms=>{const {date,hm}=localParts(new Date(ms),zone);return 'on '+(at-ms<6*DAY_MS?WEEKDAYS[new Date(date+'T00:00:00Z').getUTCDay()]:dayWords(date,today))+', '+hm;};
+  const from=silent.map((s,i)=>(!i?'The chats from ':i===silent.length-1?' and those from ':' those from ')+s.machine+(i?' ':' last arrived ')+when(s.at));
+  return from.join(',')+'. What you finished there since then is not known here.';
  };
  // When the chats were last read, for a text that is read hours later (the Now note), or null.
  gate.readTo=()=>{const {off,began}=knowledge(),read=Date.parse(began);return off||!Number.isFinite(read)?null:localParts(new Date(read),zone??=zoneOf(store));};

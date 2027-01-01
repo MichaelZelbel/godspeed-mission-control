@@ -267,8 +267,8 @@ async function runBriefing(job,{store,query,provider,now,notices,promiseRoot=sto
  // The open reminders the writer is given, without one the person paused until a later day: its
  // sentence would put it back in the note (review of #1442).
  const openDeadlines=()=>visibleRows(query,'deadlines').filter(d=>d.status!=='closed'&&!(d.snoozed_until&&Date.parse(d.snoozed_until)>now.getTime()));
- // One the chats say something about, or could not be checked for, is said only by its own line (due_lines): the
- // writer, who would call it still to do in its own words, does not get it.
+ // One the chats say something about, or could not be checked for, is said only by its own line (due_lines), and so is
+ // every one while a machine's chats do not arrive, because that is said beside those lines: the writer, who would call it still to do in its own words, does not get it.
  const deadlinesAtStart=openDeadlines();
  const context={goals:visibleRows(query,'goals').filter(g=>['active','adopted'].includes(g.status)),current_decision:currentDecision,waiting_steps:waitingSteps(store,now.toISOString()),work:briefWork(visibleRows(query,'work_items')),deadlines:deadlinesForMessage(store,deadlinesAtStart,now.getTime()).filter(mayBeCalledOpen),health:visibleRows(query,'health_observations').filter(h=>Date.parse(h.observed_at)>=Date.now()-7*86400000),episodes:visibleRows(query,'health_episodes').filter(h=>Date.parse(h.onset_at)>=Date.now()-30*86400000),medications:visibleRows(query,'medications').filter(h=>Date.parse(h.taken_at)>=Date.now()-30*86400000),source_receipts:[],previous:previousNotes.map(n=>({id:n.id,title:n.title,content:n.content,created_at:n.created_at,verification_id:n.verification_id,delivery_verification_id:n.delivery_verification_id})),rehearsals:rehearsals.map(r=>({id:r.id,state:r.state,error:r.error,result:r.result,finished_at:r.finished_at}))};
  // Each source's collection, and what the sources brought today (brief-items.mjs); a source not
@@ -1062,7 +1062,7 @@ async function runBriefing(job,{store,query,provider,now,notices,promiseRoot=sto
  if(toldWatch.length)try{markFindingsTold(promiseRoot,toldWatch,today);}catch(error){console.error('The research watches\' told findings could not be kept: '+String(error?.message||error).split('\n')[0].slice(0,300));}
  // The reminder files this note carries are marked, so the 08:00 reminders do not say them again. A
  // mark that cannot be written leaves them to say it twice, never to lose it.
- const sent=new Set(sentLines.map(line=>line.trim())),carried=[...datesToday].filter(([line,slug])=>slug&&sent.has(line)).map(([,slug])=>slug);
+ const sent=new Set(sentLines.map(line=>line.trim())),carried=[...datesToday].filter(([line,slug])=>/^[a-z0-9]/.test(slug)&&sent.has(line)).map(([,slug])=>slug);
  if(carried.length)try{dueCarried(store,carried,now);}catch{}
  try{dueTickedSaid(store,ticked.filter(t=>sent.has(t.line)).map(t=>t.id),{brief:true,now});}catch{}
  return {verified:true,brief_day:today,content_hash:hash(draft),delivery:'notebook',...newsOutcome,...(fallback?{fallback:true}:{}),...(cutReceipt&&!fallback?{cut:true}:{}),...(thinNote?{thin:thinNote}:{}),...(leftOut.length?{left_out:leftOut.map(o=>o.name)}:{})};

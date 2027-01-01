@@ -69,6 +69,7 @@ export function openDeadlines(store,day,now=clockNow()){
 }
 // Those past their last day and those of the next week, apart from the ones the chats say something about (`said`)
 // and the ones they could not be checked for (`unchecked`). `readTo`: when the chats were read, when they are.
+// `silent`: the line that the chats of a machine stopped arriving, when one of these needs it.
 export function nowDeadlines(store,day,now=clockNow()){
  const last=addDays(day,AHEAD_DAYS),deadlines=openDeadlines(store,day,now),gate=createReminderGate({root:store.root,store,now});
  const overdue=deadlines.filter(d=>d.state==='open'&&d.lastDay&&d.lastDay<day).sort((a,b)=>a.lastDay.localeCompare(b.lastDay)||a.title.localeCompare(b.title)).map(d=>({...d,kind:'last',day:d.lastDay}));
@@ -76,7 +77,7 @@ export function nowDeadlines(store,day,now=clockNow()){
   .sort((a,b)=>a.day.localeCompare(b.day)||a.title.localeCompare(b.title));
  const open=d=>d.claim==='open'||d.claim==='off',all=[...overdue,...coming];
  return {overdue:overdue.filter(open),coming:coming.filter(open),said:all.filter(d=>d.claim==='told').map(d=>({...d,words:gate.told(d,day)})),unchecked:all.filter(d=>d.claim==='unknown'),
-  readTo:gate.readTo()};
+  readTo:gate.readTo(),silent:all.length?gate.silent():''};
 }
 
 // Adopted goals that need a look: their date passed, or no progress for 14 days or more. A goal with
@@ -164,8 +165,8 @@ export function fitSection(label,items,room){
 
 // The note from its parts. `text` is everything but the calendar (the synced record), `calendar` the
 // calendar section (the private file); text and calendar together are at most `max` characters.
-export function composeNowNote({day,overdue=[],coming=[],said=[],unchecked=[],readTo=null,calendar=[],goals=[],open=[]},{max=MAX_CHARS}={}){
- const head='Now, as of '+day+'.'+(readTo?' Your chats are in it up to '+(readTo.date===day?'':readTo.date+' ')+readTo.hm+', nothing said later.':'');
+export function composeNowNote({day,overdue=[],coming=[],said=[],unchecked=[],readTo=null,silent='',calendar=[],goals=[],open=[]},{max=MAX_CHARS}={}){
+ const head='Now, as of '+day+'.'+(readTo?' Your chats are in it up to '+(readTo.date===day?'':readTo.date+' ')+readTo.hm+', nothing said later.':'')+(silent?' '+silent:'');
  const when=d=>d.kind==='target'?'aimed for '+d.day:'last day '+d.day;
  let room=max-head.length-1;
  const defs=[
