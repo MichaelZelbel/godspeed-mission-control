@@ -698,8 +698,13 @@ class NotUnderstood(Exception):
 
 
 def looks_like_messages(line):
-    """A line without its end is still being written. The next run reads it, so it is not a form nobody knows."""
-    return line.endswith(b"\n") and (b'"message"' in line or b'"role"' in line or b'"user"' in line)
+    """A line that is only half there is still being written. The next run reads it, so it is not a form nobody knows."""
+    if not line.endswith(b"\n"):
+        try:
+            json.loads(line.decode("utf-8", "replace"))
+        except ValueError:
+            return False
+    return b'"message"' in line or b'"role"' in line or b'"user"' in line
 
 
 def human_turns_claude(path, is_row=lambda raw, at: False):

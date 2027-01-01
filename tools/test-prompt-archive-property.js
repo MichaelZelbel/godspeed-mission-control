@@ -406,7 +406,7 @@ const CAUSES = [
   ['only three ways to reach Hermes are read', 'WHERE COALESCE(s.source, \'\') NOT IN (%s)', 'WHERE s.source IN (\'telegram\', \'desktop\', \'cli\') AND s.source NOT IN (%s)'],
   ['the end of a long answer is cut off', '    return join_answer([p for p in (scrub_answer(p, terms) for p in pieces) if p])\n', '    return join_answer([p for p in (scrub_answer(p, terms) for p in pieces) if p])[:20000]\n'],
   ['what was typed while the assistant worked is not seen', 'if queued.get("commandMode") != "prompt" or', 'if True or'],
-  ['a line that is half written is a form nobody knows', 'return line.endswith(b"\\n") and (', 'return ('],
+  ['a line that is half written is a form nobody knows', 'if not line.endswith(b"\\n"):', 'if False:'],
   ['a file that grew is taken for read', 'was[:2] == [stat.st_size, stat.st_mtime]', 'was[2]'],
   ['the history in a copied Codex chat is said once more', 'copy = bool(copied) and', 'copy = False and'],
 ];
@@ -430,10 +430,10 @@ const CAUSES = [
   try {
     const home = path.join(WORK, 'forms'), mc = path.join(home, 'mc'), meta = '{"type":"session_meta","payload":{"id":"x","source":"vscode","originator":"Codex Desktop"}}\n';
     const put = (file, text) => { const f = path.join(home, file); fs.mkdirSync(path.dirname(f), { recursive: true }); fs.writeFileSync(f, text); };
-    for (const [name, line] of [['strange', '{"kind":"message","who":"user"}\n'], ['half', '{"payload":{"type":"message","ro'], ['halfway', '{"message":{"role":"us']]) { put('.codex/sessions/2026/12/rollout-' + name + '.jsonl', meta + line); put('.claude/projects/home/' + name + '.jsonl', line); }
+    for (const [name, line] of [['strange', '{"kind":"message","who":"user"}\n'], ['whole', '{"kind":"message","who":"user"}'], ['half', '{"payload":{"type":"message","ro'], ['halfway', '{"message":{"role":"us']]) { put('.codex/sessions/2026/12/rollout-' + name + '.jsonl', meta + line); put('.claude/projects/home/' + name + '.jsonl', line); }
     fs.mkdirSync(path.join(mc, 'prompts', 'archive'), { recursive: true });
     const { out } = await real.ask({ env: { GODSPEED_HOME: home, GODSPEED_PROMPT_SOURCES: 'claude,codex', GODSPEED_PROMPT_SINCE: '2026-01-01T00:00:00Z', GODSPEED_MACHINE: 'box' }, argv: ['--godspeed', mc, 'archive'] });
-    assert.deepStrictEqual(out.match(/(?<=NOTE: could not read the chat file )\S+/g), ['strange.jsonl', 'rollout-strange.jsonl'], out); ok('a chat in a form nobody knows is named, and one that is being written is not');
+    assert.deepStrictEqual(out.match(/(?<=NOTE: could not read the chat file )\S+/g).sort(), ['rollout-strange.jsonl', 'rollout-whole.jsonl', 'strange.jsonl', 'whole.jsonl'], out); ok('a chat in a form nobody knows is named, and one that is being written is not');
   } catch (e) { bad('a chat in a form nobody knows, or one that is being written', e); }
   real.end();
 
