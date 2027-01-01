@@ -1515,6 +1515,59 @@ echo "$S104b" | head -1 | grep -qi "did not answer" && [ $((T1-T0)) -le 12 ] && 
   && ok "104b a trickling notebook is cut off by the total 8 second deadline" \
   || bad "104b trickle not cut off in time ($((T1-T0)) s)" "$S104b"
 
+# 109. Chats reach the mission control every hour (2.0.13). The schedule an earlier installer wrote carries
+#      --once-a-day; a scheduled run (nobody at a terminal) ignores it and takes it out of its own
+#      schedule entry, a run typed by hand with it still stops after the first of the day, a schedule
+#      the person changed is left alone, and a run with nothing new commits no second receipt.
+if command -v node >/dev/null 2>&1; then
+  R109="$W/hourly109"; mkdir -p "$R109/home/.godspeed" "$R109/home/.claude/projects/p" "$R109/mc/prompts/archive" "$R109/bin"
+  cp "$J7" "$R109/home/.claude/projects/p/s.jsonl"
+  printf 'GODSPEED_PROMPT_SOURCES=claude\n' > "$R109/home/.godspeed/device.env"
+  git init -q --bare "$R109/backup.git"
+  git -C "$R109/mc" init -q -b main
+  git -C "$R109/mc" -c user.name=T -c user.email=t@example.com commit -q --allow-empty -m "Save Godspeed Mission Control records"
+  git -C "$R109/mc" remote add origin "$R109/backup.git"; git -C "$R109/mc" push -q origin main 2>/dev/null
+  cat > "$R109/bin/fakecron.js" <<'FAKEJS'
+const fs = require('fs'); const f = process.argv[2];
+if (process.argv[3] === '-l') process.stdout.write(fs.readFileSync(f, 'utf8'));
+else fs.writeFileSync(f, fs.readFileSync(0, 'utf8'));
+FAKEJS
+  NODE109="$(command -v node)"
+  case "$(uname -s)" in
+    MINGW*|MSYS*|CYGWIN*) printf '@"%s" "%s" "%s" %%*\r\n' "$(cygpath -w "$NODE109")" "$(cygpath -w "$R109/bin/fakecron.js")" "$(cygpath -w "$R109/tab")" > "$R109/bin/fakecron.cmd"; FAKECRON109="$(cygpath -w "$R109/bin/fakecron.cmd")" ;;
+    *) printf '#!/bin/sh\nexec "%s" "%s" "%s" "$@"\n' "$NODE109" "$R109/bin/fakecron.js" "$R109/tab" > "$R109/bin/fakecron"; chmod +x "$R109/bin/fakecron"; FAKECRON109="$R109/bin/fakecron" ;;
+  esac
+  printf '0 5 * * * my-backup\n# Keep the mission control'"'"'s record of what you type to an AI on this computer, and its answers, up to date.\n17 * * * * "/usr/bin/node" "/home/x/godspeed/bin/prompt-harvest.js" --once-a-day >> "/home/x/.godspeed/prompt-harvest.log" 2>&1\n23 * * * * "/usr/bin/node" "/home/x/mine/prompt-harvest.js" --once-a-day --no-push\n' > "$R109/tab"
+  harv109() { ( export HOME="$R109/home" USERPROFILE="$R109/home" GODSPEED_HOME="$R109/home" GODSPEED_DIR="$R109/mc" \
+      GODSPEED_MACHINE=hourly KB_CRONTAB="$FAKECRON109" GODSPEED_HARVEST_FORCE_CRON=1 GODSPEED_HARVEST_AS_SCHEDULED="${AS109:-1}"
+      node "$HERE/prompt-harvest.js" --once-a-day --verbose "$@" 2>&1 </dev/null ); }
+  O109="$(harv109)"
+  echo "$O109" | grep -q 'every hour' && ! grep -q '^17 .*--once-a-day' "$R109/tab" && grep -q '^17 \* \* \* \* "/usr/bin/node" "/home/x/godspeed/bin/prompt-harvest.js" >> ' "$R109/tab" \
+    && ok "109 a scheduled run takes --once-a-day out of the installer's schedule line" \
+    || bad "109 the schedule line still carries --once-a-day" "$(cat "$R109/tab") $O109"
+  grep -q '^0 5 \* \* \* my-backup' "$R109/tab" && grep -q '^23 .*prompt-harvest.js" --once-a-day --no-push' "$R109/tab" \
+    && ok "109b other lines, and a line the person changed, are left alone" || bad "109b a line that is not the installer's was changed" "$(cat "$R109/tab")"
+  sed 's/Larkspur/Marigold/g' "$J7" > "$R109/home/.claude/projects/p/t.jsonl"
+  O109c="$(harv109)"
+  echo "$O109c" | grep -q 'already harvested today' && bad "109c a second scheduled run the same day stopped at once-a-day" "$O109c" \
+    || { grep -rqs Marigold "$R109/mc/prompts/archive/" && ok "109c a second run an hour later files the new chat" || bad "109c the new chat was not filed" "$O109c"; }
+  git -C "$R109/backup.git" log main --format=%s 2>/dev/null | grep -c 'Archive the prompts typed on hourly' | grep -q '^2$' \
+    && ok "109d and it reaches the backup" || bad "109d the new chat did not reach the backup" "$(git -C "$R109/backup.git" log main --format=%s)"
+  N109="$(git -C "$R109/mc" rev-list --count HEAD)"
+  O109e="$(harv109)"
+  [ "$(git -C "$R109/mc" rev-list --count HEAD)" = "$N109" ] \
+    && ok "109e a run with no new chat leaves no new commit" || bad "109e an empty run made a commit" "$O109e"
+  # typed by hand with --once-a-day: still stops after the first run of the day, schedule untouched
+  printf '17 * * * * "/usr/bin/node" "/home/x/godspeed/bin/prompt-harvest.js" --once-a-day\n' > "$R109/tab"
+  date -u +%Y-%m-%d > "$R109/home/.godspeed/prompt-harvest-last"
+  O109f="$(AS109=0 harv109)"
+  echo "$O109f" | grep -q 'already harvested today' && grep -q -- '--once-a-day$' "$R109/tab" \
+    && ok "109f typed by hand, --once-a-day still stops after the day's first run and changes no schedule" \
+    || bad "109f the flag no longer works by hand" "$O109f $(cat "$R109/tab")"
+else
+  echo "  --   109 skipped: no node, or a Windows shell without a crontab"
+fi
+
 # 108. No stand-in notebook is left running.
 [ -z "$STUB_LEAK" ] && ok "108 no stand-in notebook was left running" || bad "108 stand-in notebook still ran:$STUB_LEAK"
 
