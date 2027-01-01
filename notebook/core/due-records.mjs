@@ -57,7 +57,7 @@ export function createDueRecords({ store, files, unproven = [] }) {
 const UNPROVEN = [...unproven];
 
 // ---- what the notebook holds now
-let PAGES = null, MOMENTS = null, EVENTS = null, LOOKS = null;
+let PAGES = null, MOMENTS = null, EVENTS = null, LOOKS = null, BACK = null;
 const CACHE = new Map();
 function pages() {
   if (PAGES) return PAGES;
@@ -178,7 +178,7 @@ function commit(records, { prune = false } = {}) {
   const gone = forget.filter(key => store.get('record_history', key.slice('record_history/'.length)));
   if (gone.length) store.commit([], { removeKeys: gone });
   for (const r of records) written.add(r.record.type + '/' + r.record.id);
-  PAGES = null; MOMENTS = null; EVENTS = null;
+  PAGES = null; MOMENTS = null; EVENTS = null; BACK = null;
 }
 // A reminder as a record, in the very shape tools/due-files.js (recordsOf) gives it, with the
 // identity derived from the name so that two machines that make the same reminder make one record.
@@ -235,7 +235,7 @@ function save(o) {
 // rewritten (moments are append-only in the store). A closing made here carries no `from`, so the
 // store gives it a uid of its own, which is why one reminder closed on two machines while they
 // were apart keeps two moments after they sync, with nothing for its owner to settle.
-function writeEvent(day, { closes = [], drops = [], evidence, source, text: body }) {
+function writeEvent(day, { closes = [], drops = [], evidence, source, text: body, shownBy = null }) {
   if (!String(evidence || '').trim()) return null;
   const kind = closes.length ? 'closes' : 'drops';
   const ref = parseRef(closes[0] || drops[0] || '');
@@ -248,6 +248,9 @@ function writeEvent(day, { closes = [], drops = [], evidence, source, text: body
                              title: (known && known.head && known.head['TITLE']) || ref.slug };
   const value = closingMoment({ deadline, kind, day, window: ref.window, evidence, source: source || 'mc-due' });
   value.description = String(body || '').trim();
+  // A closing that rests on something said in a chat names that exchange (core/reminder-record.mjs), so that
+  // taking it back also says which exchange is no evidence any more.
+  if (shownBy) value.shown_by = shownBy;
   // The store refuses a reference to a record that is not there, and a reminder nobody can read
   // has no page: the moment names it by deadline_id, which is where every reader finds it anyway.
   if (!page) value.references = [];
@@ -258,7 +261,43 @@ function writeEvent(day, { closes = [], drops = [], evidence, source, text: body
   return made ? made.file : pageOf(record);
 }
 
+// TAKING A CLOSING BACK. A moment is append-only, so this is the timeline's own correction on it
+// (event_corrections with `removed_at`), which every reader of the notebook already honours: the
+// closing is gone from every list, and both the moment and the day it was taken back stay on record.
+const closingsOf = (slug) => moments().filter(record => slugOfMoment(record) === slug)
+  .sort((a, b) => a.happened_at.localeCompare(b.happened_at) || a.created_at.localeCompare(b.created_at));
+function takeBack(slug, { window = '', at }) {
+  // The last one made, whatever made it: a drop, or the closing of the window that was asked for.
+  const last = closingsOf(slug).filter(m => !window || m.obligation_kind === 'drops' || text(m.obligation_window) === window)
+    .sort((a, b) => a.created_at.localeCompare(b.created_at)).pop();
+  if (!last) return null;
+  const sequence = Math.max(0, ...store.list('event_corrections').filter(c => c.moment_id === last.id).map(c => Number(c.sequence) || 0)) + 1;
+  const record = { ...store.prepare('event_corrections', { moment_id: last.id, patch: { removed_at: at }, sequence,
+    references: [{ type: 'moments', id: last.id, uid: last.uid }] }, null), device: store.device };
+  commit([{ record, old: null }]);
+  for (const o of CACHE.values()) applyEvents(o);
+  return last;
+}
+// Every closing of this reminder that was taken back: the window (empty for a drop, which closed them
+// all), when, and the exchange it rested on. Until then, and in that exchange, nothing said is
+// evidence for that window any more (core/reminder-record.mjs).
+function reopened(slug) {
+  if (!BACK) {
+    BACK = new Map();
+    const taken = new Map();
+    for (const c of store.list('event_corrections')) if (c.patch?.removed_at) taken.set(c.moment_id, c.patch.removed_at);
+    if (taken.size) for (const m of store.list('moments')) {
+      const at = Date.parse(taken.get(m.id));
+      if (m.category !== 'obligation' || !Number.isFinite(at)) continue;
+      const name = slugOfMoment(m);
+      if (!BACK.has(name)) BACK.set(name, []);
+      BACK.get(name).push({ window: m.obligation_kind === 'drops' ? '' : text(m.obligation_window), at, exchange: m.shown_by?.exchange || '' });
+    }
+  }
+  return BACK.get(slug) || [];
+}
+
 return { DUE: path.join(store.root, 'due'), filePath, exists, slugs, parseFile, unreadable, worldEvents,
-         applyEvents, writeEvent, save, cache: CACHE, unproven: UNPROVEN, written,
-         reread: () => { PAGES = null; MOMENTS = null; EVENTS = null; LOOKS = null; CACHE.clear(); } };
+         applyEvents, writeEvent, save, closingsOf, takeBack, reopened, cache: CACHE, unproven: UNPROVEN, written,
+         reread: () => { PAGES = null; MOMENTS = null; EVENTS = null; BACK = null; LOOKS = null; CACHE.clear(); } };
 }

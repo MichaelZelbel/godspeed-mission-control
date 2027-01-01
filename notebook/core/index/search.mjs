@@ -46,7 +46,7 @@ export const SPACE = {
 // Bookkeeping nobody searches for: earlier versions of records, receipts,
 // schedules, settings. Their words would only push the notes and people
 // they belong to further down.
-export const UNSEARCHED = new Set(['record_history','jobs','job_receipts','command_receipts','work_tool_receipts','import_mappings','settings','connector_status','embeddings','review_queue_bulk_jobs','note_ai_jobs','gdrive_imports','approvals','mcp_api_tokens','mcp_preferences','notification_preferences','user_roles','github_sync_log','event_corrections','supervisor_state']);
+export const UNSEARCHED = new Set(['record_history','jobs','job_receipts','command_receipts','work_tool_receipts','import_mappings','settings','connector_status','embeddings','review_queue_bulk_jobs','note_ai_jobs','gdrive_imports','approvals','mcp_api_tokens','mcp_preferences','notification_preferences','user_roles','github_sync_log','event_corrections','supervisor_state','reminder_record']);
 const SKIPPED_KEYS = new Set(['id','uid','type','format','revision','device','user_id','references','metadata','embedding','embeddings','structured_fields','_hash','share_token','token','request_hash']);
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 // The words of a record a person would search for: every text it holds,

@@ -338,9 +338,12 @@ test('a date line is in the note\'s language, has its year when that is not this
  }
  {
   const {store,query}=workspace(t);
+  for(const title of ['Hidden fictional form','Open fictional form'])store.save('deadlines',{title,status:'open',due_at:'2026-12-08T17:00:00Z'});
   store.save('notes',{title:'Obligations needing attention',content:'Hidden fictional form: due Tuesday 8 December.',source_app:'deadline-reminder',reminder_day:today,ai_visibility:'hidden'});
   store.save('notes',{title:'Obligations needing attention',content:'Open fictional form: due Tuesday 8 December.',source_app:'deadline-reminder',reminder_day:today});
-  assert.deepEqual(remindersOn(query,today),['Open fictional form: due Tuesday 8 December.']);
+  assert.deepEqual([...remindersOn(query,today,now.getTime()).keys()],['Open fictional form: due Tuesday 8 December.']);
+  for(const d of store.list('deadlines'))store.save('deadlines',{id:d.id,status:'closed'});
+  assert.equal(remindersOn(query,today,now.getTime()).size,0,'closed since it was said, so it is not said again');
  }
 });
 
@@ -353,7 +356,7 @@ test('a reminder the brief sent is not said again by the 08:00 reminders, and on
   const {store,query}=workspace(t);add(store);
   const provider=async input=>passes(input)||'One fictional step is ready for you today.\n\nNext: walk 20 minutes after lunch.';
   const result=await briefing({id:'brief-promise-carried'},{store,query,provider:jsonWriter(provider),now:at}),content=noteOf(store,result);
-  const [line]=remindersOn(query,day);assert.ok(line&&content.split('\n').includes(line),'the brief carries the reminder: '+content);
+  const [line]=remindersOn(query,day,at.getTime()).keys();assert.ok(line&&content.split('\n').includes(line),'the brief carries the reminder: '+content);
   assert.doesNotMatch(dueCommand(store,['today']).result,/fictional form/i,'said in the brief, so silent at 08:00');
   assert.match(page(store,'fictional-form').log,new RegExp('- '+day+' SAID morning-brief'));
   assert.doesNotMatch(page(store,'fictional-form').log,new RegExp('- '+day+' SAID brief\\b'),'one mention that day, not two');

@@ -35,8 +35,8 @@ function effect(value){
   return {type:'fact',subject:factSubject,kind,value:valueText,date,cardinality:value.cardinality,confidence:value.confidence,citation:evidence};
  }
  const what=text(value.what),eventDay=day(value.day)?value.day:null,participants=Array.isArray(value.participants)?value.participants.map(subject):null;
- if(!what||!eventDay||!participants||participants.some(item=>!item)||!evidence||(value.deadline_id!==null&&id(value.deadline_id)!==value.deadline_id))return null;
- return {type:'event',what,day:eventDay,participants,citation:evidence,deadline_id:value.deadline_id??null};
+ if(!what||!eventDay||!participants||participants.some(item=>!item)||!evidence)return null;
+ return {type:'event',what,day:eventDay,participants,citation:evidence};
 }
 
 export function decodeDailyMemoryPlan(value){

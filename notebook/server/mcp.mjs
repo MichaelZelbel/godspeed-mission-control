@@ -9,6 +9,7 @@ import {VERSION} from '../core/version.mjs';
 import {contextStatus,markContext,setTimezone,keepAbout} from '../core/context-setup.mjs';
 import {linkTargets} from '../core/graph.mjs';
 import {latestPerDayMetric} from '../core/health-inputs.mjs';
+import {forAnAssistant,mayBeCalledOpen,whoIsSilent} from '../core/deadline-reminders.mjs';
 import {recordType,existingPerson,samePersonAnswer,collectionShape} from './save-record.mjs';
 const schema={type:'object',properties:{},additionalProperties:true};
 // A tool's object and list arguments are declared, so a client sends them as objects and lists.
@@ -51,6 +52,13 @@ export function declaredArguments(tool,args){
   const inner=out.options&&typeof out.options==='object'?fromJson(out.options.expected,'object'):undefined;
   if(inner)out.options={...out.options,expected:inner};
   return out;
+}
+// A search hit shows a piece of the page, and a reminder's page says "open". One that may not be called open shows its
+// sentence instead (core/reminder-record.mjs).
+function saidOfDeadlines(query,hits){
+  if(!hits.some(hit=>hit.type==='deadlines'))return hits;
+  const unsure=new Map(visibleRows(query,'deadlines').filter(d=>d.status!=='closed'&&!mayBeCalledOpen(d)).map(d=>[d.id,[d.sentence,...whoIsSilent([d])].join(' ')]));
+  return hits.map(hit=>hit.type==='deadlines'&&unsure.has(hit.id)?{...hit,snippet:unsure.get(hit.id)}:hit);
 }
 // The record types list_records and search_knowledge may return to an assistant:
 // the owner's own content, each a type whose visibility rule (visibility.mjs)
@@ -193,9 +201,9 @@ export async function mcp(input,{store,query,index,domains,scopes,delegated=fals
         }
       }
       else if(name==='retrieve_memory')value=await domains.invoke('retrieve-memory',a);
-      else if(name==='search_knowledge'){value=query.withSnapshot(()=>index.search(a.query).filter(r=>listableTypes.has(r.type)&&(!scopes||scopes.includes(toolScope('list_records',{type:r.type})))&&visibleRows(query,r.type).some(v=>v.id===r.id)));}
+      else if(name==='search_knowledge'){value=query.withSnapshot(()=>index.search(a.query).filter(r=>listableTypes.has(r.type)&&(!scopes||scopes.includes(toolScope('list_records',{type:r.type})))&&visibleRows(query,r.type).some(v=>v.id===r.id)));value=saidOfDeadlines(query,value);}
       // Hidden records leave first, then the limit counts (until 6 October 2026 five hidden notes ahead of three visible ones made a limit of 5 return none).
-      else if(name==='list_records'){if(!listableTypes.has(String(a.type)))throw Error('list_records reads the owner\'s own content, not '+a.type+' records. Use the tool made for them.');const allowed=new Set(visibleRows(query,a.type).map(r=>r.id));value=query.execute({table:a.type,filters:a.filters||[]}).data.filter(r=>allowed.has(r.id));if(a.type==='health_observations')value=latestPerDayMetric(value);value=value.slice(0,Math.max(0,Number(a.limit)||100));if(a.type==='notes')seen(value);}
+      else if(name==='list_records'){if(!listableTypes.has(String(a.type)))throw Error('list_records reads the owner\'s own content, not '+a.type+' records. Use the tool made for them.');const allowed=new Set(visibleRows(query,a.type).map(r=>r.id));value=query.execute({table:a.type,filters:a.filters||[]}).data.filter(r=>allowed.has(r.id));if(a.type==='health_observations')value=latestPerDayMetric(value);value=value.slice(0,Math.max(0,Number(a.limit)||100));if(a.type==='notes')seen(value);if(a.type==='deadlines')value=value.map(forAnAssistant);}
       // A note moved to Trash or removed is public no more, as on the screens'
       // paths. Until 7 October 2026 an assistant's did stay public.
       else if(name==='save_record'){

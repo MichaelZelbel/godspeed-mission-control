@@ -455,7 +455,7 @@ export function sameThroughRecords(store, { day = null } = {}) {
   // this check already runs under, which is never re-entered.
   const rows = how => {
     const out = new Map();
-    for (const row of createDueCommands({ root: store.root, commandArgs: [], date: when, copy: false, ...how }).stateRows(when)) out.set(row.slug, row);
+    for (const row of createDueCommands({ root: store.root, commandArgs: [], date: when, copy: false, gate: false, ...how }).stateRows(when)) out.set(row.slug, row);
     return out;
   };
   {

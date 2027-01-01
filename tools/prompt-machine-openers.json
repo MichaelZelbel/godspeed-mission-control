@@ -1,3 +1,11 @@
 {
-  "machine_banner": "^\\[(?:[A-Z][A-Z0-9 ]{2,}|(?:Cron|Webhook) delivery\\b)"
+  "machine_banner": "^\\[(?:[A-Z][A-Z0-9 ]{2,}|(?:Cron|Webhook) delivery\\b)",
+  "program_openers": [
+    {"begins": "Stop hook feedback"},
+    {"begins": "This session is being continued from a previous conversation"},
+    {"begins": "Base directory for this skill:", "then_after_last": "\nARGUMENTS:"},
+    {"begins": "<task-notification", "then_after": ["</task-notification>"]},
+    {"begins": "[System", "then_after": ["]"]},
+    {"begins": "# AGENTS.md instructions", "then_after": ["</environment_context>", "</INSTRUCTIONS>"]}
+  ]
 }

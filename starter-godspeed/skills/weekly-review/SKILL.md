@@ -34,7 +34,8 @@ in a single short question; suggest the moment they usually think about the week
    notebook tools, read `world/` and say the notebook was not reached. Use dated work
    records or version history for comparisons. On the first run, say there is no earlier review;
    describe what is there now and never invent last week.
-2. Run `godspeed-week-check` and read what it prints. It lists, problems first, deadlines past their last day,
+2. Run `godspeed-week-check` and read what it prints. It first reads what the person's chats say about their
+   deadlines, so give it three minutes. It lists, problems first, deadlines past their last day,
    days where the calendar has a double booking or several commitments, and pages whose current state is older
    than their own log, each with where it came from. Put these at the top of the review, with their sources.
    Close and change nothing because of them: they are questions for the person. If the command is missing or

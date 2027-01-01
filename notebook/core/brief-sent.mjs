@@ -213,9 +213,11 @@ export function toldOn(of,today,{days}){
 
 // The earlier days that hold a brief, for the window of news the next brief tells.
 export const sentDaysBefore=(of,today)=>sentBriefs(of,{days:KEEP_DAYS,today}).filter(b=>b.day<today&&!b.failed).map(b=>({day:b.day,created_at:b.created_at}));
-// The kept briefs as the brief's earlier notes: {id, title, content, created_at}, oldest first.
+// The kept briefs as the brief's earlier notes: {id, title, content, created_at}, oldest first. Without their date
+// lines: what was still to do that day may be done by now.
+const withoutDates=b=>{const dates=new Set(b.evidence?.due_lines||[]);return dates.size?b.text.split('\n').filter(line=>!dates.has(line.trim())).join('\n').replace(/\n{3,}/g,'\n\n').trim():b.text;};
 export const sentAsNotes=(of,today,count=3)=>sentBriefs(of,{days:KEEP_DAYS,today}).filter(b=>b.day<=today&&!b.failed).slice(0,count).reverse()
- .map(b=>({id:'brief-'+b.day,title:'Your morning briefing',content:b.text,created_at:b.created_at,source_app:'morning-brief',brief_day:b.day,sent:true,verification_id:null,delivery_verification_id:null}));
+ .map(b=>({id:'brief-'+b.day,title:'Your morning briefing',content:withoutDates(b),created_at:b.created_at,source_app:'morning-brief',brief_day:b.day,sent:true,verification_id:null,delivery_verification_id:null}));
 
 // Today, in the installation's time zone: the real clock, or GODSPEED_NOW when a test freezes it.
 export function briefToday(store,env=process.env){

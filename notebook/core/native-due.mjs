@@ -1,6 +1,7 @@
 import {createRequire} from 'node:module';import {spawnSync} from 'node:child_process';import {fileURLToPath} from 'node:url';import {hash} from './records/store.mjs';
 import {localPath} from './local-path.mjs';
 import {copyOldReminders,writable} from './due-copy.mjs';
+import {clockNow} from './reminder-record.mjs';
 import {zonedToUtc,addDays} from '../../third-party/addons/godspeed-coach/lib/clock.mjs';
 const {createDueCommands,skippedSelfChecks}=createRequire(import.meta.url)('../../tools/due.js');
 export {skippedSelfChecks};
@@ -15,22 +16,28 @@ export {skippedSelfChecks};
 // 00:00 there and its end is the last second before the next day's 00:00 there, as snoozed_until is.
 const startOf=(day,zone)=>day?zonedToUtc(day,'00:00',zone).toISOString().replace('.000Z','Z'):null;
 const endOf=(day,zone)=>day?new Date(zonedToUtc(addDays(day,1),'00:00',zone).getTime()-1000).toISOString().replace('.000Z','Z'):null;
-export function dueRows(store,now=new Date(),{copy:alsoCopy=true}={}){
+// Whether the reminder itself changed: what its chats or the day make of it is no change of the reminder, or a
+// person could not close one in Settings while a chat goes on.
+const versionOf=({sentence:_said,attention:_loud,claim:_claim,told:_told,waiting:_waiting,silent:_silent,...reminder})=>hash(reminder);
+// `strict` is for whoever sends what it gets (the 08:00 reminders, the morning brief): then a reminder is called
+// open only when the chats were read today. Every row says what may be claimed (`claim`), and `sentence` says it.
+// `silent`: a machine's chats stopped arriving; a message says that line once, whichever row it takes it from.
+export function dueRows(store,now=clockNow(),{copy:alsoCopy=true,strict=false}={}){
  const timezone=store.get('settings','installation')?.timezone||'UTC',day=new Intl.DateTimeFormat('en-CA',{timeZone:timezone,year:'numeric',month:'2-digit',day:'2-digit'}).format(now);
  // THE STORE THIS SCREEN ALREADY HAS, and the lock it may already hold: tools/due.js reads the
  // reminders out of the notebook's records now (#90), and the workspace lock is one writer at a
  // time and is never re-entered. It takes in what an older version left in due/ on the way, which
  // costs nothing when no file there has changed. A staged or read-only copy of the workspace is
  // only read (writable), and work that cannot finish is left to the next read.
- return createDueCommands({root:store.root,commandArgs:[],date:day,store,copy:alsoCopy&&writable(store)}).stateRows().map(r=>({id:'due-'+r.slug,type:'deadlines',uid:hash('due/'+r.slug).slice(0,32),title:r.title,native_file:'due/'+r.slug+'.md',native_slug:r.slug,status:['closed','dropped'].includes(r.state)?'closed':r.state,...(r.problem?{problem:r.problem}:{}),start_at:startOf(r.firstDay,timezone),due_at:endOf(r.lastDay,timezone),target_at:endOf(r.targetDay,timezone),...(r.snoozedUntil?{snoozed_until:zonedToUtc(r.snoozedUntil,'00:00',timezone).toISOString()}:{}),completion_check:r.doneWhen,completion_evidence:r.closedBy,closed_at:r.closedOn,band:r.band,attention:r.attention,sentence:r.sentence,_hash:hash(r),created_at:startOf(r.firstDay||day,timezone)}));
+ return createDueCommands({root:store.root,commandArgs:[],date:day,now,store,copy:alsoCopy&&writable(store)}).stateRows(day,false,{strict}).map(r=>({id:'due-'+r.slug,type:'deadlines',uid:hash('due/'+r.slug).slice(0,32),title:r.title,native_file:'due/'+r.slug+'.md',native_slug:r.slug,status:['closed','dropped'].includes(r.state)?'closed':r.state,...(r.problem?{problem:r.problem}:{}),start_at:startOf(r.firstDay,timezone),due_at:endOf(r.lastDay,timezone),target_at:endOf(r.targetDay,timezone),...(r.snoozedUntil?{snoozed_until:zonedToUtc(r.snoozedUntil,'00:00',timezone).toISOString()}:{}),completion_check:r.doneWhen,completion_evidence:r.closedBy,closed_at:r.closedOn,band:r.band,attention:r.attention,sentence:r.sentence,...(r.claim?{claim:r.claim}:{}),...(r.told?{told:r.told}:{}),...(r.silent?{silent:r.silent}:{}),_hash:versionOf(r),created_at:startOf(r.firstDay||day,timezone)}));
 }
 export function dueCommand(store,args,{copy:alsoCopy=true}={}){
- if(!Array.isArray(args)||!['add','done','target','snooze','drop','check','state','list','today','help','--help','-h','marker'].includes(args[0])||args.some(a=>typeof a!=='string'||a.length>20000)||args.some(a=>a==='--godspeed'||a.startsWith('--godspeed=')))throw Error('Unsupported obligation command');
+ if(!Array.isArray(args)||!['add','done','target','snooze','drop','reopen','check','state','list','today','help','--help','-h','marker'].includes(args[0])||args.some(a=>typeof a!=='string'||a.length>20000)||args.some(a=>a==='--godspeed'||a.startsWith('--godspeed=')))throw Error('Unsupported obligation command');
  if(args[0]==='help')args=['--help',...args.slice(1)];
- if(['add','done','target','snooze','drop','marker'].includes(args[0])&&!(args[0]==='marker'&&['--needed','--stale'].includes(args[1]))&&!/^[a-z0-9][a-z0-9-]{0,59}$/.test(args[1]||''))throw Error('Choose an obligation slug inside the isolated workspace');
+ if(['add','done','target','snooze','drop','reopen','marker'].includes(args[0])&&!(args[0]==='marker'&&['--needed','--stale'].includes(args[1]))&&!/^[a-z0-9][a-z0-9-]{0,59}$/.test(args[1]||''))throw Error('Choose an obligation slug inside the isolated workspace');
  const marker=args.indexOf('--set');if(marker>=0&&(!args[marker+1]||/[\r\n\t]/.test(args[marker+1])))throw Error('Calendar event identity must be a single line');
  const selfCheck=args.indexOf('--self-check');if(selfCheck>=0&&String(args[selfCheck+1]||'').trim().toLowerCase()==='file-newer'){const arg=args.indexOf('--self-check-arg');if(arg>=0)localPath(store.root,args[arg+1]||'');}
- const timezone=store.get('settings','installation')?.timezone||'UTC',day=new Intl.DateTimeFormat('en-CA',{timeZone:timezone,year:'numeric',month:'2-digit',day:'2-digit'}).format(new Date()),script=fileURLToPath(new URL('../../tools/due.js',import.meta.url));
+ const timezone=store.get('settings','installation')?.timezone||'UTC',day=new Intl.DateTimeFormat('en-CA',{timeZone:timezone,year:'numeric',month:'2-digit',day:'2-digit'}).format(clockNow()),script=fileURLToPath(new URL('../../tools/due.js',import.meta.url));
  // Historical self-check paths are never allowed to inspect another installation. Every one of
  // them is in the notebook's own records now (#90): what an older version left in due/ is taken
  // in first, so the reminder it wrote is a record before its self check is looked at, and a file
@@ -45,7 +52,8 @@ export function dueCommand(store,args,{copy:alsoCopy=true}={}){
  // writer at a time and is never re-entered, so a child started inside a lock held here would be
  // told the workspace is busy and could do nothing at all. It takes in what an older version left
  // in due/ before it answers, and retires those files afterwards, both under its own lock.
- const run=spawnSync(process.execPath,[script,...args,'--godspeed',store.root],{cwd:store.root,encoding:'utf8',timeout:15000,windowsHide:true,shell:false,env:{...process.env,GODSPEED_TODAY:day}});
+ // Its check reads no chats (GODSPEED_RECORD_MS=0): that takes minutes, and this has fifteen seconds.
+ const run=spawnSync(process.execPath,[script,...args,'--godspeed',store.root],{cwd:store.root,encoding:'utf8',timeout:15000,windowsHide:true,shell:false,env:{...process.env,GODSPEED_TODAY:day,GODSPEED_RECORD_MS:'0'}});
  // What the child wrote, for the reader that is about to ask this store for it.
  store.scan(true);
  if(run.status!==0)throw Object.assign(Error(String(run.stderr||run.stdout||'Obligation command failed').slice(0,500)),{status:run.status,stdout:run.stdout});
@@ -120,6 +128,12 @@ export function moveSettingsDeadlines(store){
 export function dueDelivered(store,slugs,now=new Date()){const timezone=store.get('settings','installation')?.timezone||'UTC',day=new Intl.DateTimeFormat('en-CA',{timeZone:timezone}).format(now);return store.withLock(()=>createDueCommands({root:store.root,date:day,commandArgs:[],store,copy:false}).recordSaid(slugs,day));}
 // The reminders the morning brief put in the note it sent: the 08:00 reminders do not say them again.
 export function dueCarried(store,slugs,now=new Date()){const timezone=store.get('settings','installation')?.timezone||'UTC',day=new Intl.DateTimeFormat('en-CA',{timeZone:timezone}).format(now);return store.withLock(()=>createDueCommands({root:store.root,date:day,commandArgs:[],store,copy:false}).recordCarried(slugs,day));}
+// What the chats closed and nobody was told yet, or only today: {id, line: "Ticked off: ...", told} (tools/due.js,
+// tickedOff). dueTickedSaid marks the ones that were said, after the note that holds them is saved; with `brief`
+// the morning brief sent them, and 08:00 then leaves them out.
+const tickCommands=(store,now)=>createDueCommands({root:store.root,date:localDay(store,now.toISOString()),now,commandArgs:[],store,copy:false});
+export const dueTicked=(store,now=clockNow())=>tickCommands(store,now).tickedOff().map(t=>({...t,line:t.line.replace(/^(TICKED|CALLED) OFF\s+/,(_,word)=>(word==='TICKED'?'Ticked':'Called')+' off: ')}));
+export function dueTickedSaid(store,ids,{brief=false,now=clockNow()}={}){if(ids.length)store.withLock(()=>tickCommands(store,now).recordTicked(ids,{brief}));}
 // The copy of the old files into the notebook's records, where the brief, the 08:00 reminders,
 // Settings and the add-ons already hold the workspace lock. Cheap when nothing changed, and never
 // the reason an answer fails: a copy left undone is done by the next run.

@@ -51,9 +51,12 @@
  *          [--self-check none|secret-changed|connection-ok|file-newer] [--self-check-arg ARG] [--link URL]
  *   mc-due target <name> YYYY-MM-DD|asap    a new day you would like it done, or as soon as you can
  *   mc-due snooze <name> YYYY-MM-DD         nothing about it until that day, this window only
- *   mc-due done <name> [--evidence "..."]   you did it: writes the event that closes it
+ *   mc-due done <name> [--evidence "..."] [--window YYYY-MM-DD]   you did it: writes the event that
+ *          closes it (--window: the round that starts on that day, of a thing that repeats)
  *   mc-due drop <name> --yes  call it off: an event too, and nothing is deleted
- *   mc-due check [<name>]     run the self checks, close what is provably done (only <name>, when given)
+ *   mc-due reopen <name> [--window YYYY-MM-DD]   it was not done after all: takes its last closing back
+ *   mc-due check [<name>]     read what your chats say about them, run the self checks, close what is
+ *                             provably done (only the self check of <name>, when given)
  *   mc-due state [--json]     open or not, for every one, and what closed it
  *   mc-due --godspeed PATH         work on a mission control somewhere else (without it: the one
  *                                  your assistant was started in, else the one you are standing in;
@@ -69,6 +72,13 @@
  * that the finished work was waiting. Two copies of one fact drift; one copy cannot. An older plan
  * file that still says `done <date>` on a STRIP line keeps working, and the run that takes it in
  * turns that word into a closing moment (its own log line is the evidence).
+ *
+ * NOTHING IN HERE IS CALLED OPEN UNLESS YOUR CHATS WERE READ FOR IT (1 January 2027). People finish
+ * things while they talk to an assistant and nobody writes the closing, so "open" used to mean
+ * "nobody closed it", and the list told them to do what they had done. Now `check` reads the chats
+ * first and closes what they show to be done, with the quote, and every line below asks
+ * notebook/core/reminder-record.mjs what may be said: that it is open, what you said about it, or
+ * that your chats could not be checked. Without an AI, or without kept chats, nothing changes.
  *
  * It reads secrets/expires.txt too, if you have one, so the dates your keys die are obligations
  * like everything else and you never write a date in two places.
@@ -143,7 +153,9 @@ function skippedSelfChecks(text) {
 // old files as the storage instead of the notebook's records, which is what ticket 02's own check
 // holds the records against (notebook/core/due-copy.mjs, sameThroughRecords) and what nothing else
 // uses. `copy: false` says the caller has already taken in what an older version left in due/.
-function createDueCommands({root,commandArgs=process.argv.slice(2),date,copy=true,store:given=null,files:onFiles=false}={}) {
+// `now` is the moment the reading of your chats is judged by. `gate: false` asks for the sentences without
+// that reading, which only ticket 02's check does, because it compares two storages and not two claims.
+function createDueCommands({root,commandArgs=process.argv.slice(2),date,now=null,copy=true,store:given=null,files:onFiles=false,gate:asked=true}={}) {
 // --godspeed and its value are pulled OUT of the list before anything else looks at it. Left in, the
 // very first thing a person types (mc-due --godspeed /somewhere check) reads "--godspeed" as the command
 // and quietly runs the list instead, which looks like it worked.
@@ -204,7 +216,13 @@ function today() {
   if(date)return date;
   const o = (process.env.GODSPEED_TODAY || "").trim();
   if (/^\d{4}-\d{2}-\d{2}$/.test(o)) return o;
-  return new Date().toISOString().slice(0, 10);
+  return clock().toISOString().slice(0, 10);
+}
+// GODSPEED_NOW (2027-03-12T08:00:00Z) replays another moment, as it does for the morning brief.
+function clock() {
+  if (now) return now;
+  const at = Date.parse((process.env.GODSPEED_NOW || "").trim());
+  return Number.isFinite(at) ? new Date(at) : new Date();
 }
 
 // ---------------------------------------------------------------- THE BAND RULE
@@ -220,6 +238,7 @@ const RANK = { red: 0, orange: 1, target: 2, yellow: 3, green: 4, asap: 5, aimin
 const GAP = { red: 1, orange: 7, yellow: 14, green: 30 };
 // After the one question, a target that passed comes back about once a week, and never louder.
 const ASAP_GAP = 7;
+const WAITING_GAP = 7;
 const WORDS = {
   red: "RUNNING OUT", orange: "SOON", yellow: "ON THE WAY", green: "PLENTY OF TIME",
   unopened: "NOT YET", aiming: "AIMING FOR", target: "TARGET TODAY", asap: "WHEN YOU CAN",
@@ -381,14 +400,14 @@ function currentWindow(o, day) {
     const started = open.filter((s) => s.from <= day);
     const s = started.length ? started[started.length - 1] : open[0];
     const b = bandFor(s, day);
-    return b ? { strip: s, band: b, missed: open.filter((x) => x !== s && endOf(x) < day).length } : null;
+    return b ? { strip: s, band: b, earlier: open.filter((x) => x !== s && endOf(x) < day) } : null;
   }
   let best = null, bestRank = Infinity;
   for (const s of open) {
     const b = bandFor(s, day);
     if (!b) continue;
     const r = RANK[b] * 1000000 + daysBetween(day, endOf(s)) + 50000;
-    if (r < bestRank) { bestRank = r; best = { strip: s, band: b, missed: 0 }; }
+    if (r < bestRank) { bestRank = r; best = { strip: s, band: b, earlier: [] }; }
   }
   return best;
 }
@@ -509,7 +528,7 @@ function load(day,mutate=true) {
   for (const slug of slugs()) {
     const o = parseFile(slug) || unreadable(slug);
     if (o.problem && !o.dropped) {
-      rows.push({ o, slug, title: o.head["TITLE"] || slug, band: "unreadable", strip: null, left: null, missed: 0,
+      rows.push({ o, slug, title: o.head["TITLE"] || slug, band: "unreadable", strip: null, left: null, earlier: [],
                   lastSaid: null, problem: o.problem });
       continue;
     }
@@ -519,7 +538,7 @@ function load(day,mutate=true) {
       band: cur ? cur.band : (o.dropped ? "dropped" : "closed"),
       strip: cur ? cur.strip : null,
       left: cur ? daysBetween(day, endOf(cur.strip)) + 1 : null,
-      missed: cur ? cur.missed : 0,
+      earlier: cur ? cur.earlier : [],
       lastSaid: o.said.reduce((b, s) => (s.date <= day && (!b || s.date > b) ? s.date : b), null),
     });
   }
@@ -541,10 +560,24 @@ function asking(r, day) {
   return !first || first === day;
 }
 
-function sentence(r, day) {
+// WHAT MAY BE CLAIMED about one window of a reminder (notebook/core/reminder-record.mjs): 'open', 'told',
+// 'unknown' or 'off'. `strict` is for a message somebody is sent, which wants a reading of today.
+let gate = null;
+const claimOf = (slug, strip, strict) => gate ? gate.claim({ slug, strip, strict }) : { claim: "off" };
+const plainly = (claim) => claim.claim === "open" || claim.claim === "off";
+// The one way a reminder gets its words, in the list, in the brief and in the notebook.
+function wordsFor(r, day, strict) {
+  const claim = claimOf(r.slug, r.strip, strict), own = sentence(r, day, strict);
+  return plainly(claim) ? own : gate.say({ slug: r.slug, strip: r.strip, title: r.title, day, sentence: own, strict, claim });
+}
+
+function sentence(r, day, strict) {
   const to = r.strip.to, left = r.left, aim = aimOf(r.strip);
-  const also = r.missed
-    ? " And " + r.missed + " earlier one" + (r.missed === 1 ? "" : "s") + " closed without you saying it was done."
+  // That an earlier round ended without your word is a claim about your chats too: only the rounds they were
+  // read for, with nothing found, are counted.
+  const missed = r.earlier.filter((s) => plainly(claimOf(r.slug, s, strict))).length;
+  const also = missed
+    ? " And " + missed + " earlier one" + (missed === 1 ? "" : "s") + " closed without you saying it was done."
     : "";
   if (r.band === "unopened") {
     const wait = daysBetween(day, r.strip.from);
@@ -581,9 +614,11 @@ function sentence(r, day) {
 // Whether a thing may be said this morning. A deadline follows its step's gap; a target follows
 // the one rule every target follows: nothing before its day, one mention on it, one question the
 // first morning after, then about once a week. A deadline with a target also speaks on that day.
-function sayable(r, day) {
+function sayable(r, day, strict = true) {
   const aim = aimOf(r.strip);
   if (pausedOn(r.strip, day)) return false;
+  // You did your part and somebody else has to answer: once a week is enough, however close the last day is.
+  if (r.lastSaid && daysBetween(r.lastSaid, day) < WAITING_GAP && claimOf(r.slug, r.strip, strict).waiting) return false;
   if (!r.strip.to) {
     if (r.band === "aiming") return false;
     if (r.band === "target") return true;
@@ -713,9 +748,13 @@ function help() {
   mc-due target <name> YYYY-MM-DD   a new day you would like it done
   mc-due target <name> asap         as soon as you can (it stays, mentioned about weekly)
   mc-due snooze <name> YYYY-MM-DD   nothing about it until that day; this window only, no date changes
-  mc-due done <name> [--evidence "..."]   you did it (written down as a moment on your timeline)
+  mc-due done <name> [--evidence "..."] [--window YYYY-MM-DD]
+                                 you did it (written down as a moment on your timeline);
+                                 --window: the round that starts on that day, of a thing that repeats
   mc-due drop <name> --yes       call it off; nothing is deleted
-  mc-due check [<name>]          run the self checks, close what is provably done (only <name>, when given)
+  mc-due reopen <name> [--window YYYY-MM-DD]   it was not done after all: its last closing is taken back
+  mc-due check [<name>]          read what your chats say about them, run the self checks, close what is
+                                 provably done (only the self check of <name>, when given)
   mc-due state [--json]          open or not, for every one, and what closed it
   mc-due --godspeed PATH              a mission control somewhere else
 
@@ -768,17 +807,25 @@ function cmdList(day, capped, said = false) {
   // for whatever the brief did not carry, 8 December 2026).
   const on = (r, channel) => r.o.said.some((x) => x.date === day && x.channel === channel);
   const carried = capped ? live.filter((r) => on(r, "morning-brief")) : [];
+  if (capped) for (const t of tickedFor(rows, day)) { console.log(t.line); said = true; markTicked(t, day, "ticked-off"); }
   // MORE THAN THREE RUNNING OUT IN THE SAME WEEK BECOMES ONE LINE. Seven lines is a page nobody
   // reads, and "you have taken on too much this week" is the honest thing that week is about.
   const soon = live.filter((r) => {
     if (carried.includes(r)) return false;
+    if (capped && !sayable(r, day) && claimOf(r.slug, r.strip, true).waiting) return false;
     for (let i = 0; i <= 7; i++) if (bandOf(r.strip.from, r.strip.to, addDays(day, i)) === "red") return true;
     return false;
   });
   if (capped && soon.length > CAP) {
     console.log(soon.length + " things run out of time this week, which is more than one morning can carry.");
     console.log("Pick the two you will really do, and drop or move the rest:");
-    for (const r of soon) console.log("  - " + r.title + " (last day " + r.strip.to + ")");
+    const claims = new Map(soon.map((r) => [r, claimOf(r.slug, r.strip, true)]));
+    if ([...claims.values()].some((c) => c.claim === "unknown")) console.log("I could not check your chats for all of them, so some may already be done:");
+    for (const r of soon) {
+      const c = claims.get(r);
+      console.log("  - " + r.title + " (last day " + r.strip.to + (c.claim === "unknown" ? ", not checked" : c.claim === "told" ? "; " + gate.told(c, day) : "") + ")");
+    }
+    sayWhoIsSilent(soon);
     return 0;
   }
   // AT MOST THREE A DAY, NOT THREE A CALL. Your brief gets re-run when a morning goes wrong, and a
@@ -809,7 +856,7 @@ function cmdList(day, capped, said = false) {
       continue;
     }
     if (!r.strip) { console.log((r.o.dropped ? "CALLED OFF     " : "DONE      ") + r.title); continue; }
-    console.log(WORDS[r.band].padEnd(15) + sentence(r, day));
+    console.log(WORDS[r.band].padEnd(15) + wordsFor(r, day, capped));
     // In the full list the question comes with its two answers, so the assistant knows what to
     // run when you reply. Your brief (today) gets the question alone, in plain words.
     if (!capped && asking(r, day)) {
@@ -829,7 +876,36 @@ function cmdList(day, capped, said = false) {
             ? selfCheckWords(c, scArg) : (r.o.head["SELF-CHECK"] || ""))));
     }
   }
+  sayWhoIsSilent(show);
   return 0;
+}
+// Once for everything that was just said: a machine whose chats stopped arriving, so what you finished there is not known.
+function sayWhoIsSilent(rows) { const line = gate && rows.some((r) => r.strip) && gate.silent(); if (line) console.log(line); }
+
+// WHAT YOUR CHATS CLOSED IS SAID ONCE, before the rest, so that a wrong closing can be put back the same
+// morning (mc-due reopen). The mark in its log names the moment; asking twice on one day gives the same page.
+// A morning brief that carried it marks it as such, and then `today` leaves it out, as it does a reminder.
+const TICKED_A_DAY = 5;
+const tickMark = (o, id) => o.log.map((l) => l.match(/^- (\S+) SAID (ticked-off(?:-brief)?) (\S+)\s*$/)).find((m) => m && m[3] === id);
+function tickedFor(rows, day) {
+  const out = [];
+  if (gate) for (const r of rows) for (const m of keep.closingsOf ? keep.closingsOf(r.slug) : []) {
+    if (!m.shown_by || !m.shown_by.quote) continue;
+    const told = tickMark(r.o, m.id);
+    if (told && (told[1] !== day || told[2] !== "ticked-off")) continue;
+    const off = m.obligation_kind === "drops" || m.shown_by.called_off;
+    out.push({ r, id: m.id, told: !!told, line: (off ? "CALLED OFF" : "TICKED OFF").padEnd(15) + gate.ticked({ title: r.title, day, told: m.shown_by }) });
+  }
+  return out.sort((a, b) => b.told - a.told).slice(0, TICKED_A_DAY);
+}
+// The mark is written by whoever said the line, once it is printed or the note that holds it is saved.
+// "ticked-off-brief": a brief carried it, so it is said for good.
+function markTicked(t, day, word) {
+  const today = "- " + day + " SAID ticked-off " + t.id;
+  if (!t.told) logLine(t.r.o, day, "SAID " + word + " " + t.id);
+  else if (word === "ticked-off-brief") t.r.o.log = t.r.o.log.map((l) => l.trim() === today ? "- " + day + " SAID " + word + " " + t.id : l);
+  else return;
+  save(t.r.o);
 }
 
 function cmdAdd(day) {
@@ -934,6 +1010,7 @@ function cmdAdd(day) {
   return 0;
 }
 
+const openWindows = (o) => { const open = o.strips.filter((s) => s.state === "open"); return open.length ? "Open: " + open.map(windowWords).join("; ") + "." : "None is open."; };
 function cmdDone(day) {
   const slug = args[1];
   if (!slug) { console.log("Which one?  mc-due done <name>"); return 1; }
@@ -941,7 +1018,10 @@ function cmdDone(day) {
   const o = parseFile(slug);
   if (!o) { console.log("You have nothing called " + slug + ". Type mc-due to see the list."); return 1; }
   if (o.problem) { console.log("due/" + slug + ".md needs a look: " + o.problem + ". Nothing was changed."); return 1; }
-  const cur = currentWindow(o, day);
+  // --window names one round of a thing that repeats, for a round before this one that nobody closed.
+  const round = argOf("--window", "");
+  const cur = round ? { strip: o.strips.find((s) => s.state === "open" && s.from === round) } : currentWindow(o, day);
+  if (round && !cur.strip) { console.log("No open window of " + slug + " starts on " + round + ". " + openWindows(o)); return 1; }
   if (!cur) { console.log("Nothing was open on " + slug + "."); return 0; }
   // Your word is the evidence, plus whatever you or your assistant name as showing it.
   const extra = String(argOf("--evidence", "") || "").trim();
@@ -1125,6 +1205,68 @@ function cmdDrop() {
   return 0;
 }
 
+// REOPEN. It was not done, or not called off, after all. The last closing is taken back, whatever made it: you,
+// a self check, or your chats. What was said up to now is no evidence for that window any more, so the next
+// reading cannot close it again with the same words (notebook/core/reminder-record.mjs).
+function cmdReopen(day) {
+  const slug = args[1], round = argOf("--window", "");
+  if (!slug) { console.log("Which one?  mc-due reopen <name>"); return 1; }
+  const o = parseFile(slug);
+  if (!o) { console.log("You have nothing called " + slug + ". Type mc-due to see the list."); return 1; }
+  if (o.problem) { console.log("due/" + slug + ".md needs a look: " + o.problem + ". Nothing was changed."); return 1; }
+  if (round && !o.strips.some((s) => s.from === round)) { console.log("No window of " + slug + " starts on " + round + "."); return 1; }
+  const back = keep.takeBack(slug, { window: round, at: clock().toISOString() });
+  if (!back) { console.log("Nothing to put back: " + slug + (round ? " was not closed for the window from " + round : " was not closed or called off") + "."); return 1; }
+  const strip = o.strips.find((s) => s.from === back.obligation_window);
+  logLine(o, day, "you put it back: " + (back.obligation_kind === "drops" ? "it is not called off" : "the window " + (strip ? windowWords(strip) : back.obligation_window) + " is open again"));
+  // An add-on's deadline you put back is one you touched, so it is yours from now on.
+  if (o.head["ADDON"]) o.head["ADDON-STATE"] = "yours";
+  save(o);
+  console.log("Put back " + slug + (strip ? " (" + windowWords(strip) + ")" : "") + ": it is open again. Nothing said about it up to now will close it.");
+  return 0;
+}
+
+// WHAT YOUR CHATS SHOW TO BE DONE, closed through the same door as `done` and `drop`. Every entry has a quote that
+// stands word for word in the exchange it names (notebook/core/reminder-record.mjs checked it); a window that
+// was closed in the meantime is left as it is. {slug, window, drop, calledOff, day, who, quote, exchange}
+// `more` says before each of them whether there is time for another one.
+function closeFromRecord(closings, more = () => true) {
+  const closed = [], day = today();
+  for (const c of closings) {
+    if (!more()) break;
+    const o = parseFile(c.slug), strip = o && !o.problem && !o.dropped && o.strips.find((s) => s.state === "open" && (s.from || "") === c.window);
+    if (!strip || !String(c.quote || "").trim()) continue;
+    const evidence = "on " + (c.day || day) + " " + (c.who === "assistant" ? "your assistant wrote" : "you said") + ": \"" + c.quote + "\"";
+    const rel = writeEvent(isDate(c.day) && c.day <= day ? c.day : day, {
+      ...(c.drop ? { drops: ["due/" + c.slug] } : { closes: ["due/" + c.slug + "#" + strip.from] }),
+      evidence, source: "the record of your chats",
+      shownBy: { exchange: c.exchange, day: c.day, who: c.who, quote: c.quote, ...(c.calledOff ? { called_off: true } : {}) },
+      text: (o.head["TITLE"] || c.slug) + ": " + (c.calledOff ? "called off" : "done") + (c.drop ? "." : " (window " + windowWords(strip) + ")."),
+    });
+    if (!rel) continue;
+    logLine(o, day, (c.calledOff ? "called off" : "closed") + " by the record of your chats (" + rel + "): " + evidence);
+    save(o);
+    closed.push({ slug: c.slug, window: c.window });
+  }
+  return closed;
+}
+
+// READ THE CHATS FIRST (1 January 2027), in a child process and before any lock is taken, so that no AI is ever
+// asked while the workspace is held. Whatever comes of it, the check goes on: what could not be read is said
+// by the sentences themselves. How long it may take, and why, stands beside READ_MS in notebook/core/reminder-record.mjs.
+// GODSPEED_RECORD_MS is another time to read; 0 does not read at all.
+function readTheRecord() {
+  const wish = (process.env.GODSPEED_RECORD_MS || "").trim(), other = /^\d+$/.test(wish) ? Number(wish) : null;
+  const dir = other !== 0 && notebookCore();
+  if (!dir) return;
+  try {
+    const { worthReading, READ_MS, STOP_AFTER_MS } = require(path.join(dir, "reminder-record.mjs")), ms = other || READ_MS;
+    if (!worthReading(godspeed)) return;
+    require("child_process").spawnSync(process.execPath, [path.join(dir, "..", "scripts", "reminder-record.mjs"), "--godspeed", godspeed, "--ms", String(ms)],
+      { cwd: godspeed, stdio: "ignore", windowsHide: true, timeout: ms + STOP_AFTER_MS, env: process.env });
+  } catch (e) { /* the sentences say what was not read */ }
+}
+
 function cmdCheck(day) {
   const only = args[1] && !args[1].startsWith("--") ? args[1] : "";
   // A check of one thing touches that thing only: rolling would adopt keys and grow windows of every other deadline.
@@ -1170,8 +1312,10 @@ function cmdCheck(day) {
   return problems ? 1 : looks ? 3 : 0;
 }
 
-function stateRows(day=today(),mutate=false) {
+// `strict` is for a caller that sends what it gets: the 08:00 reminders and the morning brief.
+function stateRows(day=today(),mutate=false,{strict=false}={}) {
   return load(day,mutate).map((r) => {
+    const claim = r.strip ? claimOf(r.slug, r.strip, strict) : null;
     // Never closed and never open: nothing about it can be known until it is fixed.
     // A deadline an add-on made says whose it is, its key, and whether the person touched it.
     const addon = addonOf(r.o);
@@ -1180,11 +1324,13 @@ function stateRows(day=today(),mutate=false) {
       closedBy: "", selfCheck: "none", ...(addon ? { addon } : {}) };
     const last = r.o.strips.filter((s) => s.state !== "open").sort((a, b) => (a.closed < b.closed ? -1 : 1)).pop();
     return {
-      slug: r.slug, title: r.title, band:r.band, attention:!!r.strip&&sayable(r,day), sentence:r.strip?sentence(r,day):null, state: r.band === "unopened" ? "unopened" : r.strip ? "open" : r.band,
+      slug: r.slug, title: r.title, band:r.band, attention:!!r.strip&&sayable(r,day,strict), sentence:r.strip?wordsFor(r,day,strict):null, state: r.band === "unopened" ? "unopened" : r.strip ? "open" : r.band,
       firstDay: r.strip ? r.strip.from : "", lastDay: r.strip ? r.strip.to : "",
       ...(r.strip && aimOf(r.strip) ? { targetDay: aimOf(r.strip) } : {}),
       // While a pause holds: the day it ends, so the notebook leaves the window out until then too.
       ...(r.strip && pausedOn(r.strip, day) ? { snoozedUntil: snoozedOf(r.strip) } : {}),
+      // What the chats say about it, in every row that is not simply open (see claimOf).
+      ...(claim && gate ? { claim: claim.claim, ...(claim.told ? { told: claim.told } : {}), ...(claim.waiting ? { waiting: true } : {}), ...(claim.silent ? { silent: gate.silent() } : {}) } : {}),
       doneWhen: (r.o.head["DONE-WHEN"] || "").trim(), closedOn: last ? last.closed : "", closedBy: last ? last.by : "",
       // Anything but "none" closes itself in `mc-due check`, so the stop check never guesses at it.
       selfCheck: (r.o.head["SELF-CHECK"] || "").trim().toLowerCase() || "none",
@@ -1195,13 +1341,17 @@ function stateRows(day=today(),mutate=false) {
   }
 function cmdState(day) {
   const rows=stateRows(day,true);
-  if (has("--json")) { console.log(JSON.stringify(rows)); return 0; }
-  for (const r of rows) console.log((r.state.toUpperCase() + " ").padEnd(9) + r.slug + (r.closedBy && r.state !== "open" ? "  (" + r.closedBy + ")" : "") + (r.problem ? "  (" + r.problem + ")" : ""));
+  // `claim` is said only where chats are read: without an AI, or without kept chats, this prints what it always did.
+  if (has("--json")) { console.log(JSON.stringify(rows.map(({ claim, ...r }) => (claim && claim !== "off" ? { ...r, claim } : r)))); return 0; }
+  const unsure = (r) => r.state === "open" && (r.claim === "told" || r.claim === "unknown");
+  for (const r of rows) console.log((r.state.toUpperCase() + (unsure(r) ? "? " : " ")).padEnd(9) + r.slug + (r.closedBy && r.state !== "open" ? "  (" + r.closedBy + ")" : "") + (r.problem ? "  (" + r.problem + ")" : "") +
+    (r.claim === "told" ? "  (" + gate.told(r, day) + ")" : r.claim === "unknown" ? "  (your chats were not all read, so it may already be done)" : ""));
+  const quiet = rows.find((r) => r.silent); if (quiet) console.log(quiet.silent);
   return 0;
 }
 
 // readme:begin (a copy of notebook/recipes/due/reference/due-room.md; tools/test-due.sh checks it byte for byte)
-const README = "# Deadlines - the things with a day\n\n**You start with none of these, and none of them costs you anything.** Your mission control keeps\nits first one the moment you tell it about something with a day attached: a day you would like it\ndone by, or a last day before it costs you. If you never do, there is nothing to keep and you have\nlost nothing.\n\n## Why this is not a reminder\n\nA calendar reminder fires on a date and knows nothing else. It cannot tell whether you already did\nthe thing, so it goes off afterwards, and after that happens a few times you stop reading\nreminders. Then one of them stops on its last occurrence whether or not the job got done, and that\nis the one that mattered.\n\nEverything below is built to fix both halves of that.\n\n## Three dates, and you usually need only one\n\nEvery one of these can carry up to three dates:\n\n- **The day you can start.** Optional. If you leave it out, it is the day you add the thing.\n- **The day you would like it done.** A target, soft, like a date in a calendar. Missing it costs\n  you nothing.\n- **The day it starts costing you.** A deadline, hard: after it there is a fee, a fine, a lost\n  chance.\n\nIt needs at least a target or a deadline. Many people only ever need the target.\n\n| What it has | What your mission control does |\n|---|---|\n| **A deadline only** | The window below: quiet at first, louder as the last day comes. After the last day your brief mentions it twice more, three days apart, then waits for your word; it stays open until you close it or drop it. |\n| **A target only** | Nothing until that day. One mention on the day. Once it has passed it never gets louder: the next morning it asks you once, \"A new date, or as soon as you can?\" A new date becomes the new target. \"As soon as you can\", or no answer at all, keeps it open with a gentle line in your brief about once a week, until you finish it or drop it. |\n| **Both** (a tax return: aim for the end of January, must by the end of February) | The deadline's window, plus one mention on the target day. After the target it says you are past it and names the deadline. It does not ask for a new date, because the deadline decides. |\n| **Repeating** | A new window each time. The target sits at the same place inside every window. |\n\nIn your morning's three places, a target you have passed comes after every deadline, and it never\ngets louder than that one line. It is a wish you gave yourself, not a bill.\n\n## The window, for a deadline\n\nA deadline holds **the first day you can do the thing, and the last day you still can.** Not a due\ndate. A window.\n\nHow loud your mission control gets follows how much of the window is left, as a fraction:\n\n| Left of the window | Your mission control |\n|---|---|\n| more than half | says it once when the window opens, then at most monthly |\n| half to a quarter | a line in your brief about every fortnight |\n| a quarter to a tenth | its own line, near the top, about weekly |\n| the loud days at the end: a tenth of the window, never fewer than three days and never more than fourteen | every morning |\n\n**One rule, whether the window is a week or a year.** That is the whole reason you can have a\nhundred of these. There is nothing to tune per item, and if a thing feels like it needs its own\nsetting, the window is wrong rather than the rule. A target adds no setting either: every target\nbehaves the same way.\n\n## Where one lives, and what it looks like\n\n**Each one is a page in your notebook**, under `Deadlines/`, named after its own title:\n\n```\nDeadlines/Car service before the warranty runs out.md\n\n---\ntitle: Car service before the warranty runs out\ndone_when: The car has been serviced at a garage the warranty accepts.\ncost_if_missed: The warranty ends. A gearbox after that is mine to pay for.\nself_check: none\nrepeats: yearly\nlink: https://example.com/book-a-service\nsource: me, 2026-08-29\nwindows:\n  - start: 2026-09-01\n    deadline: 2027-02-28\n---\n- 2026-08-29 created, window 2026-09-01 to 2027-02-28\n```\n\nThe page carries a few more lines your notebook keeps for every page of every kind: when it was\nmade, when it last changed, and the name by which all your computers know it is this same page.\n\nA target is one more line in the window, and a window may carry `target`, `moved` and an\n`extra` list as well, each left empty when it has nothing to say. A present to buy before a\nbirthday, with no deadline at all, has `start: 2026-04-20`, `target: 2026-05-10` and an empty\n`deadline:`: from the 20th of April, aiming for the 10th of May, and no last day. With both, the\nwindow carries a start, a deadline and a target together. When you give a new day after missing\none, it is written beside the old one as `moved: 2027-02-10`.\n\nPlain Markdown. Read it, edit it in Obsidian or any editor, and the next command reads what you\nwrote. Your notebook carries it to your other computers the way it carries every note, so one you\nadd on one computer is there on the next, with nobody running Git.\n\n**A repeating thing is ONE page that grows a new window each time**, never one page per occurrence.\nThat is what keeps a hundred of these at a hundred pages instead of thousands.\n\n## The four questions, asked once\n\nWhen you add one, answer four things and never be asked again:\n\n1. What is true when this is finished?\n2. Is there a day after which this costs you something, or is it a day you would like to have it\n   done by? (Or both. And if you cannot start yet, from when.)\n3. What does it cost you if it slips? Only asked when there is a deadline: a target costs nothing.\n4. **How could your mission control tell you did it, without asking you?**\n\nThe fourth is the one that matters and the one everybody skips. Some things can answer it. A key is\nreplaced when the date in `secrets/expires.txt` moves. A backup happened if the file is newer than\nthe window. Those close themselves and never nag you again after you act, which is exactly the\nfailure that kills every reminder app.\n\nMost things cannot answer it, and **that is a fine answer**. Nobody can tell your mission control that you\nsubmitted a timesheet into somebody else's website. Those say so and wait for you to say the word.\nAsk the question anyway, every time, because knowing which kind a thing is changes what you build\naround it.\n\n## No date, not eligible\n\n`mc-due add` refuses anything that has neither a target nor a deadline, in those words. That\nrefusal is the only thing between these and a to-do app you stop maintaining. \"Someday\" is\nnot a target; \"by the 10th of May\" is.\n\n## Three states, and only three\n\n**open, done, dropped.** Done can happen by itself when there is a self check. **Dropped only ever\ncomes from you**, which is why the command makes you type `--yes`.\n\n**Done is never written on the page.** The page is the plan. When a thing is finished, that is\nsomething that happened, so it goes where the things that happened go: a moment on your notebook's\ntimeline, `Timeline/<the day> Done: <its title>`, which names the reminder and carries, on an\n`evidence:` line, what shows it (your words, a receipt, a commit). A drop is the same moment with\n\"Dropped\". Everything that asks \"is this still open\" works it out from those moments, so there is\nonly one place the answer can live and nothing can disagree with it. Why: in the mission control\nthis kit comes from, a post was approved and published in a working session, the memory wrote that\ndown the same day, and the plan kept saying open, so the morning brief told its owner for five\nmornings that the finished work was waiting. `mc-due done` and `mc-due drop` write the moment for\nyou, and when your assistant finishes one of these with you in a session it closes it before the\nsession ends.\n\nA closing is a moment like any other, so it travels with your notebook. Close one on the computer\nin your kitchen and the computer in your office knows it the next time the two talk, with nothing\nto save by hand and nothing for you to settle if you closed the same one on both.\n\nSomething whose window closed without being done **stays open**. Nothing tidies it away, because\nfor a deadline \"nobody got to it\" is the failure, not a quiet success. It does stop shouting:\nyour brief mentions it twice more, three days apart, and then waits for your word, because the\nlikeliest reason is that you did it and forgot to say so. The full list keeps showing it.\n\n## Your keys are already among them\n\nIf you have `secrets/expires.txt`, the list of when each key runs out, `mc-due` reads it and treats each key as one of\nthese. You never write a date in two places, and there is one thing nagging you rather than two\nthat disagree. Moving the date in that file is still the off switch, and it is now also the proof:\nmoving it forward is what replacing a key looks like from outside, so the reminder closes itself.\n\n## You do not need a calendar\n\nNot for any of this. If you do have one, your assistant can add **one entry per thing**, and one is\nthe whole rule. For a deadline it goes on the day your mission control starts being loud, not on the day the thing dies, and\nthe death date goes in the title so the single entry says both. For a target it goes on the target\nday, and a thing with both gets the target-day entry with the deadline in its title. Never two\nentries about one date: the day they disagree with each other you stop believing either.\n\nIt comes out again when you finish, as long as the day has not passed yet. That is the part that\nmakes one entry safe, because otherwise an entry you already acted on sits there being wrong. A day\nthat has already gone by is left alone: it is a record of what happened.\n\nYou can also go the other way and add one from your phone, by writing an event that says\n`mission control: from 1 Feb`. **The calendar never decides when you get nagged and never knows whether you\nacted.**\n\n## The commands\n\n```\nmc-due                     everything, loudest first\nmc-due today               at most three, which is what your morning brief reads\nmc-due add <name> ...      make one: --target, --to (the deadline), or both\nmc-due target <name> D     a new day you would like it done (or: asap, as soon as you can)\nmc-due done <name>         you did it (a moment on your notebook's timeline says so)\nmc-due drop <name> --yes   call it off; nothing is deleted\nmc-due check [<name>]      run the self checks, close what is provably done (only <name>, when given)\nmc-due state               which are open, and what closed the others\n```\n\nThe card is `procedures/what-runs-out-and-when.md` in the kit. The guide: https://godspeedmissioncontrol.com/guide/deadlines\n";
+const README = "# Deadlines - the things with a day\n\n**You start with none of these, and none of them costs you anything.** Your mission control keeps\nits first one the moment you tell it about something with a day attached: a day you would like it\ndone by, or a last day before it costs you. If you never do, there is nothing to keep and you have\nlost nothing.\n\n## Why this is not a reminder\n\nA calendar reminder fires on a date and knows nothing else. It cannot tell whether you already did\nthe thing, so it goes off afterwards, and after that happens a few times you stop reading\nreminders. Then one of them stops on its last occurrence whether or not the job got done, and that\nis the one that mattered.\n\nEverything below is built to fix both halves of that.\n\n## Three dates, and you usually need only one\n\nEvery one of these can carry up to three dates:\n\n- **The day you can start.** Optional. If you leave it out, it is the day you add the thing.\n- **The day you would like it done.** A target, soft, like a date in a calendar. Missing it costs\n  you nothing.\n- **The day it starts costing you.** A deadline, hard: after it there is a fee, a fine, a lost\n  chance.\n\nIt needs at least a target or a deadline. Many people only ever need the target.\n\n| What it has | What your mission control does |\n|---|---|\n| **A deadline only** | The window below: quiet at first, louder as the last day comes. After the last day your brief mentions it twice more, three days apart, then waits for your word; it stays open until you close it or drop it. |\n| **A target only** | Nothing until that day. One mention on the day. Once it has passed it never gets louder: the next morning it asks you once, \"A new date, or as soon as you can?\" A new date becomes the new target. \"As soon as you can\", or no answer at all, keeps it open with a gentle line in your brief about once a week, until you finish it or drop it. |\n| **Both** (a tax return: aim for the end of January, must by the end of February) | The deadline's window, plus one mention on the target day. After the target it says you are past it and names the deadline. It does not ask for a new date, because the deadline decides. |\n| **Repeating** | A new window each time. The target sits at the same place inside every window. |\n\nIn your morning's three places, a target you have passed comes after every deadline, and it never\ngets louder than that one line. It is a wish you gave yourself, not a bill.\n\n## The window, for a deadline\n\nA deadline holds **the first day you can do the thing, and the last day you still can.** Not a due\ndate. A window.\n\nHow loud your mission control gets follows how much of the window is left, as a fraction:\n\n| Left of the window | Your mission control |\n|---|---|\n| more than half | says it once when the window opens, then at most monthly |\n| half to a quarter | a line in your brief about every fortnight |\n| a quarter to a tenth | its own line, near the top, about weekly |\n| the loud days at the end: a tenth of the window, never fewer than three days and never more than fourteen | every morning |\n\n**One rule, whether the window is a week or a year.** That is the whole reason you can have a\nhundred of these. There is nothing to tune per item, and if a thing feels like it needs its own\nsetting, the window is wrong rather than the rule. A target adds no setting either: every target\nbehaves the same way.\n\n## Where one lives, and what it looks like\n\n**Each one is a page in your notebook**, under `Deadlines/`, named after its own title:\n\n```\nDeadlines/Car service before the warranty runs out.md\n\n---\ntitle: Car service before the warranty runs out\ndone_when: The car has been serviced at a garage the warranty accepts.\ncost_if_missed: The warranty ends. A gearbox after that is mine to pay for.\nself_check: none\nrepeats: yearly\nlink: https://example.com/book-a-service\nsource: me, 2026-08-29\nwindows:\n  - start: 2026-09-01\n    deadline: 2027-02-28\n---\n- 2026-08-29 created, window 2026-09-01 to 2027-02-28\n```\n\nThe page carries a few more lines your notebook keeps for every page of every kind: when it was\nmade, when it last changed, and the name by which all your computers know it is this same page.\n\nA target is one more line in the window, and a window may carry `target`, `moved` and an\n`extra` list as well, each left empty when it has nothing to say. A present to buy before a\nbirthday, with no deadline at all, has `start: 2026-04-20`, `target: 2026-05-10` and an empty\n`deadline:`: from the 20th of April, aiming for the 10th of May, and no last day. With both, the\nwindow carries a start, a deadline and a target together. When you give a new day after missing\none, it is written beside the old one as `moved: 2027-02-10`.\n\nPlain Markdown. Read it, edit it in Obsidian or any editor, and the next command reads what you\nwrote. Your notebook carries it to your other computers the way it carries every note, so one you\nadd on one computer is there on the next, with nobody running Git.\n\n**A repeating thing is ONE page that grows a new window each time**, never one page per occurrence.\nThat is what keeps a hundred of these at a hundred pages instead of thousands.\n\n## The four questions, asked once\n\nWhen you add one, answer four things and never be asked again:\n\n1. What is true when this is finished?\n2. Is there a day after which this costs you something, or is it a day you would like to have it\n   done by? (Or both. And if you cannot start yet, from when.)\n3. What does it cost you if it slips? Only asked when there is a deadline: a target costs nothing.\n4. **How could your mission control tell you did it, without asking you?**\n\nThe fourth is the one that matters and the one everybody skips. Some things can answer it. A key is\nreplaced when the date in `secrets/expires.txt` moves. A backup happened if the file is newer than\nthe window. Those close themselves and never nag you again after you act, which is exactly the\nfailure that kills every reminder app.\n\nMost things cannot answer it, and **that is a fine answer**. Nobody can tell your mission control that you\nsubmitted a timesheet into somebody else's website. Those say so and wait for you to say the word.\nAsk the question anyway, every time, because knowing which kind a thing is changes what you build\naround it.\n\n## No date, not eligible\n\n`mc-due add` refuses anything that has neither a target nor a deadline, in those words. That\nrefusal is the only thing between these and a to-do app you stop maintaining. \"Someday\" is\nnot a target; \"by the 10th of May\" is.\n\n## Three states, and only three\n\n**open, done, dropped.** Done can happen by itself when there is a self check, or when you said in\none of your chats that you did it (below). **Dropped only ever comes from you**, which is why the\ncommand makes you type `--yes`.\n\n**Done is never written on the page.** The page is the plan. When a thing is finished, that is\nsomething that happened, so it goes where the things that happened go: a moment on your notebook's\ntimeline, `Timeline/<the day> Done: <its title>`, which names the reminder and carries, on an\n`evidence:` line, what shows it (your words, a receipt, a commit). A drop is the same moment with\n\"Dropped\". Everything that asks \"is this still open\" works it out from those moments, so there is\nonly one place the answer can live and nothing can disagree with it. Why: in the mission control\nthis kit comes from, a post was approved and published in a working session, the memory wrote that\ndown the same day, and the plan kept saying open, so the morning brief told its owner for five\nmornings that the finished work was waiting. `mc-due done` and `mc-due drop` write the moment for\nyou, and when your assistant finishes one of these with you in a session it closes it before the\nsession ends.\n\nA closing is a moment like any other, so it travels with your notebook. Close one on the computer\nin your kitchen and the computer in your office knows it the next time the two talk, with nothing\nto save by hand and nothing for you to settle if you closed the same one on both.\n\nSomething whose window closed without being done **stays open**. Nothing tidies it away, because\nfor a deadline \"nobody got to it\" is the failure, not a quiet success. It does stop shouting:\nyour brief mentions it twice more, three days apart, and then waits for your word, because the\nlikeliest reason is that you did it and forgot to say so. The full list keeps showing it.\n\n## What you said in a chat counts\n\nPeople finish things while they talk to an assistant, and nobody writes the closing. So before your\nmission control calls something open, it reads what your chats say about it: every exchange with any\nof your assistants since the reminder began, your words and the answers, whatever words were used.\nYour own AI does the reading, and reads everything twice, because one reading overlooks something now\nand then. When it finds something, it is asked how far the reminder is, and then once more to look for\nthe mistake in that answer. Then this is said:\n\n- **Nothing in your chats says otherwise:** the reminder, as always.\n- **It was done, or you called it off:** it is closed with your words as its evidence, and the next\n  morning says so once: `TICKED OFF      <title>: on 31 December you said \"...\". If that is wrong, tell\n  me and I put it back.` `mc-due reopen <name>` puts it back, and the same words never close it again.\n- **Your part is done, or only some of it is:** you read what you said, and what is left. Something\n  that waits for an answer from somebody else is mentioned at most once a week.\n- **You said something that does not settle it**, a plan for example: the reminder stays, and you read\n  what you said.\n- **Your chats could not be read this time** (the AI did not answer, or your daily spending limit was\n  reached): the reminder says so, because it may already be done.\n- **The chats from one of your computers stopped arriving** (it is off, or what collects them there\n  fails): every message says so once, for example `The chats from laptop last arrived on Friday, 18:00.\n  What you finished there since then is not known here.`\n\n`mc-due check` takes about two minutes for this: it has this computer file your latest\nchats, and then it reads. The note your assistants read\nfirst does the long part at night. What was read is remembered, so the next reading costs only what is\nnew. Without an AI connected, or without kept chats, nothing of this happens and nothing is said about\nit. Nothing is ever closed without a sentence that stands word for word in one of your chats. With a\nprivate word in the reminder or in that sentence (`~/.godspeed/redact.txt`), two different things can look\nthe same to your AI, so then you are told what you said and you close it yourself.\n\n## Your keys are already among them\n\nIf you have `secrets/expires.txt`, the list of when each key runs out, `mc-due` reads it and treats each key as one of\nthese. You never write a date in two places, and there is one thing nagging you rather than two\nthat disagree. Moving the date in that file is still the off switch, and it is now also the proof:\nmoving it forward is what replacing a key looks like from outside, so the reminder closes itself.\n\n## You do not need a calendar\n\nNot for any of this. If you do have one, your assistant can add **one entry per thing**, and one is\nthe whole rule. For a deadline it goes on the day your mission control starts being loud, not on the day the thing dies, and\nthe death date goes in the title so the single entry says both. For a target it goes on the target\nday, and a thing with both gets the target-day entry with the deadline in its title. Never two\nentries about one date: the day they disagree with each other you stop believing either.\n\nIt comes out again when you finish, as long as the day has not passed yet. That is the part that\nmakes one entry safe, because otherwise an entry you already acted on sits there being wrong. A day\nthat has already gone by is left alone: it is a record of what happened.\n\nYou can also go the other way and add one from your phone, by writing an event that says\n`mission control: from 1 Feb`. **The calendar never decides when you get nagged and never knows whether you\nacted.**\n\n## The commands\n\n```\nmc-due                     everything, loudest first\nmc-due today               at most three, which is what your morning brief reads\nmc-due add <name> ...      make one: --target, --to (the deadline), or both\nmc-due target <name> D     a new day you would like it done (or: asap, as soon as you can)\nmc-due done <name>         you did it (a moment on your notebook's timeline says so); --window D for\n                           one round of a thing that repeats, by the day that round starts\nmc-due drop <name> --yes   call it off; nothing is deleted\nmc-due reopen <name>       it was not done after all: takes its last closing back (--window D too)\nmc-due check [<name>]      read what your chats say, run the self checks, close what is done (with\n                           <name>: only that one's self check)\nmc-due state               which are open (OPEN? when it may already be done), and what closed the others\n```\n\nThe card is `procedures/what-runs-out-and-when.md` in the kit. The guide: https://godspeedmissioncontrol.com/guide/deadlines\n";
 // readme:end
 
 function entryDay(strip) {
@@ -1245,6 +1395,7 @@ switch (cmd) {
   case "target": rc = cmdTarget(day); break;
   case "snooze": rc = cmdSnooze(day); break;
   case "drop": rc = cmdDrop(); break;
+  case "reopen": rc = cmdReopen(day); break;
   case "check": rc = cmdCheck(day); break;
   case "state": rc = cmdState(day); break;
   case "marker": rc = cmdMarker(day); break;
@@ -1328,6 +1479,12 @@ function inTheNotebook(work, writes) {
     });
   } catch (e) { if (say() === "say") console.error("due-copy: not this time: " + e.message); }
   keep = createDueRecords({ store, files: oldFiles, unproven: report.unproven || [] });
+  // What your chats say about each of them, asked for the first time when a sentence is made.
+  // (A notebook from before 1 January 2027 beside a newer copy of this program has no such reading.)
+  if (asked && fs.existsSync(path.join(dir, "reminder-record.mjs"))) {
+    const { createReminderGate, reminderSubject } = require(path.join(dir, "reminder-record.mjs"));
+    gate = createReminderGate({ root: godspeed, store, now: clock(), subject: (slug) => { const o = parseFile(slug); return o ? reminderSubject(o, keep.reopened(slug)) : null; } });
+  }
   // ONLY A COMMAND THAT CHANGES SOMETHING TAKES THE LOCK. Reading needs none, and a list that took
   // the one writer lock would be refused on a workspace somebody else is writing this moment - and
   // the 08:00 reminders, the morning brief, Settings and the cards are all reads.
@@ -1337,9 +1494,17 @@ function inTheNotebook(work, writes) {
 const onTheFiles = (work) => { keep = oldFiles; return { rc: work() }; };
 const through = onFiles ? onTheFiles : inTheNotebook;
 return {
-  run: () => through(run, true).rc,
+  run: () => {
+    if (args[0] === "check" && (!args[1] || args[1].startsWith("--")) && !given && !onFiles) readTheRecord();
+    return through(run, true).rc;
+  },
   // stateRows() with nothing to roll is a read, and every screen reads it that way.
   stateRows: (...a) => { let rows = []; through(() => { rows = stateRows(...a); }, !!a[1]); return rows; },
+  closeFromRecord: (...a) => { let done; through(() => { done = closeFromRecord(...a); }, true); return done; },
+  // The closings your chats made, as `today` says them: {id, line, told: said today already}; and the mark for the
+  // ones (their ids) that were said.
+  tickedOff: (day = today()) => { let ticked = []; through(() => { ticked = tickedFor(load(day, false), day).map(({ id, line, told }) => ({ id, line, told })); }, false); return ticked; },
+  recordTicked: (ids, { brief = false } = {}, day = today()) => { through(() => { for (const t of tickedFor(load(day, false), day)) if (ids.includes(t.id)) markTicked(t, day, brief ? "ticked-off-brief" : "ticked-off"); }, true); },
   recordSaid: (...a) => { let done; through(() => { done = recordSaid(...a); }, true); return done; },
   recordCarried: (...a) => { let done; through(() => { done = recordCarried(...a); }, true); return done; },
 };

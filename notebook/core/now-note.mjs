@@ -2,7 +2,8 @@
 // deadlines, the coming week, goals whose date passed, what the last days left open) lay spread over
 // the notebook and nothing put it in front of the assistant. This builds one short note from those
 // places, every night, and the assistant's own start-up reads it (the SessionStart hook of Claude Code
-// and Codex, the Hermes plugin godspeed-context). It uses no AI.
+// and Codex, the Hermes plugin godspeed-context). Building it uses no AI; the nightly script has one read the chats
+// for the reminders first (scripts/now-note.mjs).
 //
 // TWO FILES, because a calendar never leaves the computer it was read on:
 //   notebook/_system/now_note/current.json   {text, built_at, day}   a record of its own type, synced.
@@ -14,9 +15,11 @@
 // order, and a section that does not fit is cut with "+N more":
 //   1. deadlines past their last day and still open
 //   2. what comes up in the next 7 days (last days, and target days worded "aimed for")
-//   3. calendar entries of the next 7 days, titles only            (the private file)
-//   4. adopted goals whose date passed, or with 14 or more days without progress
-//   5. open items of the last 7 day logs, minus those a later item closes
+//   3. of those two, the ones the person's chats say something about, and the ones the chats could not
+//      be checked for: they are never called open (core/reminder-record.mjs)
+//   4. calendar entries of the next 7 days, titles only            (the private file)
+//   5. adopted goals whose date passed, or with 14 or more days without progress
+//   6. open items of the last 7 day logs, minus those a later item closes
 // A day the person would like something done by is a target, never "late" or "overdue".
 //
 // The day logs are notes (folder_path 'Day log', source_app 'day-log', id day-log-YYYY-MM-DD) with the
@@ -33,6 +36,8 @@ import {adoptedMissionControl} from './starter-workspace.mjs';
 import {calendarEvents} from './brief-calendar.mjs';
 import {plainText} from './brief-items.mjs';
 import {localParts,addDays} from '../../third-party/addons/godspeed-coach/lib/clock.mjs';
+
+import {clockNow,createReminderGate} from './reminder-record.mjs';
 
 const {createDueCommands}=createRequire(import.meta.url)('../../tools/due.js');
 
@@ -58,9 +63,21 @@ const daysBetween=(from,to)=>Math.round((Date.parse(to+'T00:00:00Z')-Date.parse(
 
 // ---------------------------------------------------------------- what the note is made of
 // Open deadlines, as the program that owns them reads them. Read only: no copy of an old file, no roll.
-export function openDeadlines(store,day){
- const rows=createDueCommands({root:store.root,commandArgs:[],date:day,store,copy:false}).stateRows(day);
- return rows.filter(r=>r&&(r.state==='open'||r.state==='unopened')&&!(r.snoozedUntil&&r.snoozedUntil>day)).map(r=>({slug:r.slug,state:r.state,title:short(r.title,60)||r.slug,lastDay:DAY.test(r.lastDay||'')?r.lastDay:'',targetDay:DAY.test(r.targetDay||'')?r.targetDay:''}));
+export function openDeadlines(store,day,now=clockNow()){
+ const rows=createDueCommands({root:store.root,commandArgs:[],date:day,now,store,copy:false}).stateRows(day,false,{strict:true});
+ return rows.filter(r=>r&&(r.state==='open'||r.state==='unopened')&&!(r.snoozedUntil&&r.snoozedUntil>day)).map(r=>({slug:r.slug,state:r.state,title:short(r.title,60)||r.slug,lastDay:DAY.test(r.lastDay||'')?r.lastDay:'',targetDay:DAY.test(r.targetDay||'')?r.targetDay:'',claim:r.claim||'off',...(r.told?{told:r.told,waiting:!!r.waiting}:{})}));
+}
+// Those past their last day and those of the next week, apart from the ones the chats say something about (`said`)
+// and the ones they could not be checked for (`unchecked`). `readTo`: when the chats were read, when they are.
+// `silent`: the line that the chats of a machine stopped arriving, when one of these needs it.
+export function nowDeadlines(store,day,now=clockNow()){
+ const last=addDays(day,AHEAD_DAYS),deadlines=openDeadlines(store,day,now),gate=createReminderGate({root:store.root,store,now});
+ const overdue=deadlines.filter(d=>d.state==='open'&&d.lastDay&&d.lastDay<day).sort((a,b)=>a.lastDay.localeCompare(b.lastDay)||a.title.localeCompare(b.title)).map(d=>({...d,kind:'last',day:d.lastDay}));
+ const coming=deadlines.flatMap(d=>d.lastDay&&d.lastDay>=day&&d.lastDay<=last?[{...d,kind:'last',day:d.lastDay}]:!d.lastDay&&d.targetDay&&d.targetDay>=day&&d.targetDay<=last?[{...d,kind:'target',day:d.targetDay}]:[])
+  .sort((a,b)=>a.day.localeCompare(b.day)||a.title.localeCompare(b.title));
+ const open=d=>d.claim==='open'||d.claim==='off',all=[...overdue,...coming];
+ return {overdue:overdue.filter(open),coming:coming.filter(open),said:all.filter(d=>d.claim==='told').map(d=>({...d,words:gate.told(d,day)})),unchecked:all.filter(d=>d.claim==='unknown'),
+  readTo:gate.readTo(),silent:all.length?gate.silent():''};
 }
 
 // Adopted goals that need a look: their date passed, or no progress for 14 days or more. A goal with
@@ -148,12 +165,15 @@ export function fitSection(label,items,room){
 
 // The note from its parts. `text` is everything but the calendar (the synced record), `calendar` the
 // calendar section (the private file); text and calendar together are at most `max` characters.
-export function composeNowNote({day,overdue=[],coming=[],calendar=[],goals=[],open=[]},{max=MAX_CHARS}={}){
- const head='Now, as of '+day+'.';
+export function composeNowNote({day,overdue=[],coming=[],said=[],unchecked=[],readTo=null,silent='',calendar=[],goals=[],open=[]},{max=MAX_CHARS}={}){
+ const head='Now, as of '+day+'.'+(readTo?' Your chats are in it up to '+(readTo.date===day?'':readTo.date+' ')+readTo.hm+', nothing said later.':'')+(silent?' '+silent:'');
+ const when=d=>d.kind==='target'?'aimed for '+d.day:'last day '+d.day;
  let room=max-head.length-1;
  const defs=[
   ['Open and past their last day: ',overdue.map(d=>d.title+' (last day '+d.lastDay+')')],
   ['Coming up in the next 7 days: ',coming.map(d=>d.title+(d.kind==='target'?' (aimed for '+d.day+')':' (last day '+d.day+')'))],
+  ['Something was said about these, so they may already be done: ',said.map(d=>d.title+' ('+when(d)+'; '+d.words+')')],
+  ['Your chats could not be checked for these, so they may already be done: ',unchecked.map(d=>d.title+' ('+when(d)+')')],
   ['Calendar, next 7 days: ',calendar.map(c=>c.when+' '+c.title)],
   ['Goals to look at: ',goals.map(g=>g.title+' ('+[g.passedOn?'its date, '+g.passedOn+', has passed':'',g.noProgressDays?'no progress for '+g.noProgressDays+' days':''].filter(Boolean).join(', ')+')')],
   ['Left open in the recent day logs: ',open.map(o=>o.text)],
@@ -169,26 +189,23 @@ export function composeNowNote({day,overdue=[],coming=[],calendar=[],goals=[],op
   const wider=fitSection(label,items,lines[i]?lines[i].length+spare:spare-1);
   if(wider.length>lines[i].length){spare-=cost(wider)-cost(lines[i]);lines[i]=wider;}
  });
- const [one,two,three,four,five]=lines;
- const parts=[one,two,four,five].filter(Boolean);
+ const calendarAt=defs.findIndex(([label])=>label.startsWith('Calendar')),three=lines[calendarAt];
+ const parts=lines.filter((line,i)=>line&&i!==calendarAt);
  return {text:[head,...(parts.length||three?parts:['Nothing is open or coming up that I know of.'])].join('\n'),calendar:three};
 }
 
 // ---------------------------------------------------------------- building and keeping
 // readEvents: what reads the calendars (the tests give a fake one).
-export async function buildNowNote(store,{now=new Date(),signal=null,calendar=true,readEvents=calendarEvents}={}){
+export async function buildNowNote(store,{now=clockNow(),signal=null,calendar=true,readEvents=calendarEvents}={}){
  const zone=zoneOf(store),day=localParts(now,zone).date,last=addDays(day,AHEAD_DAYS);
- let deadlines=[];try{deadlines=openDeadlines(store,day);}catch{}
+ let deadlines={};try{deadlines=nowDeadlines(store,day,now);}catch{}
  let goals=[];try{goals=goalsToLook(store,day);}catch{}
  let open=[];try{open=openItems(store,day);}catch{}
  let lines=[],notChecked=[];
  if(calendar){
   try{const read=await readEvents(store,{first:day,last,now,signal});lines=calendarLines(read.events,{day,now,zone,last});notChecked=read.notChecked;}catch{}
  }
- const overdue=deadlines.filter(d=>d.state==='open'&&d.lastDay&&d.lastDay<day).sort((a,b)=>a.lastDay.localeCompare(b.lastDay)||a.title.localeCompare(b.title));
- const coming=deadlines.flatMap(d=>d.lastDay&&d.lastDay>=day&&d.lastDay<=last?[{title:d.title,kind:'last',day:d.lastDay}]:!d.lastDay&&d.targetDay&&d.targetDay>=day&&d.targetDay<=last?[{title:d.title,kind:'target',day:d.targetDay}]:[])
-  .sort((a,b)=>a.day.localeCompare(b.day)||a.title.localeCompare(b.title));
- const {text,calendar:section}=composeNowNote({day,overdue,coming,calendar:lines,goals,open});
+ const {text,calendar:section}=composeNowNote({day,...deadlines,calendar:lines,goals,open});
  return {text,calendar:section,day,built_at:now.toISOString(),notChecked};
 }
 

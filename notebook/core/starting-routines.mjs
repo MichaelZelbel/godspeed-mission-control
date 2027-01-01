@@ -56,8 +56,9 @@ export const STARTING_ROUTINES=[
  // working files at night (core/cleanup.mjs), after the nightly research (00:15, up to two hours).
  // Since 8 December 2026 it is the disk keeper (core/disk-keeper.mjs), which frees more than that.
  // Since 22 December 2026 (#1648): the "now" note, written after the night's other work (the day log
- // before it, if there is one) and before the 05:30 choice, with no AI. It runs when the day log was skipped.
- {key:'now-note',name:'Now note',schedule:'50 4 * * *',script:'godspeed-now-note.py',what:'Every night at 04:50 it writes one short note of what is going on right now: deadlines past their last day, what is coming up this week, the calendar, goals that need a look and what the last days left open. Every chat with your assistant reads it first. It uses no AI, says nothing, and the calendar part never leaves this computer.'},
+ // before it, if there is one) and before the 05:30 choice. It runs when the day log was skipped. Since 1 January
+ // 2027 it reads the chats for the reminders first (core/reminder-record.mjs), which needs an AI; the note does not.
+ {key:'now-note',name:'Now note',schedule:'50 4 * * *',script:'godspeed-now-note.py',what:'Every night at 04:50 it writes one short note of what is going on right now: deadlines past their last day, what is coming up this week, the calendar, goals that need a look and what the last days left open. Every chat with your assistant reads it first. Before it writes, your AI reads what you said in your chats about your reminders, so nothing you finished is called open. It says nothing, and the calendar part never leaves this computer.'},
  {key:'cleanup',name:'Nightly cleanup',schedule:'45 2 * * *',script:'godspeed-nightly-cleanup.py',what:'Every night at 02:45 it frees disk space from what can always be made again: temporary files nobody changed for a week, the assistant\'s old request dumps, transcripts and routine outputs and your routines\' old run files after 30 days, old rehearsal and update copies, and what your add-ons say they can make again. It never touches your notebook, your own files, your settings or your newest backups, says nothing, and logs what it freed.'},
 ];
 

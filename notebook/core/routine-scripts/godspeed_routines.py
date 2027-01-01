@@ -723,7 +723,7 @@ def work(c):
 
 
 DUE_TAGS = ("RUNNING OUT", "SOON", "ON THE WAY", "PLENTY OF TIME", "NOT YET", "AIMING FOR",
-            "TARGET TODAY", "WHEN YOU CAN", "DONE", "CALLED OFF", "NEEDS A LOOK")
+            "TARGET TODAY", "WHEN YOU CAN", "DONE", "CALLED OFF", "TICKED OFF", "NEEDS A LOOK")
 
 
 def due(c):
@@ -731,7 +731,9 @@ def due(c):
     env = environment(c, day)
     script = os.path.join(c["tools"], "due.js")
     try:
-        check = run([c["node"], script, "check", "--godspeed", c["root"]], c, env, timeout=300)
+        # It reads the chats first (under three minutes) and then waits for its turn at the
+        # notebook's writer lock up to twice; a test keeps this limit above all of that.
+        check = run([c["node"], script, "check", "--godspeed", c["root"]], c, env, timeout=900)
         # A brief switched on for today carries the dates in its own section, from the same
         # `mc-due today`; the reminders then say nothing, so no date comes twice in a morning.
         ran, later = brief_today(c, day)
@@ -1767,9 +1769,10 @@ def cleanup(c):
     sys.stderr.write(r.stderr)
 
 def now_note(c):
-    """The "now" note (core/now-note.mjs): built from the notebook alone, no AI. Its log is its output."""
+    """The "now" note (core/now-note.mjs). It reads the person's chats for their reminders first, up to twenty
+    minutes (scripts/now-note.mjs, RECORD_MS), and builds the note from the notebook. Its log is its output."""
     try:
-        r = run([c["node"], c["now_note"]], c, environment(c, today(c)), timeout=600)
+        r = run([c["node"], c["now_note"]], c, environment(c, today(c)), timeout=1800)
     except subprocess.TimeoutExpired:
         r = None
     if r is None or r.returncode != 0:

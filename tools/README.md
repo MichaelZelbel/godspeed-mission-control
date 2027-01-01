@@ -88,7 +88,8 @@ mc-due today               at most three, which is what your morning brief reads
 mc-due add <name> ...      make one: --target, --to (the deadline), or both
 mc-due target <name> D     a new day you would like it done, or asap
 mc-due done <name>         you did it
-mc-due check [<name>]      close whatever can prove itself done (only <name>, when given)
+mc-due reopen <name>       it was not done after all: takes the last closing back
+mc-due check [<name>]      read what your chats say, close what is done (with <name>: its self check)
 ```
 
 Two things about it are worth knowing before you use it. It **refuses anything

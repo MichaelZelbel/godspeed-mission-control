@@ -604,6 +604,35 @@ for pair in "agentmail|your mission control's own mailbox" "phone|the phone's he
   done
 done
 
+# --- what your chats say about them (1 January 2027) ------------------------------------------------
+# Nothing is called open unless the chats were read for it (notebook/core/reminder-record.mjs, whose own tests read
+# made-up chats with a stand-in AI). Here is the program around it: an AI that is connected and does not answer.
+CH="$TMP/chats"; mkdir -p "$CH/.godspeed" "$CH/prompts/archive"; printf 'test\n' > "$CH/AGENTS.md"
+c() { GODSPEED_TODAY="$DAY" GODSPEED_NOW="${DAY}T08:00:00Z" GODSPEED_ROOT="$CH" node "$HERE/due.js" --godspeed "$CH" "$@" 2>&1; }
+DAY=2026-10-12
+c add fence --title "Paint the garden fence" --from 2026-10-01 --to 2026-10-13 --done-when "painted" --cost "it rots" >/dev/null
+plain="$(c list)"
+printf '{"id":"a1","at":"2026-10-11T19:00:00","machine":"desk","tool":"chat","project":"home","text":"Both coats are on the slats.","answer":"Lovely."}\n' > "$CH/prompts/archive/desk-2026-10.jsonl"
+check "without an AI the list is what it always was" "$(c list)" "$plain"
+printf '{"url":"http://127.0.0.1:9/v1/chat/completions","key":"made-up-key","model":"made-up-model"}' > "$CH/.godspeed/provider.json"
+out="$(GODSPEED_RECORD_MS=60000 c check)"; rc=$?
+check "an AI that does not answer never stops the check" "$rc" "0"
+contains "  and the list says the chats were not read" "$(c list)" "I could not check your chats, so this may already be done."
+contains "  and so does today" "$(c today)" "Paint the garden fence: the last day is 2026-10-13. I could not check your chats, so this may already be done."
+check "  and nothing was closed, and the state has a question mark" "$(c state | grep -c '^OPEN? .*fence')" "1"
+rm "$CH/.godspeed/provider.json"
+# Putting back, and one round of a thing that repeats.
+DAY=2026-10-12; c done fence --evidence "painted" >/dev/null
+contains "reopen takes the last closing back" "$(c reopen fence)" "Put back fence"
+check "  and it is open again" "$(c state | grep -c '^OPEN .*fence')" "1"
+contains "  with nothing left to take back it says so" "$(c reopen fence)" "Nothing to put back: fence"
+DAY=2026-08-03; c add cards --title "Hand in the crossword cards" --from 2026-08-01 --to 2026-08-28 --repeats monthly --done-when "handed in" --cost "no prize" >/dev/null
+DAY=2026-10-02; c check >/dev/null
+contains "done --window closes the round that starts on that day" "$(c done cards --window 2026-09-01 --evidence "the September cards")" "Hand in the crossword cards"
+check "  and only that one: the others are still open" "$(c state | grep -c '^OPEN .*cards')" "1"
+c done cards --window 2026-07-01 >/dev/null; check "a round it does not have is refused" "$?" "1"
+contains "reopen --window takes that one back" "$(c reopen cards --window 2026-09-01)" "Put back cards (2026-09-01"
+
 # --- the deadlines text the kit ships, kept in step with the one inside due.js ----------------------
 # Until 30 October 2026 this text was a README the kit put in the old folder, and due.js brought an
 # unchanged older copy of it in a person's own mission control up to date. It writes nothing there

@@ -124,7 +124,14 @@ telling anything anything. That is not a nice extra. **That is the failure that
 kills every reminder app**, fixed.
 
 Most things cannot. Nobody can tell your mission control that you filed a timesheet into
-your employer's website. Those wait for your word:
+your employer's website. Those wait for your word. A word in any of your chats is enough:
+before a reminder is called open, your AI reads what you and your assistants said about it
+since it began, and closes it with your own sentence. The next morning you read it once:
+
+> TICKED OFF      Car service before the warranty runs out: on 12 January you said "the
+> garage is done, I have the invoice". If that is wrong, tell me and I put it back.
+
+When your chats could not be read, the reminder says that too. You can also say it yourself:
 
 ```
 mc-due done car-service --evidence "the garage invoice, 12 January"
@@ -184,6 +191,8 @@ says you called it off:
 mc-due drop car-service --yes
 ```
 
+Closed by mistake? `mc-due reopen car-service` takes the last closing back.
+
 A window that closed without being done **stays open**. Nothing sweeps it away
 after a while, because for a deadline "nobody got round to it" is the failure and
 not a quiet success. It stays in the full list until you close it or drop it. Your
@@ -192,9 +201,9 @@ because the likeliest reason is that you did it and forgot to say so.
 
 ## Three a day, and the honest week
 
-Your morning brief runs two commands, in this order: `check` closes what is
-provably done, so yesterday's finished work is not on today's list, and only
-then `today` chooses:
+Your morning brief runs two commands, in this order: `check` reads what your chats
+say and closes what is done, so yesterday's finished work is not on today's list, and
+only then `today` chooses:
 
 ```
 mc-due check
