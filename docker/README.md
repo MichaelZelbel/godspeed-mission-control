@@ -112,9 +112,16 @@ By hand, with Docker already installed:
 ```
 mkdir godspeed-mission-control && cd godspeed-mission-control
 curl -fsSLO https://raw.githubusercontent.com/MichaelZelbel/godspeed-mission-control/beta/docker/compose.yaml
+echo 'GODSPEED_VERSION=first-edition' >> .env
 docker compose up -d
 docker compose exec godspeed godspeed-setup
 ```
+
+The `echo` line adds to an existing `.env`, it never overwrites one. It is there because the
+public `compose.yaml` still defaults to `latest`, and `latest` is now the current edition.
+If you installed this older edition by hand earlier, add the line `GODSPEED_VERSION=first-edition`
+to your `.env` before your next `docker compose pull`: `latest` is now the current edition, which is
+set up through its web page and does not start from this file.
 
 ## Set it up from Telegram, with nothing typed on the server
 
@@ -158,7 +165,7 @@ does nothing, and it never touches a bot the terminal setup already connected. I
 ## Everyday
 
 - Run setup again, to add Telegram later or fix a step: `docker compose exec godspeed godspeed-setup`
-- Update: `docker compose pull && docker compose up -d`. The new image brings your
+- Update: `docker compose pull && docker compose up -d` (with `GODSPEED_VERSION=first-edition` in `.env`, see the install above). The new image brings your
   folder's tools up to date by itself on its first start (log:
   `docker compose exec godspeed cat /opt/data/logs/godspeed-upgrade.log`).
 - Logs: `docker compose logs -f`
