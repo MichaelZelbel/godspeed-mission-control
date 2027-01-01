@@ -7,7 +7,7 @@ import {memoryDefinitions,memoryToolNames,memoryTool,searchNotes,relatedTo,readF
 import {notebookAddress} from '../core/notebook-address.mjs';
 import {VERSION} from '../core/version.mjs';
 import {contextStatus,markContext,setTimezone,keepAbout} from '../core/context-setup.mjs';
-import {linkTargets} from '../core/graph.mjs';
+import {resolveRelatedNotes,saveMcpNoteLinks} from './mcp-note-links.mjs';
 import {latestPerDayMetric} from '../core/health-inputs.mjs';
 import {recordType,existingPerson,samePersonAnswer,collectionShape} from './save-record.mjs';
 const schema={type:'object',properties:{},additionalProperties:true};
@@ -128,6 +128,7 @@ export async function mcp(input,{store,query,index,domains,scopes,delegated=fals
       if(name==='update_note'&&a.note_id&&!a.id)a.id=a.note_id;
       // Menerio's update_note took no version: the one this server last showed is the one read.
       if(name==='update_note'&&a.id&&!a.expected_hash){const current=visibleRows(query,'notes').find(n=>n.id===a.id);if(current)a.expected_hash=versionsOf(owner).get(a.id)||current._hash;}
+      if(name==='update_note')a.expected={...(a.expected||a.expected_hashes)};
       // "collection", "Contact" or "people" names the type it means (save-record.mjs).
       if(['save_record','structural_change','list_records'].includes(name)&&a.type!==undefined)a.type=recordType(a.type,name==='list_records'?listableTypes:undefined);
       // Refused before anything is read, in plain words (the guard's commit refuses them too).
@@ -187,8 +188,17 @@ export async function mcp(input,{store,query,index,domains,scopes,delegated=fals
           if(!Object.keys(fields).length)throw Error('Choose the note fields to update');
           if(fields.folder_path!==undefined&&(typeof fields.folder_path!=='string'||fields.folder_path.includes('\\')||fields.folder_path.startsWith('/')||fields.folder_path.split('/').some(part=>['.','..'].includes(part))))throw Error('Choose a relative notebook folder');
           if(fields.tags!==undefined&&(!Array.isArray(fields.tags)||fields.tags.some(tag=>typeof tag!=='string')))throw Error('Use a list of tags');
-          value=query.execute({table:'notes',operation:'update',values:fields,filters:[['eq','id',note.id]],expected:{[note.id]:a.expected_hash}}).data;
-          if(Array.isArray(value)&&value.length===1)value=value[0];
+          const update=notebook=>{
+            const [updated]=notebook.execute({table:'notes',operation:'update',values:fields,filters:[['eq','id',note.id]],expected:{[note.id]:a.expected_hash}}).data;
+            if(!updated)throw Error('Choose a visible existing note');
+            return updated;
+          };
+          value=fields.content===undefined?update(query):store.transaction(staged=>{
+            const notebook=Object.assign(Object.create(query),{store:staged});
+            const updated=update(notebook);
+            saveMcpNoteLinks(notebook,updated,a.expected);
+            return updated;
+          });
           seen([owner.get('notes',note.id)]);
         }
       }
@@ -208,24 +218,16 @@ export async function mcp(input,{store,query,index,domains,scopes,delegated=fals
         }
       }
       else if(name==='capture_note'){
-        // A related note named by its exact title is that note (an assistant
-        // knows the titles it found, not always their ids).
-        // One that names no note it can see is left out and named in the answer.
-        const notes=visibleRows(query,'notes').filter(n=>!n.is_trashed),unknown=[];
-        if(Array.isArray(a.related))a.related=[...new Set(a.related.flatMap(ref=>{
-          if(typeof ref!=='string'||notes.some(n=>n.id===ref))return [ref];
-          const titled=notes.filter(n=>String(n.title||'').trim().toLowerCase()===ref.trim().toLowerCase());
-          if(titled.length===1)return [titled[0].id];unknown.push(ref);return [];
-        }))];
-        const captured=await domains.invoke('quick-capture',a),note=captured.note;
-        // What the answer calls linked is only what was saved: the notes in related and
-        // the notes its [[links]] name. On 9 October 2026 an assistant reported the
-        // notes this answer called "related", which were only alike, as links it had made.
-        const byTitle=new Map(notes.map(n=>[String(n.title||'').trim().toLowerCase(),n])),linked=new Map();
-        for(const id of note.related||[]){const n=notes.find(x=>x.id===id);if(n)linked.set(n.id,{id:n.id,title:n.title});}
-        for(const target of linkTargets(note.content)){const n=byTitle.get(target.toLowerCase());if(n&&n.id!==note.id)linked.set(n.id,{id:n.id,title:n.title});else if(!n)unknown.push(target);}
+        const {note,linked,unknown}=store.transaction(staged=>{
+          const notebook=Object.assign(Object.create(query),{store:staged});
+          const notes=visibleRows(notebook,'notes').filter(n=>!n.is_trashed);
+          const {related,unknown}=resolveRelatedNotes(a.related,notes);
+          const {note}=domains.quickCapture({...a,related},{store:staged,query:notebook});
+          const saved=saveMcpNoteLinks(notebook,note);
+          return {note,linked:saved.linked,unknown:[...new Set([...unknown,...saved.unknown])]};
+        });
         const similar=relatedTo({query,index},note).filter(r=>!linked.has(r.id)&&r.id!==note.id);
-        value={...captured,id:note.id,title:note.title,folder_path:note.folder_path||'',linked:[...linked.values()],...(unknown.length?{links_to_no_note:unknown}:{}),similar_not_linked:similar,
+        value={note,id:note.id,title:note.title,folder_path:note.folder_path||'',linked:[...linked.values()],...(unknown.length?{links_to_no_note:unknown}:{}),similar_not_linked:similar,
           about_links:linked.size?'Only the notes in linked are linked to this note.':'This note is linked to no other note. The notes in similar_not_linked only look alike; they are not linked.'};
         seen([owner.get('notes',note.id)]);
       }

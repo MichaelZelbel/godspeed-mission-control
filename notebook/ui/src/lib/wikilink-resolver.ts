@@ -16,6 +16,19 @@ export interface ResolvedWikilink {
   title: string;
 }
 
+/** Explicit MCP relationships are independent of the links in the editor text. */
+export function wikilinkRowsToRemove(
+  existing: { id: string; target_note_id: string; metadata?: { source?: string } | null }[],
+  targets: ReadonlySet<string>,
+  related: readonly unknown[] = [],
+): string[] {
+  const explicit = new Set(related);
+  return existing
+    .filter((link) => link.metadata?.source !== "mcp-related" &&
+      !explicit.has(link.target_note_id) && !targets.has(link.target_note_id))
+    .map((link) => link.id);
+}
+
 /** Build lowercase title -> id lookup from a notes list. */
 export function buildTitleMap(
   notes: Array<{ id: string; title: string | null }>

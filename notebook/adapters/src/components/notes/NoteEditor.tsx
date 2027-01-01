@@ -114,7 +114,7 @@ import { openExternalUrl } from "@/lib/safe-url";
 import { normalizeNoteContent, stripLeadingH1, coalesceTaskList, looksLikeHtml } from "@/lib/note-content";
 import { markdownToHtml, tiptapJsonToMarkdown } from "@/utils/markdown-converter";
 import { resolveAttachmentImagesInHtml } from "@/lib/upload-attachment";
-import { buildTitleMap, resolveWikilinksInHtml } from "@/lib/wikilink-resolver";
+import { buildTitleMap, resolveWikilinksInHtml, wikilinkRowsToRemove } from "@/lib/wikilink-resolver";
 import { escapeLike, fetchAllPages, pgOrValue } from "@/lib/postgrest";
 import { dbErrorMessage } from "@/lib/function-error";
 import {
@@ -322,6 +322,7 @@ async function syncManualLinks(
   userId: string,
   linkedNoteIds: string[],
   rawTitles: string[] = [],
+  related: readonly unknown[] = [],
 ) {
   try {
     let allTargetIds = [...linkedNoteIds];
@@ -349,18 +350,14 @@ async function syncManualLinks(
 
     const { data: existing, error: existingError } = await supabase
       .from("note_connections" as any)
-      .select("id, target_note_id")
+      .select("id, target_note_id, metadata")
       .eq("source_note_id", noteId)
       .eq("connection_type", "manual_link")
       .eq("user_id", userId);
     if (existingError) throw existingError;
 
     const existingMap = new Map((existing || []).map((e: any) => [e.target_note_id, e.id]));
-    const newTargets = new Set(allTargetIds);
-
-    const toDelete = (existing || [])
-      .filter((e: any) => !newTargets.has(e.target_note_id))
-      .map((e: any) => e.id);
+    const toDelete = wikilinkRowsToRemove(existing || [], new Set(allTargetIds), related);
 
     if (toDelete.length > 0) {
       await supabase.from("note_connections" as any).delete().in("id", toDelete);
@@ -765,7 +762,7 @@ export function NoteEditor({ chatOpen:showChat=false, note, onNoteDeleted, showL
           const rawTitles = extractRawWikilinkTitles(e);
           // Refresh the link panels and the local graph once the links are
           // written; invalidating before that refetched the old links.
-          void syncManualLinks(note.id, user.id, linkedIds, rawTitles).then(() => {
+          void syncManualLinks(note.id, user.id, linkedIds, rawTitles, note.related).then(() => {
             for (const key of ["backlinks", "outgoing-links", "note-connections", "note-neighborhood"]) {
               queryClient.invalidateQueries({ queryKey: [key] });
             }
