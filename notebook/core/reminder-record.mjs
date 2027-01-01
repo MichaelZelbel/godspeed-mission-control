@@ -263,14 +263,15 @@ function tidyBlocks(ledger,segment){
 }
 
 // Everything found about one reminder with the talk around it: each exchange something was found in, and the two
-// before and the two after it in the same conversation. A long one keeps its beginning, its end and the passage
-// each thing was found in.
+// before and the two after it in the same conversation. What the assistant said after a finished task comes with the
+// words of the person that started it, however long ago those were. A long one keeps its beginning, its end and the
+// passage each thing was found in.
 function talkAround(items,rowOf,byPlace,zone,clean){
  const take=new Map();
  for(const item of items){
   const row=rowOf.get(item.ex);if(!row)continue;
   const talk=byPlace.get(row.place),i=talk.indexOf(row);
-  for(const near of talk.slice(Math.max(0,i-2),i+3))if(!take.has(near.id))take.set(near.id,{row:near,about:[]});
+  for(const near of [...talk.slice(Math.max(0,i-2),i+3),rowOf.get(row.continues)])if(near&&!take.has(near.id))take.set(near.id,{row:near,about:[]});
   take.get(row.id).about.push(item);
  }
  const all=[...take.values()],about=all.filter(t=>t.about.length).length;

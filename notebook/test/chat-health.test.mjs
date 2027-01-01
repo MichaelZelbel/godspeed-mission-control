@@ -37,6 +37,12 @@ test('a chat that answers: one test turn through the gateway, nothing said, the 
  assert.equal(f.bell('down'),undefined);
 });
 
+test('the collector of the person\'s chats knows the check by the name of its session, and leaves it out',async t=>{
+ const f=fixture(t);f.later();await f.health.tick();
+ const known=/^HERMES_CHECK_TITLE = "(.{8,})"$/m.exec(fs.readFileSync(new URL('../../tools/mc-prompt-archive',import.meta.url),'utf8'));
+ assert.ok(f.turns[0].args[f.turns[0].args.indexOf('--continue')+1].startsWith(known[1]),'else the check is filed every hour as the person\'s words');
+});
+
 test('a chat that stops answering: the owner is told once, in their chat and with a bell, until it answers again; then once that it does',async t=>{
  const f=fixture(t);f.later();failTwice(f);
  await f.health.tick();

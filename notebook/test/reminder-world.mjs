@@ -20,7 +20,7 @@ export const GUARDS={
  // An answer that is added or corrected later makes a new mark, also one that is exactly as long as before.
  print:['core/reminder-record.mjs',"const name=mark.id+':'+mark.print;","const name=mark.id+':'+mark.said+':'+mark.answer;"],
  // What the person typed behind a program's text is read.
- behind:['../tools/prompt-machine-openers.mjs',"if(!opener)return rest;","if(!opener)return rest;return '';"],
+ behind:['../tools/prompt-machine-openers.mjs',"if(!opener)return rest.replace(THEIR_TAGS,'');","if(!opener)return rest.replace(THEIR_TAGS,'');return '';"],
  // An exchange that was not read counts as unread whatever its date, also one that arrives days late.
  late:['core/reminder-record.mjs',"for(const mark of marks)for(const {key} of segmentsOf(mark)){","for(const mark of marks)if(!(mark.at<=Date.parse(ledger.began)))for(const {key} of segmentsOf(mark)){"],
  // A message wants a reading of the last hours and nothing unread since.

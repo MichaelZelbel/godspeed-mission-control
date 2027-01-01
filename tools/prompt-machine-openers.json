@@ -1,11 +1,40 @@
 {
   "machine_banner": "^\\[(?:[A-Z][A-Z0-9 ]{2,}|(?:Cron|Webhook) delivery\\b)",
+  "their_tags": "</?(?:pasted_content|bash-input)\\b[^>\\n]*>|\\n\\n\\[Image attached(?: at)?: [^\\n]*(?:\\n\\[(?:Image attached|screenshot)[^\\n]*)*(?:\\n\\[godspeed-[a-z]+\\] [\\s\\S]*)?",
+  "program_tags": [
+    "ide_opened_file", "ide_selection", "system-reminder", "task-notification", "local-command-caveat", "local-command-stdout", "local-command-stderr", "bash-stdout", "bash-stderr",
+    "environment_context", "user_instructions", "recommended_plugins", "external_codex_apps_\\w+", "hook_prompt", "user_action", "heartbeat", "turn_aborted", "skill", "subagent_notification"
+  ],
   "program_openers": [
+    {"begins": "[message removed: "},
+    {"begins": "[User dismissed"},
     {"begins": "Stop hook feedback"},
     {"begins": "This session is being continued from a previous conversation"},
     {"begins": "Base directory for this skill:", "then_after_last": "\nARGUMENTS:"},
-    {"begins": "<task-notification", "then_after": ["</task-notification>"]},
-    {"begins": "[System", "then_after": ["]"]},
-    {"begins": "# AGENTS.md instructions", "then_after": ["</environment_context>", "</INSTRUCTIONS>"]}
+    {"begins": "[System:", "then_after": ["]"]},
+    {"begins": "[System note:", "then_after": ["]"]},
+    {"begins": "[Request interrupted by user", "then_after": ["]"]},
+    {"begins": "<artifact-content-authored-by-others/>", "then_after": ["/>"]},
+    {"begins": "<command-name>", "typed": "command"},
+    {"begins": "<command-message>", "typed": "command"},
+    {"begins": "<send_user_message_question_reply>", "typed": "answers"},
+    {"begins": "# AGENTS.md instructions", "then_after": ["</environment_context>", "</INSTRUCTIONS>"]},
+    {"begins": "<in-app-browser-context", "then_after": ["\n## My request for Codex:", "\n## My request:", "</in-app-browser-context>"]},
+    {"begins": "# Context from my IDE setup:", "then_after": ["\n## My request for Codex:", "\n## My request:"]},
+    {"begins": "# Files mentioned by the user:", "then_after": ["\n## My request for Codex:", "\n## My request:"]},
+    {"begins": "# Files pasted by the user:", "then_after": ["\n## My request for Codex:", "\n## My request:"]},
+    {"begins": "<image name=[Image #", "then_after": [">"]},
+    {"begins": "</image>", "then_after": [">"]},
+    {"begins": "<audio name=[Audio #", "then_after": [">"]},
+    {"begins": "</audio>", "then_after": [">"]},
+    {"begins": "[IMPORTANT: The user has invoked the ", "typed": "skill"},
+    {"begins": "[OUT-OF-BAND USER MESSAGE", "then_after": ["]"], "until": "[/OUT-OF-BAND USER MESSAGE]"},
+    {"begins": "[CONTEXT COMPACTION", "then_after": ["--- END OF CONTEXT SUMMARY — respond to the message below, not the summary above ---"]},
+    {"begins": "[The user sent a voice message~", "then_after": ["~"]},
+    {"begins": "[The user sent an image~", "then_after": ["~]"]},
+    {"begins": "[The user sent a", "then_after": ["]"]},
+    {"begins": "[voice message could not be transcribed", "then_after": ["]"]},
+    {"begins": "[Your active task list was preserved across context compression]"},
+    {"begins": "[Continuing toward your standing goal]"}
   ]
 }

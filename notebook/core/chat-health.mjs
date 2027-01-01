@@ -18,6 +18,9 @@ import {now as clockNow} from '../../third-party/addons/godspeed-coach/lib/clock
 export const CHAT_HEALTH_FILE='chat-health.json';
 export const CHECK_EVERY=60*60*1000;
 export const CHECK_QUESTION='Reply with the single word OK.';
+// The name of the check's own session in Hermes, and behind it the day. The collector of the person's chats goes by
+// it to leave the check out (HERMES_CHECK_TITLE in tools/mc-prompt-archive): change both, or neither.
+export const CHECK_TITLE='godspeed-chat-check-';
 const RETRY_AFTER=30000,TURN_LIMIT=180000,SEND_LIMIT=35000,KEEP_FAILURES=20;
 const PARTS_BEHIND='source-update completion failed';
 const ENV_VALUE=name=>new RegExp('^\\s*'+name+'\\s*=\\s*(\\S+)','m');
@@ -100,7 +103,7 @@ export class ChatHealth{
  }
  async turn(day){
   const env=scrubGitEnvironment(assistantEnvironment({home:this.home(),workspace:this.store.root}));
-  const args=['chat','-q',CHECK_QUESTION,'-Q','--continue','godspeed-chat-check-'+day,'--create-if-missing'];
+  const args=['chat','-q',CHECK_QUESTION,'-Q','--continue',CHECK_TITLE+day,'--create-if-missing'];
   try{const result=await this.run(this.descriptor.executable,args,{cwd:this.store.root,env,timeoutMs:TURN_LIMIT,maxBytes:1024*1024,windowsHide:true,shell:false})||{};return {code:result.code??0,stdout:String(result.stdout||''),stderr:String(result.stderr||'')};}
   catch(error){return {code:typeof error?.code==='number'?error.code:1,stdout:String(error?.stdout||''),stderr:String(error?.stderr||'')};}
  }
