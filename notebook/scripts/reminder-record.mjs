@@ -6,7 +6,9 @@
 //
 //   node notebook/scripts/reminder-record.mjs --godspeed <mission control> [--ms 150000] [--calls 40]
 import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
+import {spawn} from 'node:child_process';
 import {fileURLToPath,pathToFileURL} from 'node:url';
 import {runChild} from '../core/child-process.mjs';
 import {Store,NIGHTLY_LOCK_WAIT_MS} from '../core/records/store.mjs';
@@ -16,7 +18,31 @@ import {clockNow,hasAI,readReminderRecord,recordWithoutAI} from '../core/reminde
 
 const MODEL=fileURLToPath(new URL('../bin/godspeed-model.mjs',import.meta.url));
 
-export async function run({root,maxMs=150000,maxCalls=40,now=clockNow(),modelCommand=MODEL}){
+// WHAT WAS SAID HERE SINCE THE LAST HOUR. This computer files its chats once an hour, so what somebody wrote at
+// 09:00 is in the archive at 09:10 only when its collector runs now. It is run for a minute at most, and only where it
+// already files chats for this mission control, under the name it files them by; a replayed moment (GODSPEED_NOW)
+// collects nothing. It is never stopped half way, because it may be in the middle of a commit: after the minute the
+// reading goes on without it, and what it files later counts as not read.
+export const COLLECTOR=fileURLToPath(new URL('../../tools/prompt-harvest.js',import.meta.url));
+export function collectHere({root,env=process.env,home=os.homedir(),collector=COLLECTOR,ms=60000}){
+ const read=file=>{try{return fs.readFileSync(path.join(home,'.godspeed',file),'utf8');}catch{return '';}},device=read('device.env');
+ const setting=name=>env[name]??(device.match(new RegExp('^\\s*(?:export\\s+)?'+name+'\\s*=(.*)$','m'))?.[1]||'').trim().replace(/^["']|["']$/g,'');
+ const plain=folder=>{const full=path.resolve(folder);return process.platform==='win32'?full.toLowerCase():full;};
+ const last=read('prompt-harvest-godspeed').trim(),off=/^(off|0|no|false|none)$/i.test(setting('GODSPEED_PROMPT_ARCHIVE'));
+ // As the collector names a machine (the server's own run names it by GODSPEED_DEVICE).
+ const names=setting('GODSPEED_MACHINE')?[setting('GODSPEED_MACHINE')]:[os.hostname(),env.GODSPEED_DEVICE||''];
+ const machine=names.find(name=>name&&fs.existsSync(path.join(root,'prompts','archive','status',name.toLowerCase().replace(/[^a-z0-9]+/g,'-').replace(/^-|-$/g,'')+'.json')));
+ if(env.GODSPEED_NOW||off||!machine||!last||plain(last)!==plain(root)||!fs.existsSync(collector))return Promise.resolve(false);
+ // GODSPEED_MACHINE_RUN tells it that a scheduled job's own chat ended, which is nothing to collect. This is no such end.
+ const {GODSPEED_MACHINE_RUN:_,...rest}=env;
+ return new Promise(resolve=>{
+  const child=spawn(process.execPath,[collector,'--no-push'],{cwd:root,env:{...rest,GODSPEED_DIR:root,GODSPEED_MACHINE:machine},stdio:'ignore',windowsHide:true,detached:process.platform!=='win32'});
+  const timer=setTimeout(()=>{child.unref();resolve(false);},ms),end=ok=>{clearTimeout(timer);resolve(ok);};
+  child.once('error',()=>end(false));child.once('close',code=>end(code===0));
+ });
+}
+
+export async function run({root,maxMs=150000,maxCalls=40,now=clockNow(),modelCommand=MODEL,collect=collectHere}){
  const store=new Store(root,{device:machineDevice(root).id,waitMs:NIGHTLY_LOCK_WAIT_MS});
  const command=[modelCommand,'--workspace',root];
  // No AI connected is the normal state of many installations: nothing is read, and the sentences stay as they were.
@@ -26,6 +52,7 @@ export async function run({root,maxMs=150000,maxCalls=40,now=clockNow(),modelCom
  if(check.code!==0)return {skipped:'the AI could not be checked'};
  if(!fs.existsSync(path.join(root,'prompts','archive')))return {skipped:'no chats are kept'};
  if(overSpendLimit(store,now))return {skipped:'today\'s spending limit is reached'};
+ await collect({root});
  const model=async input=>{
   const result=await runChild(process.execPath,command,{cwd:root,env:process.env,input:JSON.stringify(input),timeoutMs:input.timeout_ms+5000,maxBytes:1024*1024});
   if(result.code!==0)throw Error('The AI did not answer');

@@ -731,7 +731,7 @@ def due(c):
     env = environment(c, day)
     script = os.path.join(c["tools"], "due.js")
     try:
-        # It reads the chats first (three and a half minutes at most) and then waits for its turn at the
+        # It reads the chats first (four and a half minutes at most) and then waits for its turn at the
         # notebook's writer lock up to twice; a test keeps this limit above all of that.
         check = run([c["node"], script, "check", "--godspeed", c["root"]], c, env, timeout=900)
         # A brief switched on for today carries the dates in its own section, from the same

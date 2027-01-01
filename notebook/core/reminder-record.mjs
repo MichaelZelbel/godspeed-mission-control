@@ -372,12 +372,13 @@ async function readLocked({root,store,model,now,timezone:zone,rows,terms,maxCall
 // Whether a reading has anything to do: an AI and kept chats, or a ledger that has to learn that the AI is gone.
 export const worthReading=root=>hasAI(root)&&fs.existsSync(path.join(root,'prompts','archive'))||!!readLedger(root);
 // READ BEFORE SOMETHING IS WRITTEN: the morning brief, the Now note and the notebook's own reminders wait for this. It
-// runs scripts/reminder-record.mjs as a program of its own, never fails, and does nothing without an AI or with
-// GODSPEED_RECORD_MS=0. tools/due.js does the same for `mc-due check`.
+// runs scripts/reminder-record.mjs as a program of its own, which files this computer's latest chats first and then
+// reads for `maxMs`; it never fails, and does nothing without an AI or with GODSPEED_RECORD_MS=0. tools/due.js does
+// the same for `mc-due check`.
 export async function readTheRecordFirst(store,{maxMs=150000,env=process.env,run=runChild}={}){
  const wish=String(env.GODSPEED_RECORD_MS||'').trim(),ms=/^\d+$/.test(wish)?Math.min(Number(wish),maxMs):maxMs;
  if(!ms||!worthReading(store.root))return false;
- try{await run(process.execPath,[fileURLToPath(new URL('../scripts/reminder-record.mjs',import.meta.url)),'--godspeed',store.root,'--ms',String(ms)],{cwd:store.root,env,timeoutMs:ms+60000,maxBytes:65536});}
+ try{await run(process.execPath,[fileURLToPath(new URL('../scripts/reminder-record.mjs',import.meta.url)),'--godspeed',store.root,'--ms',String(ms)],{cwd:store.root,env,timeoutMs:ms+120000,maxBytes:65536});}
  catch{/* the sentences say what was not read */}
  store.scan(true);return true;
 }

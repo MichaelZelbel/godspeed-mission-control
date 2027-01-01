@@ -26,6 +26,7 @@ import {composeNowNote,nowDeadlines} from '../core/now-note.mjs';
 import {busyDays,pastLastDay} from '../core/week-check.mjs';
 import {addonDeadlines} from '../core/addon-deadlines.mjs';
 import {briefing,savedBriefToday} from '../core/briefing.mjs';
+import {collectHere,run as readingProgram} from '../scripts/reminder-record.mjs';
 import {sentNote} from './sent-brief.mjs';
 import {jsonWriter} from './brief-draft.mjs';
 const require_=createRequire(import.meta.url),{createDueCommands}=require_('../../tools/due.js');
@@ -467,6 +468,44 @@ test('another program asks the gate the way it is written down for it',async t=>
  assert.equal(say(),FENCE+': the last day is 2027-03-14. I could not check your chats, so this may already be done.');
  await mc.read(silent);const later=require_('../core/reminder-record.mjs').createReminderGate({root:mc.root,store:mc.store,now:mc.now});
  assert.deepEqual(later.claim(what),{claim:'open'});assert.equal(later.say({...what,title:FENCE,day:mc.day,sentence:'Paint it today.'}),'Paint it today.');
+});
+
+// ================================================================ what this computer has not filed yet
+
+// A computer whose collector files chats for this mission control, and a stand-in for that collector: it writes down how
+// it was started, and after `slow` milliseconds files one chat.
+function collecting(t,mc,{slow=0,device='',target=mc.root,machine=os.hostname()}={}){
+ const home=path.join(mc.root,'home'),status=path.join(mc.root,'prompts','archive','status'),collector=path.join(mc.root,'collector.cjs'),started=path.join(mc.root,'started.json');
+ fs.mkdirSync(path.join(home,'.godspeed'),{recursive:true});fs.mkdirSync(status,{recursive:true});fs.writeFileSync(path.join(home,'.godspeed','prompt-harvest-godspeed'),target+'\n');fs.writeFileSync(path.join(home,'.godspeed','device.env'),device);
+ if(machine)fs.writeFileSync(path.join(status,machine.toLowerCase().replace(/[^a-z0-9]+/g,'-').replace(/^-|-$/g,'')+'.json'),'{}');
+ const row={id:'just-now',at:mc.now.toISOString().slice(0,19),machine:'desk',tool:'chat',project:'home',text:'The slats are green.',answer:'Good.'};
+ fs.writeFileSync(collector,'const fs=require("fs");fs.writeFileSync('+JSON.stringify(started)+',JSON.stringify({args:process.argv.slice(2),machine:process.env.GODSPEED_MACHINE,root:process.env.GODSPEED_DIR,job:process.env.GODSPEED_MACHINE_RUN||""}));setTimeout(()=>fs.writeFileSync('+JSON.stringify(path.join(mc.root,'prompts','archive','here-2027-03.jsonl'))+','+JSON.stringify(JSON.stringify(row)+'\n')+'),'+slow+');');
+ return {home,collector,started:()=>{try{return JSON.parse(fs.readFileSync(started,'utf8'));}catch{return null;}}};
+}
+const plainly=()=>{const env={...process.env};for(const name of Object.keys(env))if(/^GODSPEED_/.test(name))delete env[name];return env;};
+
+test('before it reads, the program has this computer file the chats of the last hour',async t=>{
+ const mc=home(t).add('fence',FENCE,{to:'2027-03-14'}),here=collecting(t,mc),model=path.join(mc.root,'model.cjs');
+ fs.writeFileSync(model,'if(process.argv.includes("--check"))console.log(\'{"configured":true}\');else process.exit(1);');
+ const collect=options=>collectHere({...options,...here,env:{...plainly(),GODSPEED_MACHINE_RUN:'1'}});
+ await readingProgram({root:mc.root,maxMs:20000,maxCalls:1,now:mc.now,modelCommand:model,collect});
+ assert.deepEqual(here.started(),{args:['--no-push'],machine:os.hostname(),root:mc.root,job:''});
+ assert.ok(readLedger(mc.root).blocks.some(b=>b.keys.some(key=>key.startsWith('just-now:'))),'the reading had the chat in it');
+});
+
+test('only a computer that files chats for this mission control collects, and never for a replayed moment',async t=>{
+ const started=async(options,env={})=>{const mc=home(t),here=collecting(t,mc,options);await collectHere({root:mc.root,...here,env:{...plainly(),...env}});return here.started();};
+ assert.equal(await started({},{GODSPEED_NOW:'2027-03-10T07:00:00Z'}),null);assert.equal(await started({target:os.tmpdir()}),null,'it files them somewhere else');
+ assert.equal(await started({machine:''}),null,'it never filed any');assert.equal(await started({device:'GODSPEED_PROMPT_ARCHIVE=off\n'}),null,'the archive is off');assert.equal(await started({},{GODSPEED_PROMPT_ARCHIVE:'no'}),null);
+ assert.equal((await started({machine:'The Attic',device:'export GODSPEED_MACHINE="The Attic"\n'})).machine,'The Attic');
+ assert.equal((await started({machine:'vps'},{GODSPEED_DEVICE:'vps'})).machine,'vps','a server files them under the name it was given');
+});
+
+test('a collector that takes too long is not waited for and not stopped, and one that fails changes nothing',async t=>{
+ const mc=home(t),here=collecting(t,mc,{slow:2500}),began=Date.now();
+ assert.equal(await collectHere({root:mc.root,...here,env:plainly(),ms:600}),false);assert.ok(Date.now()-began<2400);
+ const filed=path.join(mc.root,'prompts','archive','here-2027-03.jsonl');for(let i=0;i<60&&!fs.existsSync(filed);i++)await new Promise(resolve=>setTimeout(resolve,100));assert.ok(fs.existsSync(filed),'it finished its work');
+ fs.writeFileSync(here.collector,'process.exit(3);');assert.equal(await collectHere({root:mc.root,...here,env:plainly()}),false);
 });
 
 // ================================================================ the real programs, one after the other

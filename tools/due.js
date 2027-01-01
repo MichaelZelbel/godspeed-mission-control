@@ -1256,7 +1256,7 @@ function readTheRecord() {
   try {
     if (!require(path.join(dir, "reminder-record.mjs")).worthReading(godspeed)) return;
     require("child_process").spawnSync(process.execPath, [path.join(dir, "..", "scripts", "reminder-record.mjs"), "--godspeed", godspeed, "--ms", String(ms)],
-      { cwd: godspeed, stdio: "ignore", windowsHide: true, timeout: ms + 60000, env: process.env });
+      { cwd: godspeed, stdio: "ignore", windowsHide: true, timeout: ms + 120000, env: process.env });
   } catch (e) { /* the sentences say what was not read */ }
 }
 
