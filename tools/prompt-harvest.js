@@ -486,6 +486,16 @@ function main() {
   const pulled = pullOrUndo();
   if (!pulled || pulled.status !== 0) say('pull failed (offline is fine): ' + String((pulled && pulled.stderr) || '').slice(0, 200));
 
+  /* The AI programs on this computer drop their own copies of the chats to be forgotten (2.0.14), before
+   * the collector reads what they have. Whatever goes wrong there, this run goes on. */
+  const forgetter = path.join(__dirname, 'forget-program-copies');
+  if (fs.existsSync(forgetter)) {
+    const f = run(py.cmd, py.pre.concat([forgetter, '--godspeed', GODSPEED, '--machine', MACHINE]), { env: withNode() });
+    const said = String((f && [f.stdout, f.stderr].join('\n')) || '').trim();
+    if (!f || f.status !== 0) warn('the AI programs\' own copies of forgotten chats: ' + (said || 'no output').slice(-400));
+    else if (said) say(said);
+  }
+
   const h = run(py.cmd, py.pre.concat([collector, '--godspeed', GODSPEED, 'archive']), { env: withNode() });
   if (!h || h.status !== 0) {
     const msg = 'the harvester failed: '

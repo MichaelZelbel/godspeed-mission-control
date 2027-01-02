@@ -32,6 +32,17 @@ the outside.
 Together they are the program that fills the optional `prompts/archive/` drawer
 (Chapter 2).
 
+- **`forget-program-copies`** is the other direction, and nobody types it either. When you
+  asked your mission control to forget a chat, `prompt-harvest.js` starts it every hour on each
+  of your computers, and it takes that chat out of Claude Code, Codex, Hermes and OpenCode there:
+  the log, its copies, its line in the program's lists, its rows in the program's databases, and
+  the words those leave behind in the file. Every other chat stays as it is, and so does what you
+  made in the chat: a task, a schedule, a file. A chat that changed
+  in the last hour or is still open waits for the next hour. It writes how far the computer is to
+  `prompts/forgotten/done/<your machine>.json`: the requests that are done, and for each one that
+  waits one word why (`in-use`, `locked`, `not-supported` or `failed`). What it could not remove is
+  never called done.
+
 The third one is the only one here you type yourself.
 
 - **`compile-rules.js`** takes the one-line version of each rule in `rules/` and
