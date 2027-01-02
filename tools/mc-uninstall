@@ -27,10 +27,10 @@
 set -u
 
 HELPERS="calendula.js calendula.json check-brief.js check-built-on.js check-keys.js check-moves.js check-research.js check-written.js
-compile-rules.js contracts.js due-files.js due.js forecast.js forget-chat.js forgotten-chats.cjs goals.js holds.js judge-brief.js limit-cases.json mc-cards.js mc-mail-age.js
+compile-rules.js contracts.js due-files.js due.js forecast.js forgotten-chats.cjs goals.js holds.js judge-brief.js limit-cases.json mc-cards.js mc-mail-age.js
 mc-mail-age.json mc-mail-gmail.js mc-mail-himalaya.json mc-mail-imap.js mc-mail-pair.js mc-mail-wire.js
 mc-lib.sh mc-mail.js mc-notebook.js menerio-connect.js notebook-core.js notebook-sync.py observed-state.js promises.js prompt-harvest.js
-prompt-machine-openers.json prompt-machine-openers.mjs
+forget-chat.js prompt-machine-openers.json prompt-machine-openers.mjs
 recipe-shipped-hashes.sh run-log-folders.js search.js subscriptions.cjs unattended-git.cjs work.js"
 PROGRAMS="mc-check-brief mc-check-brief.cmd mc-check-built-on mc-check-built-on.cmd mc-coach-prep mc-coach-prep.cmd mc-check-keys mc-check-moves
 mc-check-research mc-check-research.cmd mc-check-written
