@@ -1,6 +1,6 @@
 import { useState, useEffect, useCallback, useRef } from "react";
 import { useNavigate } from "react-router-dom";
-import { Search, FileText, Loader2, Sparkles, Image } from "lucide-react";
+import { Search, FileText, Loader2, Sparkles, Image, MessagesSquare } from "lucide-react";
 import { Input } from "@/components/ui/input";
 import { Skeleton } from "@/components/ui/skeleton";
 import { useIsMobile } from "@/hooks/use-mobile";
@@ -264,6 +264,14 @@ export function DashboardSearch() {
               )}
             </div>
           )}
+          {/* What was said in a chat is no note, so it is found on its own page. The words go along unseen and not in the address. */}
+          <button
+            onClick={() => { const words = query.trim(); setOpen(false); setQuery(""); navigate("/dashboard/past-chats", { state: { words } }); }}
+            className="w-full flex items-center gap-2.5 px-3 py-2 min-h-11 text-sm text-left border-t hover:bg-accent transition-colors"
+          >
+            <MessagesSquare className="h-3.5 w-3.5 shrink-0 text-muted-foreground" />
+            <span className="truncate flex-1">Look for "{query.trim()}" in your past chats</span>
+          </button>
         </div>
       )}
     </div>

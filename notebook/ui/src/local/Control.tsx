@@ -114,6 +114,7 @@ export default function Control(){
     <VoiceReplies/>
     <Stickers/>
     <PhoneHealth/>
+    <section id="past-chats" className="border rounded p-4 space-y-2"><h2 className="text-xl">Past chats</h2><p>Look at the chats with your AI programs that Godspeed saved, and have one forgotten.</p><Link className="inline-flex items-center min-h-11 underline" to="/dashboard/past-chats">Open your past chats</Link></section>
     <details className="border rounded p-4"><summary>Privacy, suggestions and notifications</summary><AiVisibilitySettings/><AISuggestionPreferences/><Notifications/></details>
     <details id="connect-other-assistants" className="border rounded p-4"><summary>Connect other assistants</summary><ApiKeysManager/></details>
     {data?.platform==='win32'&&<ActionButton className="border rounded p-2" run={()=>send('assistant/open',{})}>Open the Windows assistant</ActionButton>}

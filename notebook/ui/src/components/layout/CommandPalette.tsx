@@ -26,6 +26,7 @@ import {
   Image as ImageIcon,
   ClipboardList,
   User,
+  MessagesSquare,
 } from "lucide-react";
 import { BRAIN_PAGE } from "@/lib/brain-page";
 import { useQuery } from "@tanstack/react-query";
@@ -87,6 +88,7 @@ const NAV_ITEMS: { title: string; url: string; icon: typeof FileText }[] = [
   { title: "Weekly Review", url: "/dashboard/review", icon: Calendar },
   { title: "My Profile", url: "/dashboard/profile", icon: User },
   { title: BRAIN_PAGE.label, url: BRAIN_PAGE.path, icon: BRAIN_PAGE.icon },
+  { title: "Past chats", url: "/dashboard/past-chats", icon: MessagesSquare },
   { title: "Settings", url: "/dashboard/settings", icon: Settings },
 ];
 

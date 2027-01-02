@@ -33,12 +33,14 @@ const Control=lazy(()=>import('./local/Control'));
 // Each goal with its weekly number, decisions, work and research (local/Goals.tsx, 18 October 2026).
 const Goals=lazy(()=>import('./local/Goals'));
 const ImportMenerio=lazy(()=>import('./local/ImportMenerio'));
+// The chats Godspeed saved, and forgetting one (2.0.14).
+const PastChats=lazy(()=>import('./pages/PastChats'));
 const ConnectTelegram=lazy(()=>import('./local/ConnectTelegram'));
 const Home=lazy(()=>import('./local/Home'));
 const SharedNote=lazy(()=>import('./pages/SharedNote'));
 // The pages that live under /dashboard also open from their short address (#736): /timeline goes to
 // /dashboard/timeline, with any further path, query and # section kept.
-export const SHORT_ADDRESSES=['notes','graph','people','world','groups','timeline','media','review','review-queue','activity','actions','goals','profile','brain','identity','settings','chat','telegram'] as const;
+export const SHORT_ADDRESSES=['notes','graph','people','world','groups','timeline','media','review','review-queue','activity','actions','goals','profile','brain','identity','settings','chat','telegram','past-chats'] as const;
 function Unavailable(){return <div role="alert"><p>This page is unavailable.</p><p><Link to="/dashboard" className="text-primary underline underline-offset-4">Go to the Dashboard</Link></p></div>;}
 function ShortAddress(){
   const {pathname,search,hash}=useLocation();
@@ -83,6 +85,7 @@ export function AppRoutes(){return <Routes><Route path="/setup" element={<SetupR
   <Route path="/dashboard/goals" element={<Goals/>}/>
   <Route path="/dashboard/settings" element={<Control/>}/><Route path="/settings" element={<Control/>}/>
   <Route path="/dashboard/settings/import" element={<ImportMenerio/>}/>
+  <Route path="/dashboard/past-chats" element={<PastChats/>}/>
   <Route path="/dashboard/telegram" element={<ConnectTelegram/>}/>
   <Route path="/dashboard/people" element={<People/>}/><Route path="/dashboard/people/:id" element={<People/>}/>
   <Route path="/dashboard/world" element={<World/>}/><Route path="/dashboard/world/:id" element={<World/>}/>

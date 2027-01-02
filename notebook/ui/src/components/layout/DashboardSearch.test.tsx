@@ -2,7 +2,7 @@
 import {afterEach,beforeEach,describe,expect,it,vi} from 'vitest';
 import {act,cleanup,fireEvent,render,screen,waitFor} from '@testing-library/react';
 import '@testing-library/jest-dom/vitest';
-import {MemoryRouter} from 'react-router-dom';
+import {MemoryRouter,useLocation} from 'react-router-dom';
 import {DashboardSearch} from './DashboardSearch';
 import { WAIT } from "@/test/wait-limits";
 
@@ -42,5 +42,15 @@ describe('progressive notebook search',()=>{
     const button=await screen.findByRole('button',{name:'Tax Reporting'}, WAIT),dropdown=button.parentElement!.parentElement!;fireEvent.mouseEnter(dropdown);
     await act(async()=>ai.resolve({results:[row('extra','Filing checklist')]}));expect(screen.queryByText('Filing checklist')).toBeNull();
     fireEvent.mouseLeave(dropdown);expect(await screen.findByRole('button',{name:'Filing checklist'}, WAIT)).toBeInTheDocument();
+  });
+
+  // Past chats are no notes, so they have a page of their own (2.0.14). Words a person looks for there stay out of the address.
+  it('leads to the past chats with the words, whether a note was found or not',async()=>{
+    hooks.words.mockResolvedValue([]);hooks.meaning.mockResolvedValue({results:[]});
+    const Where=()=>{const {pathname,search,state}=useLocation();return <p>{JSON.stringify({at:pathname+search,state})}</p>;};
+    render(<MemoryRouter><DashboardSearch/><Where/></MemoryRouter>);type(' my knee ');
+    expect(await screen.findByText('No results found',undefined,WAIT)).toBeVisible();
+    fireEvent.click(screen.getByRole('button',{name:'Look for "my knee" in your past chats'}));
+    expect(screen.getByText('{"at":"/dashboard/past-chats","state":{"words":"my knee"}}')).toBeVisible();expect(screen.queryByText('No results found')).toBeNull();
   });
 });
