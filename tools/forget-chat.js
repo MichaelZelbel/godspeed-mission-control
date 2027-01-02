@@ -80,6 +80,7 @@ async function main(argv) {
   if (!Object.hasOwn(TEXT, what)) throw new Error(`There is no "mc-forget ${what}". Type mc-forget to see what there is.`);
   const root = path.resolve(o.godspeed || godspeedRoot(__filename));
   const core = notebookCore(root, 'forget-chat.mjs');
+  if (!core && what === 'clean') return 0; // no notebook, so there is nothing in it
   if (!core) throw new Error('The notebook of this Godspeed is missing or too old to forget a chat. Update Godspeed on this computer.');
   const load = (name) => import(pathToFileURL(path.join(core, name)).href);
   const chats = await load('forget-chat.mjs');
@@ -99,7 +100,9 @@ async function main(argv) {
     const also = o.also && (o.also === 'none' ? [] : o.also.split(',').map((id) => id.trim()).filter(Boolean));
     out = await chats.forget({ root, store: await store() }, rest[0], { yes: o.yes, also });
   }
-  if (o.json) say(JSON.stringify(out, null, 2)); else for (const line of TEXT[what](out)) say(line);
+  // A quote is data: it cannot start a line of its own here.
+  const flat = (x) => typeof x === 'string' ? x.replace(/[\s\p{C}]+/gu, ' ') : Array.isArray(x) ? x.map(flat) : x && typeof x === 'object' ? Object.fromEntries(Object.entries(x).map(([k, v]) => [k, flat(v)])) : x;
+  if (o.json) say(JSON.stringify(out, null, 2)); else for (const line of TEXT[what](flat(out))) say(line);
   return 0;
 }
 

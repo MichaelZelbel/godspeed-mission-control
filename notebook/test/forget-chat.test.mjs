@@ -6,7 +6,7 @@ import path from 'node:path';
 import {spawnSync} from 'node:child_process';
 import {createRequire} from 'node:module';
 import {fileURLToPath} from 'node:url';
-import {Store,atomic,hash} from '../core/records/store.mjs';
+import {Store,atomic,encode,hash} from '../core/records/store.mjs';
 import {QueryService} from '../core/query.mjs';
 import {Domains} from '../core/domains.mjs';
 import {SearchIndex} from '../core/index/search.mjs';
@@ -208,6 +208,20 @@ test('somebody first named in the chat, and a page that repeats it, are shown an
   if(chosen){assert.deepEqual(left(root),[]);assert.equal(store.list('moment_participants').length,0);}
   else{assert.deepEqual(store.get('notes','copied'),copy);assert.equal(store.list('contacts')[0].name,'Doctor Snorkelweed');}
  }
+});
+
+test('what the person kept of one forgotten chat is not offered as coming from the next one',async()=>{
+ const w=await world(),{root,store}=w;await forget(w,preview(w,CHAT).id,{yes:YES,also:[]});
+ const other=preview(w,'claude-code:keep');assert.ok(!other.choice.some(c=>c.id===w.fact.uid),JSON.stringify(other.choice));assert.deepEqual(other.always.filter(a=>a.kind==='line in the day log').map(a=>a.words),['Paint the harbour fence green.']);
+ const again=preview(w,CHAT);assert.equal(again.chat.forgotten,true);assert.deepEqual(again.choice.map(c=>[c.id,c.why]),[[w.fact.uid,'from']]);
+ await forget(w,other.id,{yes:YES});assert.ok(store.get('claims',w.fact.id));
+ await forget(w,preview(w,CHAT).id,{yes:YES});assert.ok(!store.list('claims').length,'and it can still be removed later');assert.equal(readForgotten(root).requests.length,3);
+});
+test('two versions of a record that waited for a decision go with it, and those of another record stay',async()=>{
+ const w=await world(),{root,store}=w,page='notebook/x.md',saved=(name,record,more={})=>atomic(path.join(root,'conflicts',name+'.json'),JSON.stringify({id:name,path:page,encoding:'utf8',base:null,local:encode(record),remote:encode(record),...more}));
+ const {_hash:_,...note}=w.note,{_hash:__,...list}=w.shopping;saved('gone',note);saved('other',{...list,references:[{type:'notes',id:w.note.id,uid:w.note.uid}]});saved('broken',note,{local:'{',remote:null});
+ await forget(w,preview(w,CHAT).id,{yes:YES,also:[w.note.uid]});
+ assert.deepEqual(fs.readdirSync(path.join(root,'conflicts')).sort(),['broken.json','other.json']);
 });
 
 // ================================================================ broken off

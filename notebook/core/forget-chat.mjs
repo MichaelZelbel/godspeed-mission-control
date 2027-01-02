@@ -38,9 +38,9 @@
 // Everything in the notebook goes in one write. No AI is asked, and no text that is read here decides anything.
 import fs from 'node:fs';
 import path from 'node:path';
-import {atomic,copy,hash,withFileLockAsync} from './records/store.mjs';
+import {atomic,copy,decode,hash,withFileLockAsync} from './records/store.mjs';
 import {readableTypes} from './records/layout.mjs';
-import {readForgotten,isForgotten,writeForgotten,withoutForgotten,joinForgotten,forgottenIn} from './forgotten-chats.mjs';
+import {readForgotten,isForgotten,writeForgotten,withoutForgotten,forgottenIn} from './forgotten-chats.mjs';
 import {archiveRows,instant,redactionTerms} from './prompt-archive.mjs';
 import {personsWords} from '../../tools/prompt-machine-openers.mjs';
 import {DAY_LOG_SOURCE,archivedExchanges,dayLogBody,localDay,sourceRowsHash} from './day-log.mjs';
@@ -299,11 +299,12 @@ function textsThatRepeat(root,repeats){
 
 // ================================================================ the preview
 
-// The list with this chat on it, as the request will say it, and everything that came from the chats on it.
+// What this chat alone left, by the request as it will be written. What an earlier forgotten chat left and the person
+// kept is no matter of this one. A chat that is forgotten already has its words in the earlier request.
 function looked(where,chat){
  const {root,store}=where,now=readForgotten(root),zone=timezone(where),all=savedRows(root,NOTHING),saved=conversations(all.filter(r=>!isForgotten(r,now))).get(chat);
  if(!saved&&(!/^[^:\s]+:\S+$/.test(chat)||chat.startsWith('guessed:')))refuse('CHANGED','This chat is not there any more as it was. Search for it again.');
- const rows=saved?.rows||[],ask={chats:saved?.guessed?[]:[chat],rows},list=joinForgotten([now,forgottenIn([JSON.stringify(writeForgotten(root,{...ask,id:'preview',dry:true}))])]);
+ const rows=saved?.rows||[],ask={chats:saved?.guessed?[]:[chat],rows},list=forgottenIn([writeForgotten(root,{...ask,id:'preview',dry:true}),...now.requests.filter(r=>!saved&&r.chats?.includes(chat))].map(r=>JSON.stringify(r)));
  store.scan();
  return {rows,ask,saved,zone,repeats:repeater(rows),...tracesNow(where,list,all)};
 }
@@ -400,10 +401,12 @@ async function removeFromSearch({store,index}){
 // Two versions of a record that waited for the person's decision, or were kept after it, hold its words as well. One
 // about a record that is gone has nothing left to decide.
 function removeFromConflicts({root,store}){
- const gone=[...store.read().values()].filter(r=>r.purged||r.forgotten_at),dir=path.join(root,'conflicts');if(!gone.length)return;
- for(const name of names(dir,'.json')){
-  const file=path.join(dir,name),c=json(file),text=[c?.base,c?.local,c?.remote,c?.path].map(field).join('\n');
-  if(gone.some(r=>text.includes(r.uid)&&(r.purged||c.resolved_at)))fs.rmSync(file,{force:true});
+ const dir=path.join(root,'conflicts'),files=names(dir,'.json');if(!files.length)return;
+ const gone=new Map([...store.read().values()].filter(r=>r.purged||r.forgotten_at).map(r=>[r.uid,r]));
+ for(const name of files){
+  const file=path.join(dir,name),c=json(file)||{};
+  const about=[c.base,c.local,c.remote].map(text=>{try{return gone.get(decode(Buffer.from(text,c.encoding==='base64'?'base64':'utf8').toString('utf8'),c.path).uid);}catch{return null;}}).find(Boolean);
+  if(about&&(about.purged||c.resolved_at))fs.rmSync(file,{force:true});
  }
 }
 async function carryOut(where,plan){
