@@ -3,16 +3,15 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import {execFileSync} from 'node:child_process';
 import {DatabaseSync} from 'node:sqlite';
 import {Store,atomic} from '../core/records/store.mjs';
 import {SearchIndex} from '../core/index/search.mjs';
 import {MeaningIndex} from '../core/index/meaning.mjs';
 import {PAST_CHATS} from '../core/index/past-chats.mjs';
-import {FileSync} from '../core/sync/git.mjs';
 import {archiveRows,archiveMarks} from '../core/prompt-archive.mjs';
 import {archivedMessages} from '../core/memory-daily.mjs';
 import {readForgotten,isForgotten,writeForgotten,mergeRows} from '../core/forgotten-chats.mjs';
+import {WAYS,conflicts} from './two-computers.mjs';
 
 // A chat the person asked to forget (2.0.14, #1777): what the notebook does about it. The collector and the plain
 // Git route are in tools/test-forget-chat.sh, made-up lists, merges and runs in tools/test-forget-chat-property.js.
@@ -121,18 +120,6 @@ test('an index from before 2.0.14, which never overwrote what it removed, is wri
 });
 
 // ---------------------------------------------------------------- sync, both ways it is set up
-const git=(cwd,...args)=>execFileSync('git',args,{cwd,encoding:'utf8',windowsHide:true,stdio:['ignore','pipe','pipe']}).trim();
-const person=(dir,name)=>{git(dir,'config','user.name',name);git(dir,'config','user.email',name+'@localhost');};
-const WAYS={
-  // The private copy: each computer has its own folder with its own Git.
-  copy(root){const origin=path.join(root,'origin.git');fs.mkdirSync(origin);git(origin,'init','-q','--bare','--initial-branch=main');
-    return name=>{const dir=path.join(root,name);fs.mkdirSync(dir);git(dir,'init','-q','-b','main');person(dir,name);git(dir,'remote','add','origin',origin);const store=new Store(dir,{device:name}),sync=new FileSync(store);sync.initialize('https://github.com/synthetic/private.git');git(dir,'remote','set-url','origin',origin);return {dir,store,sync};};},
-  // The folder's own repository, which the person's sessions commit to as well.
-  folder(root){const origin=path.join(root,'origin.git'),seed=path.join(root,'seed');fs.mkdirSync(origin);git(origin,'init','-q','--bare','--initial-branch=main');git(root,'clone','-q',origin,seed);person(seed,'Owner');
-    atomic(path.join(seed,'.gitignore'),'/.godspeed/\n/conflicts/\n/assistant-state/\n');atomic(path.join(seed,'.gitattributes'),'* text=auto eol=lf\nnotebook/** -text\n');atomic(path.join(seed,'AGENTS.md'),'Manual\n');git(seed,'add','-A');git(seed,'commit','-q','-m','start');git(seed,'push','-q','origin','main');
-    return name=>{const dir=path.join(root,name);git(root,'clone','-q',origin,dir);person(dir,name);const store=new Store(dir,{device:name});atomic(path.join(store.state,'sync-config.json'),JSON.stringify({enabled:true,repository:'folder',paths:['*']}));return {dir,store,sync:new FileSync(store)};};},
-};
-const conflicts=dir=>{try{return fs.readdirSync(path.join(dir,'conflicts')).map(n=>fs.readFileSync(path.join(dir,'conflicts',n),'utf8'));}catch{return [];}};
 const archive=(dir,name)=>{try{return fs.readFileSync(file(dir,name),'utf8');}catch{return null;}};
 const removed=dir=>atomic(file(dir),mergeRows('',archive(dir),'',readForgotten(dir))); // what the collector does on its next run
 for(const [way,setup] of Object.entries(WAYS))test(`two computers change one file while a chat in it is forgotten, synced as a ${way}: both end equal, without it and without a conflict`,t=>{

@@ -212,10 +212,11 @@ export async function buildNowNote(store,{now=clockNow(),signal=null,calendar=tr
 // The synced record, rewritten in place. Every earlier version it replaces would stay as a history copy
 // (records/store.mjs commit), so a nightly rewrite would grow without end: the copy it leaves is taken
 // away again, as due-records.mjs does for the reminders' own log.
-export function saveNowNote(store,{text,day,built_at}){
+// forgotten_at: words of a forgotten chat were in it, so no computer keeps the version before (forget-chat.mjs).
+export function saveNowNote(store,{text,day,built_at,forgotten_at}){
  return store.withLock(()=>{
   const old=store.get(NOW_NOTE_TYPE,NOW_NOTE_ID);
-  const record=store.prepare(NOW_NOTE_TYPE,{id:NOW_NOTE_ID,uid:hash('now-note/current').slice(0,32),text,day,built_at},old);
+  const record=store.prepare(NOW_NOTE_TYPE,{id:NOW_NOTE_ID,uid:hash('now-note/current').slice(0,32),text,day,built_at,...(forgotten_at?{forgotten_at}:{})},old);
   store.commit([record]);
   const gone=old?['record_history/'+old.uid+'-'+old.revision+'-'+old._hash.slice(0,12)].filter(key=>store.get('record_history',key.slice('record_history/'.length))):[];
   if(gone.length)store.commit([],{removeKeys:gone});

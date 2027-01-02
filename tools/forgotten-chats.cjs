@@ -141,8 +141,9 @@ const thisComputer = () => (process.env.GODSPEED_MACHINE || os.hostname()).toLow
 
 /* Writes one request and returns it. `rows` are row ids, or the saved rows themselves, which is better:
  * then a row from before 2.0.13 is told from others with the same words. Every saved row of the chats is
- * added. days, tools, machines and times are taken from the saved rows when they are not given. */
-function writeForgotten(root, { chats = [], rows = [], id, at, by, days, tools, machines } = {}) {
+ * added. days, tools, machines and times are taken from the saved rows when they are not given. With `dry` it is
+ * only returned: what the list would say. */
+function writeForgotten(root, { chats = [], rows = [], id, at, by, days, tools, machines, dry = false } = {}) {
   const given = new Map(), names = new Set(chats);
   for (const r of rows) typeof r === 'string' ? given.set(r, null) : given.set(r.id, [...(given.get(r.id) || []), r]);
   const saved = [];
@@ -177,6 +178,7 @@ function writeForgotten(root, { chats = [], rows = [], id, at, by, days, tools, 
   if (!/^[A-Za-z0-9_-]{1,80}$/.test(request.id)) throw new Error('the id of a request is letters, digits, - and _');
   const why = damage(request);
   if (why) throw new Error(`this request cannot be written: ${why}`);
+  if (dry) return request;
   const dir = folderOf(root), file = path.join(dir, `${request.id}.json`), tmp = path.join(dir, `.${request.id}.tmp`);
   fs.mkdirSync(dir, { recursive: true });
   if (fs.existsSync(file)) throw new Error(`the request ${request.id} is there already, and a request is never changed`);

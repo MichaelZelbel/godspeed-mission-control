@@ -63,8 +63,6 @@ export function searchText(record) {
   visit(record, 0);
   return parts.join('\n');
 }
-// The requests to forget a chat, as one short text that is the same as long as they are.
-const markOfList = list => list.requests.length ? hash(JSON.stringify(list.requests)) : '';
 export const SEARCH_ONLY_ROOTS = ['archives', 'brief', 'investigations', 'reviews', 'watch', 'video', 'routines'];
 // The run logs of a routine are never searched, in whichever root they lie (a durable root such as
 // routines/remember-what-you-said is read with `shared`, which does not know them).
@@ -578,7 +576,7 @@ export class SearchIndex {
   // straight through, the background refresh pauses wherever it yields. It
   // returns the number of rows written.
   *chatPass() {
-    const list = this.passFor = readForgotten(this.store.root), news = this.forgetMark() !== markOfList(list);
+    const list = readForgotten(this.store.root), asked = this.passFor = this.askedToForget(list), news = this.forgetMark() !== asked;
     const folder = path.join(this.store.root, ...ARCHIVE.split('/'));
     let entries;
     try { entries = fs.readdirSync(folder, { withFileTypes: true }); }
@@ -658,10 +656,21 @@ export class SearchIndex {
     // The files read count as read only now, with what they no longer hold, so
     // a pass cut short reads them again.
     written += this.writeChats({ put: take.filter(chat => this.indexed.get(chat.uid) !== chat.digest), own: take.filter(chat => this.indexed.get(chat.uid) === chat.digest), remove: [...remove], files, forget });
-    if (news) yield* this.forgetForGood(list, [...remove]);
+    if (news) yield* this.forgetForGood(list, [...remove], asked);
     return written;
   }
-  // Which requests to forget a chat this index has carried out.
+  // The requests to forget a chat, with how many records were purged or lost words of such a chat, and when last
+  // (forget-chat.mjs), as one short text that is the same as long as they are: those words are in this file too.
+  askedToForget(list) {
+    if (!list.requests.length) return '';
+    if (this.lastLossFor !== this.store.records) {
+      let last = '', lost = 0;
+      for (const r of this.store.records?.values() || []) { const at = r.purged ? r.removed_at : r.forgotten_at; if (at) { lost++; if (at > last) last = at; } }
+      this.lastLossFor = this.store.records; this.lastLoss = last + lost;
+    }
+    return hash(JSON.stringify(list.requests) + this.lastLoss);
+  }
+  // Which of that this index has carried out.
   forgetMark() { return this.db.prepare("SELECT value FROM meta WHERE key='forgotten'").get()?.value || ''; }
   // After the pass that took forgotten chats out: nothing of their words is left in the bytes of this file
   // or its log. A row that is deleted leaves its words in three places. The full-text tables only note that it
@@ -669,7 +678,7 @@ export class SearchIndex {
   // before this index overwrote anything (2.0.14), so such a file is written anew once. And the log holds the
   // pages as they were, until it is emptied. Only when all of that is done does the request count as carried
   // out here, and until then it is tried again.
-  *forgetForGood(list, uids) {
+  *forgetForGood(list, uids, asked) {
     const db = this.db, one = (sql, ...args) => Object.values(db.prepare(sql).get(...args) || {})[0];
     // The archive's own files are found as files too. Their text is made again without these chats.
     const names = one("SELECT group_concat(id, char(10)) FROM docs WHERE type='workspace_file' AND id GLOB 'prompts/*.jsonl'");
@@ -698,7 +707,7 @@ export class SearchIndex {
       }
       db.prepare("INSERT OR REPLACE INTO meta VALUES('forgotten',?)").run('');
       for (let i = 0; i < 100 && !done; i++) { done = one('PRAGMA wal_checkpoint(TRUNCATE)') === 0; if (!done) yield; }
-      if (done) db.prepare("INSERT OR REPLACE INTO meta VALUES('forgotten',?)").run(markOfList(list));
+      if (done) db.prepare("INSERT OR REPLACE INTO meta VALUES('forgotten',?)").run(asked);
     } catch (error) { if (this.closed) return; done = false; this.forgetError = error.message; }
     if (done) { this.forgetError = null; this.forgetTries = 0; return; }
     clearTimeout(this.forgetTimer);
@@ -709,9 +718,10 @@ export class SearchIndex {
   visible(rows) {
     if (!rows.length) return rows;
     const list = readForgotten(this.store.root);
-    if (list === this.carriedOut) return rows;
-    if (this.forgetMark() === markOfList(list)) { this.carriedOut = list; return rows; }
-    if (this.background && this.passFor !== list) void this.refreshPastChats().catch(() => {});
+    const asked = this.askedToForget(list);
+    if (asked === this.carriedOut) return rows;
+    if (this.forgetMark() === asked) { this.carriedOut = asked; return rows; }
+    if (this.background && this.passFor !== asked) void this.refreshPastChats().catch(() => {});
     if (this.stillThere?.list !== list) this.stillThere = { list, files: new Map(), fileOf: this.db.prepare('SELECT file FROM chat_rows WHERE uid=?') };
     const { files, fileOf } = this.stillThere, kept = name => {
       if (files.has(name)) return files.get(name);
