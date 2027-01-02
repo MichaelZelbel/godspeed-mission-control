@@ -24,6 +24,10 @@ the outside.
   `prompts/archive/` in your mission control. It never keeps the AI's internal machinery, only
   text you actually saw, and nothing its own program wrote in your place, so you can later
   ask "what was that answer again" as well as "what did I type".
+  It also obeys a list of chats to forget, `prompts/forgotten/`, one small file per request with no
+  words of the chat in it. Every run first takes those chats out of the archive, whichever computer
+  saved them, and never writes them again. What a request looks like, and how the archive of two
+  computers is merged without losing a line, is in `forgotten-chats.cjs` beside it.
 
 Together they are the program that fills the optional `prompts/archive/` drawer
 (Chapter 2).
@@ -32,7 +36,8 @@ Together they are the program that fills the optional `prompts/archive/` drawer
   asked your mission control to forget a chat, `prompt-harvest.js` starts it every hour on each
   of your computers, and it takes that chat out of Claude Code, Codex, Hermes and OpenCode there:
   the log, its copies, its line in the program's lists, its rows in the program's databases, and
-  the words those leave behind in the file. Every other chat stays as it is. A chat that changed
+  the words those leave behind in the file. Every other chat stays as it is, and so does what you
+  made in the chat: a task, a schedule, a file. A chat that changed
   in the last hour or is still open waits for the next hour. It writes how far the computer is to
   `prompts/forgotten/done/<your machine>.json`: the requests that are done, and for each one that
   waits one word why (`in-use`, `locked`, `not-supported` or `failed`). What it could not remove is

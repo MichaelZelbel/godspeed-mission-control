@@ -402,15 +402,18 @@ function receipt(fields) {
  * the machine you are not sitting at. It prints "archived N prompts" and, when a source was
  * skipped, "not read, by your choice: <names>" (since 2026-10-12: "chats from before <day> not
  * brought in, by your choice: <names> (new ones are saved)"; the bracket is not a name), and
- * "NOT READ: <chats>" when it could not read a chat that changed lately. */
+ * "NOT READ: <chats>" when it could not read a chat that changed lately, and "NOT FORGOTTEN: <files>"
+ * when a request to forget a chat could not be read or carried out. */
 function readHarvestOutput(out) {
   const s = String(out || '');
   const n = /archived\s+(\d+)\s+prompt[^\n]*?(?:, and (\d+) answer|$)/im.exec(s);
   const unread = /^\s*NOT READ: (.+)$/m.exec(s);
+  const forget = /^\s*NOT FORGOTTEN: (.+)$/m.exec(s);
   const skipped = /(?:not read|not brought in), by your choice:\s*([^(\n]+)/i.exec(s);
   return {
     added: n ? Number(n[1]) + Number(n[2] || 0) : 0,
     unread: unread ? unread[1].trim() : '',
+    notForgotten: forget ? forget[1].trim() : '',
     skipped: skipped ? skipped[1].trim().split(/[,\s]+/).filter(Boolean) : []
   };
 }
@@ -515,14 +518,15 @@ function main() {
    * saved all the same. */
   const unread = seen.unread && 'could not read: ' + seen.unread;
   if (unread) warn(unread);
-  receipt({ ok: !unread, error: unread || null, added: seen.added, sources: { skipped: seen.skipped } });
+  if (seen.notForgotten) warn('could not forget: ' + seen.notForgotten);
+  receipt({ ok: !unread, error: unread || null, added: seen.added, sources: { skipped: seen.skipped },
+            not_forgotten: seen.notForgotten || undefined });
 
-  /* Commit ONLY the archive path. `git commit -- <path>` ignores whatever else is staged, so
+  /* Commit ONLY what the harvest writes. `git commit -- <path>` ignores whatever else is staged, so
    * a harvest that fires while you are mid-edit can never carry your unfinished work into a
-   * commit you did not write. The receipt lives inside this path on purpose. */
-  const rel = path.join('prompts', 'archive');
-  const forgotten = 'prompts/forgotten/done/' + MACHINE + '.json';   // how far this computer is with the chats to be forgotten
-  const ours = fs.existsSync(path.join(GODSPEED, forgotten)) ? [rel, forgotten] : [rel];
+   * commit you did not write. The receipt lives inside this path on purpose. Since 2.0.14 that is also the
+   * list of chats to be forgotten, which has to reach the other computers within the hour, and
+   * machine-runs, out of which their rows are taken too. */
   /* A FRESH MISSION CONTROL HAS NOTHING TO COMMIT TO YET (2026-10-12). A new reader's folder is
    * a git folder with no first commit and, on a new computer, no git name: its backup is set up
    * later in the book, and that first commit is the backup's. Until then every hourly run here
@@ -534,14 +538,9 @@ function main() {
     say('archived here; this mission control has no backup yet, so it is saved with the backup\'s first commit');
     return 0;
   }
-  git(['add', '--'].concat(ours));
-  const dirty = git(['status', '--porcelain', '--'].concat(ours));
-  if (!String((dirty && dirty.stdout) || '').trim()) { say('nothing new to commit'); return 0; }
-  if (receiptOnlyAndSavedToday(rel, dirty.stdout)) { say('nothing new to commit (this machine\'s receipt is already saved today)'); return 0; }
-
-  const machine = MACHINE;
-  const c = git(['commit', '-m', 'Archive the prompts typed on ' + machine, '--'].concat(ours), { env: commitEnv() });
-  if (!c || c.status !== 0) { warn('commit failed: ' + String((c && (c.stderr || c.stdout)) || '').slice(0, 200)); return 1; }
+  const c = commitSaved('Archive the prompts typed on ' + MACHINE);
+  if (!c) return 0;
+  if (c.status !== 0) { warn('commit failed: ' + String(c.stderr || c.stdout || '').slice(0, 200)); return 1; }
   say('committed');
 
   if (NO_PUSH) return 0;
@@ -554,12 +553,27 @@ function main() {
     // Somebody else pushed while we worked. Rebase onto them and try once more; a second
     // failure is left alone, because the next run picks the commit up anyway.
     pullOrUndo();
+    // What they pushed can hold new rows of a chat this computer was asked to forget, or a request.
+    if (fs.existsSync(path.join(GODSPEED, 'prompts', 'forgotten'))) {
+      const o = run(py.cmd, py.pre.concat([collector, '--godspeed', GODSPEED, 'obey']), { env: withNode() });
+      if (o && o.status === 0) commitSaved('Take out the chats to be forgotten on ' + MACHINE);
+    }
     p = git(['push', 'origin', 'HEAD:main']);
   }
   if (signInFailed) { say('this computer is not signed in to GitHub; the commit is kept here, and a notice says how to sign in'); return 0; }
   if (!p || p.status !== 0) { say('push did not go through; the commit is local and the next run will carry it'); return 0; }
   say('pushed');
   return 0;
+}
+
+/* Commits what changed in the folders the harvest writes. Returns null when that is nothing worth a commit. */
+function commitSaved(message) {
+  const folders = ['archive', 'forgotten', 'machine-runs'].map((d) => 'prompts/' + d).filter((d) => fs.existsSync(path.join(GODSPEED, d)));
+  for (const d of folders) git(['add', '--', d]);
+  const dirty = git(['status', '--porcelain', '--'].concat(folders)), lines = String((dirty && dirty.stdout) || '');
+  if (!lines.trim()) { say('nothing new to commit'); return null; }
+  if (receiptOnlyAndSavedToday('prompts/archive', lines)) { say('nothing new to commit (this machine\'s receipt is already saved today)'); return null; }
+  return git(['commit', '-m', message, '--'].concat(folders.filter((d) => lines.includes(d + '/'))), { env: commitEnv() }) || { status: 1 };
 }
 
 /* A RUN THAT FOUND NOTHING COMMITS NOTHING, once the day's receipt is saved (2026-10-11).
@@ -583,7 +597,7 @@ function receiptOnlyAndSavedToday(rel, porcelain) {
   const day = (r) => String((r && r.at) || '').slice(0, 10);
   const same = day(was) === day(now) && was.ok === now.ok && (was.error || null) === (now.error || null)
     && Number(now.added || 0) === 0 && was.tool_version === now.tool_version
-    && was.godspeed === now.godspeed;
+    && was.godspeed === now.godspeed && (was.not_forgotten || null) === (now.not_forgotten || null);
   if (!same) return false;
   git(['reset', '-q', '--', mine]);
   git(['checkout', '--', mine]);
@@ -606,11 +620,37 @@ function commitEnv() {
   });
 }
 
+/* FILES OF SAVED CHATS ARE MERGED BY THEIR ROWS (2.0.14). Git merges by lines, so a file this computer took
+ * a chat out of and another one added to was a conflict, and the pull was undone every hour from then on.
+ * Git is told which files these are in its own notes of this folder (.git/info/attributes), and for this pull
+ * which program merges them: forgotten-chats.cjs beside this file. Where the program is not named, as in a
+ * pull typed by hand, Git merges them as any other text.
+ * Two computers of one name also write one receipt, which stopped the same pull: the one that is there stays,
+ * and every run writes its own anew. */
+const ROW_FILES = ['prompts/archive/*.jsonl merge=godspeed-rows', 'prompts/machine-runs/*.jsonl merge=godspeed-rows', 'prompts/archive/status/*.json merge=godspeed-receipt'];
+function mergeByRows() {
+  const program = path.join(__dirname, 'forgotten-chats.cjs');
+  const at = git(['rev-parse', '--git-path', 'info/attributes']);
+  if (!fs.existsSync(program) || !at || at.status !== 0) return [];
+  const notes = path.resolve(GODSPEED, String(at.stdout || '').trim());
+  try {
+    let text = '';
+    try { text = fs.readFileSync(notes, 'utf8'); } catch (_) {}
+    const lacking = ROW_FILES.filter((l) => !text.split(/\r?\n/).includes(l));
+    if (lacking.length) {
+      fs.mkdirSync(path.dirname(notes), { recursive: true });
+      fs.writeFileSync(notes, text + (text && !text.endsWith('\n') ? '\n' : '') + lacking.join('\n') + '\n');
+    }
+  } catch (e) { say('the files of saved chats are merged as text: ' + String(e.message || e)); return []; }
+  const word = (p) => "'" + (process.platform === 'win32' ? p.replace(/\\/g, '/') : p).replace(/%/g, '%%').replace(/'/g, "'\\''") + "'";
+  return ['-c', 'merge.godspeed-rows.name=saved chats, by rows', '-c', 'merge.godspeed-rows.driver=' + word(process.execPath) + ' ' + word(program) + ' --merge %O %A %B', '-c', 'merge.godspeed-receipt.driver=true'];
+}
+
 function pullOrUndo() {
   // A rebase, merge or cherry-pick the person is in the middle of is theirs: do not pull into it
   // and never abort it. Only a rebase this very pull started is undone.
   if (unattended.gitBusy(GODSPEED)) return null;
-  const pulled = git(['pull', '--rebase', '--autostash', 'origin', 'main'], { env: commitEnv() });
+  const pulled = git(mergeByRows().concat(['pull', '--rebase', '--autostash', 'origin', 'main']), { env: commitEnv() });
   if (pulled && pulled.status !== 0 && unattended.gitBusy(GODSPEED)) git(['rebase', '--abort']);
   return pulled;
 }

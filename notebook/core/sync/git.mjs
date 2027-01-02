@@ -10,6 +10,7 @@ import { candidate, key as nameKey } from '../records/layout.mjs';
 import {validateAssistantFiles} from '../assistant-files.mjs';
 import {CARRIED_FOLDER,CARRY_LIMIT,isCarriedPath} from '../media-store.mjs';
 import {resolveSavedConflict} from '../conflicts.mjs';
+import {readForgotten,joinForgotten,forgottenIn,withoutForgotten,mergeRows,isRowFile} from '../forgotten-chats.mjs';
 import {queueNotice} from '../notices.mjs';
 import {createRequire} from 'node:module';
 import {fileURLToPath} from 'node:url';
@@ -207,7 +208,49 @@ export class FileSync {
   mergeText(base,local,remote){
     const dir=path.join(this.store.state,'sync-merge');fs.mkdirSync(dir,{recursive:true});
     const files=[['local',local],['base',base],['remote',remote]].map(([key,text])=>{const file=path.join(dir,key);fs.writeFileSync(file,text);return file;});
-    try{return this.gitBytes(['merge-file','-p','-q',...files]).toString('utf8');}catch{return null;}
+    try{return this.gitBytes(['merge-file','-p','-q',...files]).toString('utf8');}catch{return null;}finally{fs.rmSync(dir,{recursive:true,force:true});}
+  }
+  // FILES OF SAVED CHATS ARE MERGED BY THEIR ROWS (2.0.14, forgotten-chats.mjs). Two computers change the
+  // same month all the time, and since a chat can be forgotten one of them may be taking lines out. So both
+  // sides' rows are kept, less the forgotten ones, and it is never a conflict: nobody could decide one, and
+  // the saved conflict would hold the chats in conflicts/.
+  // What is to be forgotten is asked of both sides: a request that has not arrived here yet counts as well.
+  forgotten(remoteCommit){
+    const asked=this.names(['ls-tree','-r','-z','--name-only',remoteCommit,'--','prompts/forgotten']).filter(n=>/^prompts\/forgotten\/[^/.][^/]*\.json$/.test(n));
+    const texts=readBlobs((args,options)=>this.gitBytes(args,undefined,options),asked.map(n=>remoteCommit+':'+n)).filter(Boolean).map(b=>b.toString('utf8'));
+    return joinForgotten([readForgotten(this.store.root),forgottenIn(texts)]);
+  }
+  mergeRows(base,local,remote,list){const text=v=>v?v.toString('utf8'):'';return Buffer.from(mergeRows(text(base),text(local),text(remote),list));}
+  // A conflict about such a file that an older version saved is settled the same way: the rows of the other
+  // side go into the file here, and the saved conflict goes. One the person has decided stays decided, and
+  // only loses the chats that are to be forgotten.
+  settleRowConflicts(){
+    const dir=path.join(this.store.root,'conflicts'),list=readForgotten(this.store.root);
+    fs.rmSync(path.join(this.store.state,'sync-merge'),{recursive:true,force:true}); // the last file an older version merged
+    let names=[];try{names=fs.readdirSync(dir).filter(n=>n.endsWith('.json'));}catch{}
+    const seen=this.settledConflicts?.list===list?this.settledConflicts.files:new Map(),files=new Map();
+    for(const name of names){
+      const file=path.join(dir,name);let stamp='';try{const s=fs.statSync(file);stamp=s.size+'|'+s.mtimeMs;}catch{continue;}
+      if(seen.get(name)===stamp){files.set(name,stamp);continue;}
+      const c=readJson(file),rows=c?.kind==='git'&&typeof c.path==='string'&&isRowFile(c.path),encoding=c?.encoding==='base64'?'base64':'utf8',text=key=>typeof c[key]==='string'?Buffer.from(c[key],encoding):null;
+      if(rows&&!c.resolved_at){
+        const live=path.join(this.store.root,...c.path.split('/'));let now=null;try{now=fs.readFileSync(live);}catch(error){if(error.code!=='ENOENT')throw error;}
+        const merged=this.mergeRows(text('base'),now||text('local'),text('remote'),list);
+        if(!now?.equals(merged))atomic(live,merged);
+        fs.rmSync(file,{force:true});continue;
+      }
+      if(rows){
+        const kept={...c};
+        for(const key of ['base','local','remote','reviewed_current']){
+          const how=key==='reviewed_current'&&c.reviewed_encoding==='base64'?'base64':key==='reviewed_current'?'utf8':encoding;if(typeof c[key]!=='string')continue;
+          const less=Buffer.from(withoutForgotten(Buffer.from(c[key],how).toString('utf8'),list));kept[key]=less.toString(how);
+          if(c.digests?.[key])kept.digests={...kept.digests,[key]:hash(less)};
+        }
+        if(JSON.stringify(kept)!==JSON.stringify(c)){atomic(file,JSON.stringify(kept,null,2));const s=fs.statSync(file);stamp=s.size+'|'+s.mtimeMs;}
+      }
+      files.set(name,stamp);
+    }
+    this.settledConflicts={list,files};
   }
   // A conflict file that does not read is still waiting (and shown as damaged): it never throws the list away.
   pendingConflicts(){const dir=path.join(this.store.root,'conflicts');return fs.existsSync(dir)?fs.readdirSync(dir).filter(n=>{if(!n.endsWith('.json'))return false;try{return !JSON.parse(fs.readFileSync(path.join(dir,n),'utf8')).resolved_at;}catch{return true;}}):[];}
@@ -460,6 +503,7 @@ export class FileSync {
     return this.names(['--literal-pathspecs','ls-files','-z','--others','--ignored','--exclude-standard','--',folder]).filter(name=>{if(!isCarriedPath(name))return false;try{const stat=fs.lstatSync(path.join(this.store.root,name));return stat.isFile()&&stat.size<=this.largeFile;}catch{return false;}});
   }
   commitLocal(){
+    this.settleRowConflicts();
     const held=this.heldPaths();
     this.writeIgnoreFile();
     this.untrackPrivate();
@@ -649,6 +693,15 @@ export class FileSync {
           }
         }
       }
+      let list=null;const merges=new Set();
+      if(merging){
+        const rows=this.names(['diff','--name-only','-z','--no-renames',localHead,remoteCommit,'--','prompts'],dir).filter(isRowFile),same=(a,b)=>a===b||!!a&&!!b&&a.equals(b);
+        const blobs=readBlobs((args,options)=>this.gitBytes(args,dir,options),rows.flatMap(n=>[base+':'+n,localHead+':'+n,remoteCommit+':'+n]));
+        rows.forEach((name,i)=>{
+          const [was,mine,other]=blobs.slice(3*i,3*i+3);if(same(was,mine)||same(was,other))return;
+          atomic(path.join(dir,...name.split('/')),this.mergeRows(was,mine,other,list||=this.forgotten(remoteCommit)));this.git(['--literal-pathspecs','add','--',name],dir);merges.add(name);
+        });
+      }
       // (9 December 2026) The first join above takes the notebook's text for every file both sides
       // hold, and a page this computer wrote before it joined (a journal day, its profile, a coach or
       // headache note) was written over without a word, kept only as a parent in Git's history. Each
@@ -661,7 +714,7 @@ export class FileSync {
       // join that failed after it and runs again) is not raised again: the file here is the decision,
       // as for a conflict of a later round. Records stay the identity merge's (above).
       if(merging&&firstJoin&&!this.gitDir){
-        const both=this.names(['diff','--name-only','-z','--no-renames','--diff-filter=M',localHead,remoteCommit],dir).filter(n=>shared(n)&&!isCarriedPath(n)&&!planned.has(n));
+        const both=this.names(['diff','--name-only','-z','--no-renames','--diff-filter=M',localHead,remoteCommit],dir).filter(n=>shared(n)&&!isCarriedPath(n)&&!planned.has(n)&&!merges.has(n));
         const blobs=readBlobs((args,options)=>this.gitBytes(args,dir,options),both.flatMap(n=>[localHead+':'+n,remoteCommit+':'+n]));
         const record=(bytes,name)=>{try{return !!decode(bytes.toString('utf8'),name);}catch{return false;}},ledger=readJson(path.join(this.store.state,'packaged-skills.json'));
         const take=(name,bytes)=>{atomic(path.join(dir,...name.split('/')),bytes);this.git(['--literal-pathspecs','add','--',name],dir);};
@@ -781,6 +834,7 @@ export class FileSync {
         const live=path.join(this.store.root,item.file),now=fs.existsSync(live)?fs.readFileSync(live):null,then=committed[i];
         if(now===null?then===null:then&&now.equals(then))return documents.push(item);
         if(then&&then.equals(item.text))return;
+        if(isRowFile(item.file))return documents.push({file:item.file,text:this.mergeRows(then,now,item.text,list||=this.forgotten(remoteCommit))});
         const id=hash(item.file).slice(0,24);
         atomic(path.join(this.store.root,'conflicts',id+'.json'),JSON.stringify(reviewItem(id,item.file,{base:then,local:now,remote:item.text},remoteCommit,{reason:'Written on this machine while the other machines\' edits were merged'}),null,2));
       });
@@ -968,6 +1022,7 @@ export class FileSync {
   // upstream: until 6 October 2026 a merge left there by a refused push made
   // that pull stop with conflict markers in a note. Returns what to push.
   planFolder(remoteRef){
+    this.settleRowConflicts();
     const head=this.git(['rev-parse','HEAD']),remoteHead=this.git(['rev-parse',remoteRef]),files=this.folderChanges(),incoming=!this.contains(remoteHead,head);
     if(!files.length&&!incoming)return head===remoteHead?null:{head,local:head,target:head,lines:[],reviews:[]};
     const endings=this.lineEndingProblem();if(endings)throw new Error(endings);
@@ -1195,6 +1250,7 @@ export class FileSync {
     if(local&&remote&&local.oid===remote.oid)return {mode:local.mode!==(base?.mode)?local.mode:remote.mode,oid:local.oid};
     if(!local&&!remote)return null;
     const versions={base:blob(base),local:blob(local),remote:blob(remote)},binary=Object.values(versions).some(v=>v&&v.includes(0));
+    if(isRowFile(name))return {mode:(local||remote).mode,oid:this.git(['hash-object','-w','--no-filters','--stdin'],undefined,{input:this.mergeRows(versions.base,versions.local,versions.remote,this.forgotten(remoteHead))})};
     if(local&&remote&&!binary){
       const dir=path.join(this.store.state,'sync-merge');fs.mkdirSync(dir,{recursive:true});
       const files=['local','base','remote'].map(key=>{const file=path.join(dir,key);fs.writeFileSync(file,versions[key]||'');return file;});
@@ -1203,7 +1259,7 @@ export class FileSync {
       // notebook folder that is not a record merges like any file.
       const record=text=>{try{decode(text.toString('utf8'),name);return true;}catch{return false;}};
       if(merged!==null&&(!isRecordPath(name)||record(merged)||![versions.local,versions.remote].some(v=>v&&record(v)))){
-        fs.writeFileSync(files[1],merged);return {mode:local.mode,oid:this.git(['hash-object','-w','--no-filters',files[1]])};
+        fs.writeFileSync(files[1],merged);const oid=this.git(['hash-object','-w','--no-filters',files[1]]);fs.rmSync(dir,{recursive:true,force:true});return {mode:local.mode,oid};
       }
     }
     if(!this.inScope(name))throw Object.assign(new Error('Files outside the notebook changed on this machine and on another ('+name+'); Git has to settle them first'),{code:'OWNER_CONFLICT'});
