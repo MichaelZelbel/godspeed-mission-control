@@ -3,7 +3,9 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import {spawnSync} from 'node:child_process';
 import {createRequire} from 'node:module';
+import {fileURLToPath} from 'node:url';
 import {Store,atomic,hash} from '../core/records/store.mjs';
 import {QueryService} from '../core/query.mjs';
 import {Domains} from '../core/domains.mjs';
@@ -98,7 +100,7 @@ test('a chat that left a day log line, a fact, a closed reminder, a receipt and 
  const before=snapshot(root),seen=preview(w,chat.chat);
  assert.deepEqual(snapshot(root),before,'looking changes nothing');
  const kinds=seen.always.map(a=>a.kind);
- for(const kind of ['saved messages','copy of the app','line in the day log','words that closed a reminder','note of the nightly run','words kept for a reminder','Now note'])assert.ok(kinds.includes(kind),kind+' in '+kinds);
+ for(const kind of ['saved messages','copy of the app','line in the day log','words at a reminder','note of the nightly run','Now note'])assert.ok(kinds.includes(kind),kind+' in '+kinds);
  const choice=title=>seen.choice.find(c=>c.title.includes(title));
  assert.deepEqual(seen.choice.map(c=>[c.title,c.ticked,c.why]).sort(),[['Shopping list',false,'during'],['Zebrafinch diary',false,'during'],[choice('Quokkaville').title,true,'from']].sort());
  const done=await forget(w,seen.id,{also:[w.fact.uid,w.note.uid],yes:YES});
@@ -143,6 +145,18 @@ test('such a line goes when the person chose it',async()=>{
  const w={root,store},seen=preview(w,CHAT);await forget(w,seen.id,{yes:YES,also:[DAY+'-1']});assert.deepEqual(store.get('notes','day-log-'+DAY).items,[]);
 });
 
+test('a notebook that is running takes the words out of its own search file, whoever removed them',async()=>{
+ const w=await world(),{root}=w,theirs=await Store.open(root,{watch:true}),index=new SearchIndex(theirs,{background:true}),stop=theirs.onChange(({changed,gone})=>{index.update(changed);index.forget(gone);});
+ const has=()=>['','-wal'].some(end=>{let text='';try{text=fs.readFileSync(path.join(root,'.godspeed','search.sqlite'+end),'latin1').toLowerCase();}catch{}return WORDS.some(x=>text.includes(x));});
+ try{
+  await index.ready;await index.refreshPastChats();assert.ok(has());
+  await forget(w,preview(w,CHAT).id,{yes:YES,also:[w.fact.uid,w.note.uid]});
+  for(const end=Date.now()+20000;has()&&Date.now()<end;){theirs.scan();await new Promise(done=>setTimeout(done,100));}
+  assert.ok(!has());assert.ok(!index.search('Zebrafinch').length);assert.ok(index.search('Shopping').length);
+ }finally{stop();theirs.unwatch();await index.close();}
+ assert.deepEqual(left(root),[]);
+});
+
 // ================================================================ when nothing may go
 test('without a yes, or when something changed since the preview, nothing goes and nothing is written',async()=>{
  const w=await world(),{root,store}=w,seen=preview(w,CHAT),before=snapshot(root),rows=fs.readFileSync(path.join(root,'prompts','archive','laptop-2026-12.jsonl'),'utf8');
@@ -171,6 +185,29 @@ test('what was not chosen stays, and no longer quotes the chat',async()=>{
  // An earlier version that another computer still has does not come back with the next write.
  const old=w.fact,history={format:1,type:'record_history',id:old.uid+'-1-x',uid:'history-x',revision:1,device:'history',created_at:old.updated_at,updated_at:old.updated_at,source_uid:old.uid,source_type:'claims',source_id:old.id,snapshot:old,references:[],aliases:[]};
  store.withLock(()=>store.commit([history]));assert.ok(!store.get('record_history',history.id));
+});
+
+test('a change the nightly run planned and did not make is not made after the chat is forgotten',async()=>{
+ const root=folder(),store=new Store(root),query=new QueryService(store),domains=new Domains(query),w={root,store};archive(root);
+ const night=(more)=>rememberWhatYouSaid({root,now:NOW,terms:[],...more}),pending=()=>fs.readdirSync(path.join(root,'routines','remember-what-you-said','pending'));
+ await night({store,query,domains,notebook:false,model:async()=>({facts:[{subject:{kind:'self'},kind:'home-city',value:'Quokkaville',date:'2026-11-01',one_or_many:'one',confidence:'certain',citation:cite(GONE[0],'I moved to Quokkaville on 1 November')}],people:[],things:[],events:[]})});
+ assert.equal(pending().length,1);assert.ok(left(root).some(f=>f.includes('/pending/')));
+ await forget(w,preview(w,CHAT).id,{yes:YES});assert.deepEqual(left(root),[]);assert.equal(pending().length,1);
+ const run=await night({store,query,domains,notebook:true,model:async()=>assert.fail('asked again')});assert.equal(run.failed,0);assert.equal(run.completed,1);assert.equal(pending().length,0);assert.ok(!store.list('claims').length);
+});
+test('somebody first named in the chat, and a page that repeats it, are shown and go only when they are chosen',async()=>{
+ for(const chosen of [false,true]){
+  const root=folder(),store=new Store(root),query=new QueryService(store),w={root,store},talk=row(2,'gone','Doctor Snorkelweed from Quokkaville opened a practice on 30 November 2026.','Noted.');archive(root,[talk]);
+  await rememberWhatYouSaid({root,store,query,domains:new Domains(query),notebook:true,now:NOW,terms:[],model:async()=>({facts:[],people:[{id:'p1',name:'Doctor Snorkelweed'}],things:[],events:[{what:'Doctor Snorkelweed opened a practice',day:'2026-11-30',participants:[{kind:'new-person',id:'p1'}],citation:cite(talk,'Doctor Snorkelweed from Quokkaville opened a practice on 30 November 2026')}]})});
+  const person=store.list('contacts')[0];assert.ok(person,'the nightly run made a person');
+  const copy=save(store,'notes',{id:'copied',title:'Copied',content:'I heard: doctor Snorkelweed from Quokkaville opened a practice on 30 November.'}),short=save(store,'notes',{id:'short',title:'Practice',content:'They opened a practice on 30 November.'});
+  const seen=preview(w,CHAT),why=Object.fromEntries(seen.choice.map(c=>[c.id,[c.why,c.ticked]])),event=store.list('moments')[0];
+  assert.deepEqual(why,{[event.uid]:['from',true],[person.uid]:['named',false],[copy.uid]:['repeats',false]});
+  await forget(w,seen.id,{yes:YES,...(chosen?{also:[event.uid,person.uid,copy.uid]}:{})});
+  assert.equal(store.list('moments').length,0);assert.deepEqual(store.get('notes','short'),short);
+  if(chosen){assert.deepEqual(left(root),[]);assert.equal(store.list('moment_participants').length,0);}
+  else{assert.deepEqual(store.get('notes','copied'),copy);assert.equal(store.list('contacts')[0].name,'Doctor Snorkelweed');}
+ }
 });
 
 // ================================================================ broken off
@@ -232,12 +269,15 @@ test('what no Godspeed removes is said, as far as it applies to this chat',async
 });
 
 // ================================================================ the other computers
-test('another computer takes the words out of what only it has, by the list alone',async()=>{
- const w=await world(),{root,store}=w;writeForgotten(root,{chats:[CHAT]});let opened=0;const open=()=>{opened++;return store;};
- assert.deepEqual(await clean({root,open}),{ledger:true,notebook:true});
+test('another computer takes the words out of what only it has, by the list alone, and later of what arrived since',async()=>{
+ const w=await world(),{root,store}=w,start=Date.now(),H=3600000;writeForgotten(root,{chats:[CHAT]});let opened=0;const run=hours=>clean({root,now:start+hours*H,open:()=>{opened++;return store;}});
+ assert.deepEqual(await run(0),{ledger:true,notebook:false});
  const ledger=fs.readFileSync(path.join(root,'.godspeed','reminder-record.json'),'utf8');assert.ok(!ledger.includes('Snorkelweed'));assert.ok(ledger.includes('library card'));
- assert.ok(store.get('notes',w.note.id),'what was not chosen there is no matter of this computer');assert.ok(store.get('claims',w.fact.id));
- assert.deepEqual(await clean({root,open}),{ledger:false,notebook:false});assert.equal(opened,1,'and only once a day');
+ assert.deepEqual(await run(1),{ledger:false,notebook:false});assert.equal(opened,0,'the other computer is still sending its own changes');
+ assert.deepEqual(await run(7),{ledger:false,notebook:true});
+ assert.deepEqual(store.get('notes','day-log-'+DAY).items.map(i=>i.text),['Paint the harbour fence green.','Choose a tent.']);
+ assert.ok(store.get('notes',w.note.id),'what the person has to choose is no matter of this computer');const fact=store.get('claims',w.fact.id);assert.equal(fact.value,'Quokkaville');assert.equal(fact.evidence_quote,null);
+ assert.deepEqual(await run(8),{ledger:false,notebook:false});assert.deepEqual(await run(30),{ledger:false,notebook:true});assert.deepEqual(await run(400),{ledger:false,notebook:false});assert.equal(opened,2);
  const empty=folder();assert.deepEqual(await clean({root:empty,open:()=>assert.fail('nothing to do')}),{ledger:false,notebook:false});
 });
 for(const [way,setup] of Object.entries(WAYS))test(`synced as a ${way}: the other computer loses it as well, and nothing of it comes back`,async()=>{
@@ -248,7 +288,7 @@ for(const [way,setup] of Object.entries(WAYS))test(`synced as a ${way}: the othe
  const here={root:a.dir,store:a.store};await forget(here,preview(here,CHAT).id,{yes:YES,also:[w.fact.uid,w.note.uid]});
  // The other one writes something of its own meanwhile.
  b.store.save('notes',{id:'desk-note',title:'Desk note',content:'Written on the desktop.'});
- synced(a);synced(b);synced(a);await clean({root:b.dir,open:()=>b.store});synced(b);await search();
+ synced(a);synced(b);synced(a);const late=7*3600000;await clean({root:b.dir,open:()=>b.store});await clean({root:b.dir,now:Date.now()+late,open:()=>b.store});synced(b);await search();
  for(const m of [a,b]){m.store.scan(true);assert.deepEqual(left(m.dir),[],path.basename(m.dir));assert.deepEqual(conflicts(m.dir),[]);assert.ok(m.store.get('notes','desk-note'));assert.deepEqual(m.store.get('notes','shopping'),w.shopping);assert.ok([...m.store.read().values()].some(r=>r.uid===w.note.uid&&r.purged));}
 });
 
@@ -258,4 +298,23 @@ test('which computers are done is read from what each of them wrote',()=>{
  ran('laptop','2026-12-02T10:30:00Z');did('laptop',{done:[ask.id]});ran('asleep','2026-12-01T10:00:00Z');ran('ancient','2026-12-02T18:00:00Z');ran('desk','2026-12-02T18:00:00Z');did('desk',{waiting:[{id:ask.id,why:'Codex is open'}]});
  const [one]=status({root});assert.equal(one.id,ask.id);assert.deepEqual(one.computers.map(c=>[c.computer,c.state,c.why]),[['ancient','old',undefined],['asleep','coming',undefined],['desk','waiting','Codex is open'],['laptop','done',undefined]]);
  assert.deepEqual(status({root:folder()}),[]);
+});
+
+// ================================================================ the command
+test('mc-forget finds, shows, asks for the yes and removes, for a program and for a person',async()=>{
+ const w=await world(),{root,store}=w,home=folder(),tool=fileURLToPath(new URL('../../tools/forget-chat.js',import.meta.url));
+ const env={...process.env,HOME:home,USERPROFILE:home,GODSPEED_HOME:home,GODSPEED_ROOT:home,GODSPEED_DIR:home,GODSPEED_NOTEBOOK_URL:'http://127.0.0.1:9/mcp'};
+ const mc=(...args)=>{const r=spawnSync(process.execPath,[tool,...args,'--godspeed',root],{env,cwd:home,encoding:'utf8',windowsHide:true});assert.doesNotMatch(r.stderr,/Experimental|\n\s+at /);return r;},data=(...args)=>JSON.parse(mc(...args,'--json').stdout);
+ assert.match(mc('help').stdout,/mc-forget preview <chat>/);assert.equal(mc('everything').status,1);
+ atomic(path.join(root,'.godspeed','sync-config.json'),'{}'); // a notebook is set up here and does not answer
+ const [found]=data('find','sick','zebrafinch','--limit','1');assert.equal(found.chat,CHAT);assert.match(mc('find','zebrafinch').stdout,/2026-12-01, laptop, Claude Code: "I moved to Quokkaville[^]*\(3 messages\)\n  claude-code:gone/);assert.match(mc('find','volcano').stdout,/No saved chat/);
+ const seen=data('preview',CHAT),said=mc('preview',CHAT).stdout;assert.equal(seen.id,preview(w,CHAT).id);
+ for(const words of ['This always goes:','3 saved messages','This is your choice:','[x] fact','[ ] note "Shopping list", saved while you talked','This stays:','Nothing is removed yet.',seen.id])assert.ok(said.includes(words),words+' in '+said);
+ const before=snapshot(root);
+ for(const args of [[],['--yes'],['--yes','']])assert.equal(data('forget',seen.id,...args).error.code,'YES');
+ assert.equal(mc('forget',seen.id,'--yes',YES,'--also').status,1);assert.equal(mc('forget',seen.id,'--yes',YES,'--all').status,1);assert.equal(mc('forget').status,1);assert.match(mc('forget',seen.id).stderr,/^Nothing was removed\. This needs the person's own yes/);
+ assert.deepEqual(snapshot(root),before);assert.equal(readForgotten(root).requests.length,0);
+ const done=mc('forget',seen.id,'--yes',YES,'--also',[w.fact.uid,w.note.uid].join(','));assert.equal(done.status,0,done.stderr);assert.match(done.stdout,/^Done\. 3 saved messages of this chat are gone\./);
+ store.scan(true);assert.deepEqual(left(root),[]);assert.deepEqual(store.get('notes','shopping'),w.shopping);
+ assert.equal(data('forget',seen.id,'--yes',YES).already,true);assert.equal(data('status').length,1);assert.match(mc('status').stdout,/a chat of 2026-12-01/);assert.equal(mc('clean').status,0);
 });

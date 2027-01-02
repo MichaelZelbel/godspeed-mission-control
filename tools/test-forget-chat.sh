@@ -245,7 +245,17 @@ forget '{"chats":["claude-code:gone-1"]}' > /dev/null; harvest > "$W/a2.out"
 git -C "$M" show origin/main:prompts/archive/testbox-2026-12.jsonl | grep -q zebrafinch && bad "13 the fixture: the first computer did not send it" "$(cat "$W/a2.out")"
 # The second one has lines of it that were not committed, as an older version or a merge leaves them.
 on b; echo "$BEFORE" | grep "is ill" >> "$M/prompts/archive/testbox-2026-12.jsonl"
-harvest > "$W/b2.out"; on a; harvest > "$W/a3.out"; on b; harvest > "$W/b3.out"
+# What its reminders were told in that chat is on this computer only (notebook/core/reminder-record.mjs).
+mkdir "$M/.godspeed"; LEDGER="$M/.godspeed/reminder-record.json"
+node -e '
+  const row = (words, text) => { const r = text.split("\n").filter(Boolean).map((l) => JSON.parse(l)).find((r) => r.text.includes(words)); return { ex: r.id, at: Date.parse(r.at + "Z"), quote: r.text }; };
+  const text = require("fs").readFileSync(0, "utf8"), one = (words) => ({ items: [row(words, text)], look: null });
+  require("fs").writeFileSync(process.argv[1], JSON.stringify({ version: 2, began: "", ai: true, next: 1, blocks: [], reminders: { vet: one("is ill"), pier: one("fourth pier") } }))' "$LEDGER" < <(rows)
+grep -q zebrafinch "$LEDGER" || bad "13 the fixture: no words of it at the reminders"
+harvest > "$W/b2.out"
+! grep -q zebrafinch "$LEDGER" && grep -q "fourth pier" "$LEDGER" && ok "13f the hourly run takes its words out of what only that computer has" || bad "13f" "$(cat "$LEDGER" "$W/b2.out")"
+rm -rf "$M/.godspeed"
+on a; harvest > "$W/a3.out"; on b; harvest > "$W/b3.out"
 A="$(cat "$W/a/mc/prompts/archive/"*.jsonl)"; B="$(cat "$W/b/mc/prompts/archive/"*.jsonl)"
 same "$A" "$B" && ok "13 both end with the same archive" || bad "13 they differ" "$(diff <(echo "$A") <(echo "$B")) $(cat "$W/b2.out" "$W/a3.out" "$W/b3.out")"
 ! echo "$A$B" | grep -q "zebrafinch\|<<<<\|>>>>" && ok "13b without the chat and without a conflict" || bad "13b it is there, or a conflict is" "$A"

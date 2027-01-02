@@ -460,6 +460,8 @@ export class SearchIndex {
     }
     this.write(changed, removed);this.touch(changed, removed);
     this.lastRebuild = new Date().toISOString();
+    // One that is gone for good, or lost words of a forgotten chat, leaves them in the bytes of this file (forgetForGood).
+    if (this.background && records.some(r => r?.purged || r?.forgotten_at)) void this.refreshPastChats().catch(() => {});
   }
   // What a running background refresh must not overwrite.
   touch(changed, removed) { if (this.touched) { for (const document of changed) this.touched.add(document[0]); for (const uid of removed) this.touched.add(uid); } }

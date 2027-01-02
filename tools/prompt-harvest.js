@@ -321,6 +321,17 @@ function unhourlySchedule() {
 function alreadyRanToday() {
   try { return fs.readFileSync(STAMP, 'utf8').trim().slice(0, 10) === today(); } catch (_) { return false; }
 }
+/* What came from a forgotten chat and is on this computer only, or was broken off here, goes as well (2.0.14,
+ * forget-chat.js). It has its own list of what is done, and whatever becomes of it, the chats are saved. */
+function forgetHere() {
+  const tool = path.join(__dirname, 'forget-chat.js');
+  let asked = [];
+  try { asked = fs.readdirSync(path.join(GODSPEED, 'prompts', 'forgotten')).filter((n) => n.endsWith('.json')); } catch { return; }
+  if (!asked.length || !fs.existsSync(tool)) return;
+  const r = run(process.execPath, [tool, 'clean', '--godspeed', GODSPEED]);
+  if (!r || r.status !== 0) warn('what came from a forgotten chat could not be taken out here: ' + String((r && r.stderr) || 'no answer').trim().slice(0, 200));
+}
+
 function stampNow() {
   try {
     fs.mkdirSync(path.dirname(STAMP), { recursive: true });
@@ -496,6 +507,7 @@ function main() {
   }
   say(String(h.stdout || '').trim());
   stampNow();
+  forgetHere();
 
   /* The run worked. Say so IN THE GODSPEED, before the commit, so the receipt is part of the same
    * commit as whatever was archived - and so a day with nothing to archive still commits the

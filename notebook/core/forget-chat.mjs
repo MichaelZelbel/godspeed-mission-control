@@ -19,13 +19,14 @@
 //     choice: `why` says where it comes from: 'from' the chat itself, 'during' it, 'repeats' its words, 'named' in it for
 //     the first time, or 'unsure', when another chat is as possible; `older` was there before; `with` counts the links and
 //     the like that go with it. texts: pages that repeat the chat, which nobody but the person can change. stays: what no
-//     Godspeed removes, as far as it applies: what is 'history', 'backups', 'board', 'memory', 'database', 'copy' or 'company'.
+//     Godspeed removes, as far as it applies: what is 'history', 'backups', 'board', 'memory', 'database', 'shared', 'copy' or
+//     'company'.
 //   await forget(where, previewId, {also, yes})
 //     -> {done:true, already?, id, went:{messages, traces, records}, kept:[title], rows_later?, computers, stays, secret, sentences}
 //     yes: the person's own words. also: ids out of `choice`; left out, the ticked ones, and [] is none of them. Throws
 //     with a `code` and a sentence for the person: YES, CHANGED, UNKNOWN (an id that was not in the preview), BUSY.
 //   status(where) -> [{id, at, by, days, tools, computers:[{computer, state:'done'|'coming'|'waiting'|'old', why?, seen}]}]
-//   await clean({root, open})
+//   await clean({root, open}) -> {ledger, notebook}   whether something was done there
 //     What this computer still has to do, from the list alone; the hourly run calls it. open() gives the Store.
 //
 // WHICH CHAT A TRACE IS FROM. A message saved before 2.0.13 has an id made of the app and its words, so a "yes" in
@@ -221,11 +222,11 @@ function traces({root,store},{list,rest,zone,repeats,chosen=new Set()}){
   // ---- reminders it closed. They stay closed.
   if(r.category!=='obligation')continue;
   seen.add(r.uid);
-  const shown=r.shown_by,same=r.evidence===FORGOTTEN_WORDS?'':repeats(r.evidence),entry={kind:'words that closed a reminder',title:titleOf(r),words:field(shown?.quote)||same};
+  const shown=r.shown_by,same=r.evidence===FORGOTTEN_WORDS?'':repeats(r.evidence),page=store.get('deadlines',field(r.deadline_id)),entry={kind:'words at a reminder',title:field(page?.title)||titleOf(r),words:field(shown?.quote)||same};
   if(!entry.words||!take(same?'yes':tell({id:shown.exchange,day:shown.day,quote:shown.quote}),'words:'+r.uid,entry))continue;
   const {quote:_,...rest}=shown||{};
   edit(r,{evidence:FORGOTTEN_WORDS,...(shown?{shown_by:rest}:{})});
-  const page=store.get('deadlines',field(r.deadline_id)),log=field(edits.get(page?.uid)?.patch.log??page?.log),less=log.replace(loosely(r.evidence),()=>FORGOTTEN_WORDS);
+  const log=field(edits.get(page?.uid)?.patch.log??page?.log),less=log.replace(loosely(r.evidence),()=>FORGOTTEN_WORDS);
   if(page&&less!==log)edit(page,{log:less});
  }
  // ---- the receipts of "Remember what you said": no quote and no planned change. Their ids stay, or a message another
@@ -251,7 +252,7 @@ function traces({root,store},{list,rest,zone,repeats,chosen=new Set()}){
  // ---- what was found for the reminders. The ledger of this computer is cleaned by its own module.
  const known=store.get(RECORD_TYPE,RECORD_ID),less=known&&withoutForgottenChats(known.reminders,list),ledger=withoutForgottenChats(json(path.join(root,'.godspeed','reminder-record.json'))?.reminders,list);
  if(less)edit(known,{reminders:less.reminders});
- for(const g of [...less?.gone||[],...ledger?.gone||[]])take('yes','',{kind:'words kept for a reminder',title:field(store.get('deadlines','due-'+g.slug)?.title)||g.slug,words:field(g.quote)});
+ for(const g of [...less?.gone||[],...ledger?.gone||[]])take('yes','',{kind:'words at a reminder',title:field(store.get('deadlines','due-'+g.slug)?.title)||g.slug,words:field(g.quote)});
  return {always,choice,edits,files,phrases,seen};
 }
 
@@ -265,6 +266,7 @@ function whatStays(root,tools,saved=true){
   tools.includes('hermes')&&['board','Tasks you made in this chat on the task board of Hermes stay.'],
   ['memory','What '+(joined(uniq(tools.map(appName)))||'the AI program')+' wrote into its own memory stays there.'],
   kept.length&&['database','Leftovers nobody sees can stay in the files of '+joined(kept.map(appName))+' until it is closed.'],
+  tools.includes('opencode')&&['shared','If you shared this chat on the internet, OpenCode keeps it until you stop sharing it on the computer where it happened.'],
   ['copy','A copy of this chat that went on with other messages is another chat, and stays.'],
   ['company','The company behind the AI or the chat app may keep a copy of its own.'],
  ].filter(Boolean).map(([what,sentence])=>({what,sentence}));
@@ -310,8 +312,9 @@ const tracesNow=(where,list,all,chosen)=>traces(where,{list,rest:byId(all.filter
 function shown(where,chat){
  const seen=looked(where,chat),{root}=where,{rows,zone}=seen,forgotten=readForgotten(root).chats.has(chat);
  const places=uniq(rows.map(r=>[r.tool,r.machine].join('\0'))).map(p=>p.split('\0')),note=readNowNote(where.store);
- const always=[...(rows.length?[{kind:'saved messages',title:rows.length+(rows.length===1?' saved message':' saved messages'),words:described(seen.saved,zone).starts}]:[]),
-  ...places.map(([app,computer])=>({kind:'copy of the app',title:'The copy '+appName(app)+' keeps on '+computer,words:''})),...seen.always,
+ const always=[...(rows.length?[{kind:'saved messages',title:rows.length+(rows.length===1?' saved message':' saved messages'),words:''}]:[]),
+  ...places.map(([app,computer])=>({kind:'copy of the app',title:'The copy '+appName(app)+' keeps on '+computer,words:''})),
+  ...places.filter(([app])=>app==='codex').map(([,computer])=>({kind:'pictures',title:'Pictures Codex made in this chat, on '+computer,words:''})),...seen.always,
   ...(note&&says(note.text,seen.phrases)?[{kind:'Now note',title:'The Now note is written again',words:''}]:[])];
  const choice=[...seen.choice,...savedMeanwhile(where,seen)],texts=rows.length?textsThatRepeat(root,seen.repeats):[];
  // What goes with a record is part of the preview: nothing goes that was not in it.
@@ -386,10 +389,12 @@ async function removeRows(root,waitMs){
  try{fs.writeSync(fd,String(process.pid));fs.closeSync(fd);for(const file of files){const was=fs.readFileSync(file);atomic(file,withoutForgotten(was.toString('utf8'),list),{expected:was});}}finally{fs.rmSync(lock,{force:true});}
  return true;
 }
-// The words are in the search file too (index/search.mjs, forgetForGood).
+// The words are in the search file too (index/search.mjs, forgetForGood). A notebook that is running has that file open,
+// which shows in the log SQLite keeps beside it, hears of every change here and does this itself.
 async function removeFromSearch({store,index}){
+ const file=path.join(store.state,'search.sqlite');
  if(index){if(index.background)await index.refreshPastChats();else index.rebuild();return;}
- if(!fs.existsSync(path.join(store.state,'search.sqlite')))return;
+ if(!fs.existsSync(file)||fs.existsSync(file+'-wal'))return;
  const {SearchIndex}=await import('./index/search.mjs'),own=new SearchIndex(store);await own.close();
 }
 // Two versions of a record that waited for the person's decision, or were kept after it, hold its words as well. One
@@ -443,8 +448,8 @@ function answer(where,request,{already=false,messages=0,records=0,traces:lines=0
  const {root}=where,computers=status(where).find(r=>r.id===request.id)?.computers||[],open=computers.filter(c=>c.state!=='done'),old=open.filter(c=>c.state==='old').map(c=>c.computer),coming=open.filter(c=>c.state!=='old').map(c=>c.computer),stays=whatStays(root,request.tools,already||!!messages);
  const sentences=[
   already?'This chat was forgotten already.':messages?'Done. '+many(messages,'saved message')+' of this chat '+(messages===1?'is':'are')+(rows?' gone.':' to go within the next hour, because another program is using the saved chats right now. No search shows them any more.'):'Done. Nothing said in this chat is saved from now on.',
-  ...(!already&&records?[many(records,'thing')+' you chose '+(records===1?'is':'are')+' gone for good, with earlier versions.']:[]),
-  ...(!already&&lines?['What quoted this chat elsewhere, in '+many(lines,'place')+', does not quote it any more.']:[]),
+  ...(!already&&records?[many(records,'thing')+' you chose '+(records===1?'is':'are')+' gone for good, with the earlier versions the notebook kept.']:[]),
+  ...(!already&&lines?[many(lines,'other place')+' said something from this chat, and '+(lines===1?'does':'do')+' not any more.']:[]),
   ...(kept.length?['Only the name of '+joined(kept.map(k=>'"'+k+'"'))+' is still written down, because something you kept points to it.']:[]),
   ...(coming.length?[joined(coming)+' still '+(coming.length===1?'has':'have')+' to remove '+(coming.length===1?'its':'their')+' own copy. That happens within about an hour, or when the computer is next on.']:[]),
   ...(old.length?['Godspeed is too old on '+joined(old)+' to take part, and can go on saving this chat there. Update it, and it will remove it.']:[]),
@@ -466,19 +471,25 @@ export function status({root}){
  })})).sort((a,b)=>b.at.localeCompare(a.at));
 }
 
-// The ledger of the reminders is on this computer only. And what came from a forgotten chat can arrive late: a day log
-// another computer wrote that night, a receipt of its run. So the notebook is gone through once for every change of the
-// list and then once a day for a week. What was broken off is finished here as well, and a plan nobody went on with
-// before its request was written is thrown away.
+// The ledger of the reminders is on this computer only, so it is cleaned on every run. What was broken off is finished,
+// and a plan nobody went on with before its request was written is thrown away. And what came from a forgotten chat can
+// arrive late: a day log another computer wrote that night, a receipt of its run. So the notebook is gone through once a
+// day in the week after this computer heard of a request. Not in the first hours: the computer where the person said yes
+// is sending its own changes then, and a record gone there and edited here would have to be decided by the person.
+const SETTLE_MS=6*HOUR,DAILY_MS=20*HOUR,WEEK_MS=7*24*HOUR;
 export async function clean({root,open,now=Date.now()}){
  const list=readForgotten(root),plans=names(plansIn(root),'.json').filter(n=>n!=='state.json').map(n=>json(path.join(plansIn(root),n))).filter(p=>p?.id);
  for(const p of plans)if(!list.requests.some(r=>r.id===p.id)&&now-Date.parse(p.at)>HOUR)fs.rmSync(planFile(root,p.id),{force:true});
  if(!list.requests.length)return {ledger:false,notebook:false};
- const ledger=await forgetInLedger(root),file=path.join(plansIn(root),'state.json'),known=json(file),mark=hash(JSON.stringify(list.requests)),unfinished=plans.filter(p=>list.requests.some(r=>r.id===p.id));
- const week=now-Math.max(...list.requests.map(r=>instant(r.at)||0))<7*24*HOUR;
- if(!unfinished.length&&known?.mark===mark&&!(week&&now-Date.parse(known.at)>20*HOUR)||!fs.existsSync(path.join(root,'notebook')))return {ledger,notebook:false};
+ const ledger=await forgetInLedger(root),file=path.join(plansIn(root),'state.json'),mark=hash(JSON.stringify(list.requests)),unfinished=plans.filter(p=>list.requests.some(r=>r.id===p.id));
+ if(!fs.existsSync(path.join(root,'notebook')))return {ledger,notebook:false};
+ let state=json(file);const write=()=>{fs.mkdirSync(plansIn(root),{recursive:true});atomic(file,JSON.stringify(state));};
+ if(state?.mark!==mark){state={mark,heard:now,at:0};write();}
+ const since=now-state.heard,late=since>SETTLE_MS&&(!state.at||since<WEEK_MS&&now-state.at>DAILY_MS);
+ if(!unfinished.length&&!late)return {ledger,notebook:false};
  return withFileLockAsync(path.join(root,'.godspeed','forgetting.lock'),async()=>{
   const where={root,store:await open()};for(const plan of unfinished.length?unfinished:[null])await carryOut(where,plan);
-  atomic(file,JSON.stringify({mark,at:new Date(now).toISOString()}));return {ledger,notebook:true};
+  if(late){state={...state,at:now};write();}
+  return {ledger,notebook:true};
  },{timeoutMs:LOCK_MS});
 }
