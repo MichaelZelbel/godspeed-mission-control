@@ -32,6 +32,13 @@ program (a finished background task, a hook, the summary of a long conversation)
 empty "text" and, in "continues", the id of the person's row before it; the program's message itself is
 never stored. A message that had to be removed keeps its answer, and its "text" says so.
 
+WHICH CHAT A ROW IS FROM (2.0.14) stands in "chat": the app and its own id of the conversation, as in
+"claude-code:<session>". Older rows get it where the log is still there.
+
+A CHAT THE PERSON ASKED TO FORGET (2.0.14) is on a list, prompts/forgotten/, which travels to every
+computer. Every run takes its rows out of all files here before it saves anything, and never writes one
+again, whatever the log still holds. See Forgotten below, and forgotten-chats.cjs for the notebook's side.
+
 WHAT IS REMOVED BEFORE ANYTHING IS WRITTEN. A session transcript is the one place secrets
 show up by accident: a key pasted while debugging, an employer or client name that this mission control
 is not allowed to hold. So every line passes a scrubber first:
@@ -58,6 +65,7 @@ Usage:
                                            for the day a name is added to the list too late
   mc-prompt-archive backfill              attach answers to rows archived before answers
                                            existed, from transcripts still on this machine
+  mc-prompt-archive obey                  only take out the rows of chats that are to be forgotten
 Options:
   --godspeed DIR · --since YYYY-MM-DD · --limit N (search results, default 12)
 """
@@ -71,6 +79,7 @@ import os
 import re
 import socket
 import sys
+import time
 from datetime import datetime, timedelta, timezone
 
 try:
@@ -655,10 +664,13 @@ class Chat(object):
     Of each turn: `at` as the tool wrote it, `text` the person's words ('' for a program's turn), `raw`
     the whole text that stood there, which is what a row was known by before 2.0.13, and `answers` the
     pieces shown, each with its time. `next` is the turn behind it. `unseen`: the person's words stand
-    where no collector looked before 2.0.13, so what was said to them went to the turn before."""
+    where no collector looked before 2.0.13, so what was said to them went to the turn before. `talk`: the
+    conversation it is from, the same one for all its turns: the app's own `id` of it, and the id of the one
+    it was copied or goes on `from`, where the app says so."""
 
-    def __init__(self, tool, project="", **more):
-        self.same = dict(more, tool=tool, project=project)
+    def __init__(self, tool, project="", session=None, **more):
+        self.talk = {"tool": tool, "id": session, "from": None}
+        self.same = dict(more, tool=tool, project=project, talk=self.talk)
         self.turns, self.now, self.person = [], None, None
 
     def says(self, at, text, raw=None, unseen=False):
@@ -732,7 +744,7 @@ def human_turns_claude(path, is_row=lambda raw, at: False):
     note writer's and the social drafter's own prompts, and on that server every Claude
     session on disk was one of these. A line with no entrypoint (older transcripts) is kept.
     """
-    chat = Chat("claude-code", os.path.basename(os.path.dirname(path)))
+    chat = Chat("claude-code", os.path.basename(os.path.dirname(path)), session=os.path.basename(path)[:-len(".jsonl")])
     prompt, strange, known = None, False, False
     with open(path, "rb") as src:
         for line in src:
@@ -758,6 +770,8 @@ def human_turns_claude(path, is_row=lambda raw, at: False):
             if str(d.get("entrypoint") or "").startswith("sdk-") or d.get("isSidechain"):
                 known = True
                 continue
+            if chat.talk["from"] is None and isinstance(d.get("forkedFrom"), dict):
+                chat.talk["from"] = d["forkedFrom"].get("sessionId")  # /branch copies the conversation into a new file
             origin, queued = (d.get("origin") or {}).get("kind"), d.get("attachment") or {}
             if typ == "attachment" and queued.get("type") == "queued_command":
                 if queued.get("commandMode") != "prompt" or queued.get("isMeta"):
@@ -902,6 +916,7 @@ def human_turns_codex(path, all_files=()):
             if isinstance(source, dict) or source in CODEX_PROGRAM_SOURCES or pay.get("originator") in CODEX_PROGRAMS:
                 return []
             first = str(pay.get("forked_from_id") or "")
+            chat.talk.update({"id": str(pay.get("id") or "") or None, "from": first or None})
             if first and utc19(at):
                 until = (datetime.strptime(utc19(at), "%Y-%m-%dT%H:%M:%S") + timedelta(seconds=CODEX_COPY_SECONDS)).strftime("%Y-%m-%dT%H:%M:%S")
                 for f in all_files:
@@ -1207,7 +1222,7 @@ def human_turns_hermes_store(homes, missed):
     row of both, and the older session comes first because it holds the question as well.
     """
     import sqlite3  # only needed here, and only on a machine that runs Hermes
-    sessions = {}
+    sessions, goes_on = {}, {}
     for bot, db in hermes_stores(homes):
         try:
             # Read-only, so a live bot writing to the same database is never disturbed.
@@ -1215,7 +1230,14 @@ def human_turns_hermes_store(homes, missed):
             has = {r[1] for r in con.execute("PRAGMA table_info(messages)")}
             optional = ", ".join("m." + c if c in has else "NULL" for c in ("display_kind", "_compressed_summary", "tool_name"))
             asked = " OR m.tool_name = 'clarify'" if "tool_name" in has else ""
-            titled = any(r[1] == "title" for r in con.execute("PRAGMA table_info(sessions)"))
+            about = {r[1] for r in con.execute("PRAGMA table_info(sessions)")}
+            titled = "title" in about
+            if {"parent_session_id", "end_reason"} <= about:
+                # A long conversation is summarised and goes on in a new session. Every other kind of session
+                # with a parent is one of its own (the day began anew, a helper was started).
+                goes_on.update({(db, sid): first for sid, first in con.execute(
+                    "SELECT s.id, p.id FROM sessions s JOIN sessions p ON p.id = s.parent_session_id "
+                    "WHERE p.end_reason = 'compression'")})
             check = " AND COALESCE(s.title, '') NOT LIKE '%s%%'" % HERMES_CHECK_TITLE if titled else ""
             rows = con.execute(
                 "SELECT m.session_id, m.timestamp, m.role, m.content, COALESCE(s.source, ''), %s FROM messages m "
@@ -1232,13 +1254,14 @@ def human_turns_hermes_store(homes, missed):
         for row in rows:
             sessions.setdefault((db, row[0]), (bot, []))[1].append(row)
     turns = []
-    for (db, _sid), (bot, rows) in sorted(sessions.items(), key=lambda s: at_of(s[1][1][0][1])):
+    for (db, sid), (bot, rows) in sorted(sessions.items(), key=lambda s: at_of(s[1][1][0][1])):
         # "tool" says which assistant this was said to, "project" which profile of it,
         # and "channel" through which door: desktop, cli or telegram. Until 2026-09-02
         # every entry from this store said "telegram", which was a lie for a desktop chat.
         # "store" is never written to the archive; it lets `sources` tell apart two
         # stores that share a label (two homes each with a 'default' profile).
-        chat = Chat("hermes", bot, channel=rows[0][4], store=db)
+        chat = Chat("hermes", bot, channel=rows[0][4], store=db, session=sid)
+        chat.talk["from"] = goes_on.get((db, sid))
         for _s, ts, role, txt, _source, kind, summary, _tool in rows:
             txt, at = txt.strip() if isinstance(txt, str) else "", at_of(ts)
             if not txt:
@@ -1333,7 +1356,7 @@ def human_turns_opencode(db, missed):
     chats = {}
     for m in msgs:
         if m["sid"] not in chats:
-            chats[m["sid"]] = Chat("opencode", os.path.basename(m["dir"].replace("\\", "/").rstrip("/")))
+            chats[m["sid"]] = Chat("opencode", os.path.basename(m["dir"].replace("\\", "/").rstrip("/")), session=m["sid"])
         chat, at = chats[m["sid"]], at_of(m["at"], 1000.0)
         if m["role"] == "user":
             words = "\n\n".join(w for w in map(persons_words, m["texts"]) if w.strip())
@@ -1398,12 +1421,13 @@ def _session_name(path):
 
 
 class Reading(object):
-    """What one run read: `turns`, the chat files with what the run needs to remember of them, and
-    the names of those it could not read."""
+    """What one run read: `turns`, the chat files with what the run needs to remember of them, the
+    names of those it could not read, and `late`, rows that are there and are to be forgotten, which only
+    the log they came from could tell."""
 
     def __init__(self, stored, before):
         self.stored, self.before = stored, before
-        self.turns, self.files, self.unread = [], {}, []
+        self.turns, self.files, self.unread, self.late = [], {}, [], set()
 
     def missed(self, path, name, why):
         print("  NOTE: could not read %s (%s), so what was said there is NOT being archived." % (name, why))
@@ -1453,6 +1477,92 @@ class Reading(object):
             self.missed(turn["path"], "a text pasted into the chat %s" % os.path.basename(turn["path"]), turn["gone"])
             self.files.pop(turn["file"], None)
 
+    def name_chats(self, gone):
+        """Gives every turn the name of its chat, and leaves out those of chats that are to be forgotten.
+
+        ONE CONVERSATION CAN BE IN SEVERAL FILES: it was branched, resumed into a new file, or went on after a
+        summary. They are one chat when the app says so, or when both hold the same message, its words and its
+        time to the last digit, as only a copy does. It is called after what its rows are called already, or
+        else after the first of them.
+
+        A file that is not read again (Reading.file) still says which chat it is, so what is remembered of it
+        holds that, and a print of the messages it has."""
+        talks, kin, prints, names, seen = {}, {}, {}, {}, set()
+
+        def top(one):
+            while kin.setdefault(one, one) != one:
+                one = kin[one]
+            return one
+
+        def one_chat(a, b):
+            kin[top(a)] = top(b)
+
+        for t in self.turns:
+            talk = t["talk"]
+            if not talk["id"]:
+                continue
+            me = "%s:%s" % (talk["tool"], talk["id"])
+            if id(talk) not in seen:
+                seen.add(id(talk))
+                talk.update(me=me, said=[])
+                talks.setdefault(me, []).append(talk)
+                top(me)
+                if talk["from"]:
+                    one_chat(me, "%s:%s" % (talk["tool"], talk["from"]))
+                if t.get("file") in self.files:
+                    self.files[t["file"]].append(talk)
+                    before = self.before.get(t["file"]) or ()
+                    if len(before) > 3 and before[3].get("chat"):
+                        names.setdefault(before[3]["chat"], set()).add(me)
+            if t["text"] and "." in t["at"]:
+                talk["said"].append(short_id(talk["tool"], t["text"], t["at"]))
+            there = self.stored.chat.get(row_key(t, self.stored)) if t["text"] else None
+            if there:
+                names.setdefault(there, set()).add(me)
+        for was in self.files.values():
+            about = was[3] if len(was) > 3 else None
+            if about and about.get("me") and "chat" in about:
+                one_chat(about["me"], about["me"])
+                names.setdefault(about["chat"], set()).add(about["me"])
+                prints.update(dict.fromkeys(about["said"], about["me"]))
+        for me, mine in talks.items():
+            for talk in mine:
+                for said in talk["said"]:
+                    one_chat(me, prints.setdefault(said, me))
+        begun = {"%s:%s" % (talk["tool"], talk["from"]) for mine in talks.values() for talk in mine if talk["from"]}
+        from_others = {me for me, mine in talks.items() if any(talk["from"] for talk in mine)}
+        family, called = {}, {}
+        for one in kin:
+            family.setdefault(top(one), []).append(one)
+        for name, mine in names.items():
+            for me in mine:
+                called.setdefault(top(me), set()).add(name)
+        for it, members in family.items():
+            firsts = sorted(m for m in members if m in begun and m not in from_others) or sorted(m for m in members if m not in from_others) or sorted(members)
+            there = called.get(it) or ()
+            called[it] = firsts[0] if not there or firsts[0] in there else sorted(there)[0]
+        # What is left of the archive under a chat's name shows that the chat itself is not to be forgotten.
+        still_there, forget = set(self.stored.chat.values()), set()
+        for me, mine in talks.items():
+            name = called[top(me)]
+            for talk in mine:
+                talk["chat"] = name
+                if name in gone.chats or me in gone.chats:
+                    forget.add(id(talk))
+        for t in self.turns:
+            t["chat"] = t["talk"].get("chat")
+            if gone and t["text"] and t["chat"] and t["chat"] not in still_there and t["chat"] not in forget and gone.names_chats(t):
+                forget.add(t["chat"])  # it holds a message of a forgotten chat, so it is that chat under another id
+        keep = []
+        for t in self.turns:
+            if not gone or not (id(t["talk"]) in forget or t["chat"] in forget or gone.turn(t)):
+                keep.append(t)
+                continue
+            key = row_key(t, self.stored)
+            if key in self.stored:
+                self.late.update((key[0], at) for at in ((utc19(t["at"]), t["at"][:19]) if key[1] == MOVED else (key[1],)))
+        self.turns = keep
+
 
 def read_chats(godspeed, stored, before=None, record_since=False):
     """Every exchange this computer saves: all of a tool's chats when its older chats are
@@ -1491,6 +1601,7 @@ def read_chats(godspeed, stored, before=None, record_since=False):
     # found (2026-10-11, see hermes_homes).
     take("hermes", got.tried("", "the conversations with Hermes", lambda _: human_turns_hermes_store(hermes_homes(godspeed), got.missed)) or [])
     take("opencode", got.tried(opencode_db(), "OpenCode's conversations", lambda db: human_turns_opencode(db, got.missed)) or [])
+    got.name_chats(Forgotten(godspeed))
     return got
 
 
@@ -1551,11 +1662,21 @@ def machine_runs_dir(godspeed):
 MOVED = "machine-runs"  # stands where a row's time does, for a row that was moved there
 
 
+class Stored(dict):
+    """{(id, time): length of the answer} of every row there is, and in `chat` {(id, time): name of its chat}."""
+    def __init__(self):
+        super(Stored, self).__init__()
+        self.chat = {}
+
+
 def load_stored(godspeed):
-    """{(id, time): length of the answer} of every row there is."""
-    stored = {}
+    """What is there, without the rows that are to be forgotten."""
+    stored = Stored()
     for r in all_rows(godspeed):
-        stored[(r.get("id"), (r.get("at") or "")[:19])] = len(r.get("answer") or "")
+        key = (r.get("id"), (r.get("at") or "")[:19])
+        stored[key] = len(r.get("answer") or "")
+        if r.get("chat"):
+            stored.chat[key] = r["chat"]
     for f in glob.glob(os.path.join(machine_runs_dir(godspeed), "*.jsonl")):
         try:
             for line in io.open(f, encoding="utf-8", errors="replace"):
@@ -1566,6 +1687,199 @@ def load_stored(godspeed):
         except (IOError, OSError):
             continue
     return stored
+
+
+def rewrite(path, change):
+    """Writes a file of rows anew, whole or not at all: change gets its bytes and gives the new ones, or None
+    to leave it. The notebook's sync can put a newer file there at any moment, so it is looked at again right
+    before it is replaced, and begun again when it is another one. On Windows it cannot be replaced while
+    somebody reads it, so that is tried for a while."""
+    tmp, why = path + ".tmp", None
+    for _ in range(40):
+        was = os.stat(path)
+        with open(path, "rb") as fh:
+            new = change(fh.read())
+        if new is None:
+            return
+        with open(tmp, "wb") as fh:
+            fh.write(new)
+        now = os.stat(path)
+        if (now.st_size, now.st_mtime_ns) == (was.st_size, was.st_mtime_ns):
+            try:
+                os.replace(tmp, path)
+                return
+            except PermissionError as e:
+                why = e
+        time.sleep(0.05)
+    os.remove(tmp)
+    raise why or OSError("something else writes to it all the time")
+
+
+# ------------------------------------------------------------------ what is to be forgotten
+
+class Forgotten(object):
+    """The chats the person asked to forget: prompts/forgotten/<id>.json, one file per request. What is in
+    one, and the same reading for the notebook, is in forgotten-chats.cjs beside this file; a request names
+    chats and rows and holds no words of them. A file that cannot be understood forgets nothing, and is
+    named in `damaged`, and so is a file of rows that could not be cleaned."""
+
+    def __init__(self, godspeed):
+        self.chats, self.rows, self.damaged, self.timed = set(), {}, [], False
+        for path in sorted(glob.glob(os.path.join(godspeed, "prompts", "forgotten", "*.json"))):
+            name = os.path.basename(path)
+            if name.startswith(".") or not os.path.isfile(path):
+                continue
+            try:
+                with io.open(path, encoding="utf-8-sig", errors="replace") as fh:
+                    ask = json.load(fh)
+                self._take(ask)
+            except (IOError, OSError) as e:
+                self.damaged.append("%s: %s" % (name, e.strerror or e))
+            except ValueError as e:
+                self.damaged.append("%s: %s" % (name, e if type(e) is ValueError else "it is not readable"))
+
+    def _take(self, ask):
+        def names(v):
+            return isinstance(v, list) and all(isinstance(x, str) and x for x in v)
+        if not isinstance(ask, dict):
+            raise ValueError("it is not a request")
+        if ask.get("version") != 1 or isinstance(ask.get("version"), bool):
+            raise ValueError("its version is not known here")
+        chats, rows = ([] if ask.get(f) is None else ask[f] for f in ("chats", "rows"))
+        times = ask.get("times", {})
+        if not names(chats) or not names(rows):
+            raise ValueError("its chats or rows are not a list of names")
+        if not isinstance(times, dict) or not all(names(t) for t in times.values()):
+            raise ValueError("its times are not a list of times")
+        self.chats.update(chats)
+        self.timed = self.timed or bool(times)
+        days = ask.get("days") if names(ask.get("days")) else []
+        for row in rows:
+            self.rows.setdefault(row, []).append({
+                "times": set(t[:19] for t in times[row]) if row in times else None, "chats": bool(chats),
+                "days": (days[0][:10], days[-1][:10]) if days else ("", "9999"), "at": utc19(str(ask.get("at") or "")) or "9999"})
+
+    def __bool__(self):
+        return bool(self.chats or self.rows)
+
+    def _said(self, row, *at):
+        """Whether a request names this row and the time it was said."""
+        return any(ask["times"] and not ask["times"].isdisjoint(at) for ask in self.rows.get(row, ()))
+
+    def row(self, r):
+        """Whether a saved row is to be forgotten."""
+        if not self or not isinstance(r, dict):
+            return False
+        if isinstance(r.get("chat"), str) and r["chat"] in self.chats:
+            return True
+        row, at = r.get("id"), (r.get("at") if isinstance(r.get("at"), str) else "")[:19]
+        if isinstance(row, str) and row in self.rows:
+            return any(ask["times"] is None for ask in self.rows[row]) or self._said(row, at)
+        # A version older than 2.0.14 on another computer saves a removed row again, under an id of today's kind.
+        text, tool = r.get("text"), r.get("tool")
+        return bool(self.timed and isinstance(text, str) and isinstance(tool, str) and text) and self._said(short_id(tool, text), at)
+
+    def turn(self, t):
+        """Whether a turn in an app's log is one of the named rows. Its id of before 2.0.13 is the same for
+        everybody who ever typed these words, so with it the time has to fit as well: the one in the request,
+        or, in a request without times, a day between its days and before it was made."""
+        if not self.rows:
+            return False
+        at = utc19(t["at"]) or t["at"][:19]
+        words = t["raw"] if t.get("pasted") else t["text"]
+        if short_id(t["tool"], words, at if words else t["at"]) in self.rows:
+            return True
+        for old in {short_id(t["tool"], w) for w in (t["raw"], t["text"]) if w}:
+            if self._said(old, at, t["at"][:19]) or any(
+                    ask["times"] is None and ask["days"][0] <= at[:10] <= ask["days"][1] and at <= ask["at"] for ask in self.rows.get(old, ())):
+                return True
+        return False
+
+    def names_chats(self, t):
+        """Whether this turn is in a request that names the chat as well, and not by its words alone."""
+        at = utc19(t["at"]) or t["at"][:19]
+        ids = {short_id(t["tool"], t["raw"] if t.get("pasted") else t["text"], at)}
+        ids.update(short_id(t["tool"], w) for w in (t["raw"], t["text"]) if w and self._said(short_id(t["tool"], w), at, t["at"][:19]))
+        return any(ask["chats"] for row in ids for ask in self.rows.get(row, ()))
+
+
+def _cut_row(part):
+    """What is known of a row in a line that is none: one that was cut off while it was written, and now and then
+    what was written behind it later. Each part still has its id."""
+    text = part.decode("utf-8", "replace")
+    try:
+        return json.loads(text)
+    except ValueError:
+        head, chat = re.match(r'\{"id": ?"([^"]+)", ?"at": ?"([^"]*)"', text), re.search(r', ?"chat": ?"([^"]+)"', text)
+        return head and {"id": head.group(1), "at": head.group(2), "chat": chat and chat.group(1)}
+
+
+def obey(godspeed, gone, dry, late=()):
+    """Takes the rows that are to be forgotten out of every file of the archive and of machine-runs, whichever
+    computer wrote it. Every other line stays as it is, byte for byte, one that cannot be read too. A file
+    nothing is left of stays, empty: another computer may be adding to it at this moment.
+    late: {(id, time)} of more rows, known from the log they came from. Returns how many went."""
+    went = 0
+    for folder in (archive_dir(godspeed), machine_runs_dir(godspeed)):
+        # Left by a write that was cut off, and it can hold words that are to be forgotten now. One with more in its
+        # name is the notebook's, which may be writing at this moment.
+        for left in glob.glob(os.path.join(folder, "*.jsonl.*tmp")) if not dry else []:
+            try:
+                if left.endswith(".jsonl.tmp") or time.time() - os.path.getmtime(left) > 3600:
+                    os.remove(left)
+            except OSError:
+                pass
+        for f in sorted(glob.glob(os.path.join(folder, "*.jsonl"))) if gone else []:
+            n = []
+
+            def without(body):
+                del n[:]
+                kept = []
+                for line in re.findall(b"[^\n]*\n|[^\n]+$", body):
+                    try:
+                        parts = [(line, json.loads(line.decode("utf-8", "replace")))]
+                    except ValueError:
+                        parts = [(part, _cut_row(part)) for part in re.split(b'(?=\\{"id": ?")', line) if part]
+                    for part, r in parts:
+                        mine = isinstance(r, dict) and (gone.row(r) or (r.get("id"), str(r.get("at") or "")[:19]) in late)
+                        (n if mine else kept).append(part)
+                    if kept and not kept[-1].endswith(b"\n") and line.endswith(b"\n"):
+                        kept.append(b"\n")  # the end of the line went, and what was before it stays
+                return b"".join(kept) if n and not dry else None
+            try:
+                rewrite(f, without)
+                went += len(n)
+            except (IOError, OSError) as e:
+                gone.damaged.append("%s: %s" % (os.path.basename(f), e.strerror or e))
+    return went
+
+
+def say_forgotten(gone, went, dry=False):
+    if went:
+        print("  %s %d saved message%s of chats you asked to forget" % ("would remove" if dry else "removed", went, "" if went == 1 else "s"))
+    if gone.damaged:
+        # prompt-harvest.js puts this line into the run's receipt.
+        print("  NOT FORGOTTEN: " + "; ".join(sorted(set(gone.damaged))))
+
+
+def cmd_obey(godspeed, dry):
+    """Only takes out what is to be forgotten: after a pull that brought rows or a request."""
+    lock = None
+    if not dry:
+        lock = lock_or_exit(godspeed)
+        if lock is None:
+            print("another harvest is already running on this machine, so this one did nothing")
+            return 0
+    try:
+        gone = Forgotten(godspeed)
+        say_forgotten(gone, obey(godspeed, gone, dry), dry)
+        return 0
+    finally:
+        if lock:
+            try:
+                os.remove(lock)
+            except OSError:
+                pass
 
 
 def short_id(*parts):
@@ -1653,19 +1967,27 @@ REMOVED = "[message removed: it still looked like a credential]"
 
 def _harvest_locked(godspeed, dry, since, machine):
     terms = redact_terms()
+    gone = Forgotten(godspeed)
+    went = obey(godspeed, gone, dry)
     if archive_switched_off():
+        say_forgotten(gone, went, dry)
         print("saving chats is switched off on this computer (GODSPEED_PROMPT_ARCHIVE=off in "
               "~/.godspeed/device.env), so nothing was read")
         return 0
     stored, before = load_stored(godspeed), load_read(godspeed)
     got = read_chats(godspeed, stored, before, record_since=not dry)
+    if got.late:
+        went += obey(godspeed, gone, dry, got.late)
+        stored = load_stored(godspeed)
     rows = rows_of([t for t in got.turns if not since or t["at"][:10] >= since], stored)
     got.pastes_gone(godspeed, rows)
-    buckets, patch, answers, typed, later, dropped, dupes = {}, {}, {}, 0, 0, 0, 0
+    buckets, patch, answers, typed, later, dropped, dupes, chats = {}, {}, {}, 0, 0, 0, 0, {}
     for key, (turn, pieces) in rows.items():
         answer = answers[key] = answer_of(pieces, terms)
         if key in stored:
             dupes += 1
+            if turn["chat"] and key[1] != MOVED and key not in stored.chat:
+                chats[key] = turn["chat"]
             if len(answer) != stored[key] or turn.get("pasted"):
                 patch[key] = {"pieces": pieces, "moved": {}, "pasted": turn.get("pasted") and scrub(turn["text"], terms)[0]}
             continue
@@ -1673,7 +1995,10 @@ def _harvest_locked(godspeed, dry, since, machine):
             continue  # a program's turn in which nothing was shown
         clean, why = scrub(turn["text"], terms)
         row = {"id": key[0], "at": key[1], "machine": machine, "tool": turn["tool"],
-               "project": scrub_label(turn["project"], terms), "text": REMOVED if clean is None else clean}
+               "project": scrub_label(turn["project"], terms)}
+        if turn["chat"]:
+            row["chat"] = turn["chat"]  # before the words: even half a line, of a run that was cut off, says whose it is
+        row["text"] = REMOVED if clean is None else clean
         if turn.get("channel"):
             row["channel"] = scrub_label(turn["channel"], terms, "channel")  # which door: desktop, cli or telegram
         if clean is None:
@@ -1693,19 +2018,26 @@ def _harvest_locked(godspeed, dry, since, machine):
         if t.get("key") in patch:
             patch[t["key"]]["moved"].update(_moved_on(t, answers))
 
-    healed = {}
+    healed, failed = {}, []
     if not dry:
         os.makedirs(archive_dir(godspeed), exist_ok=True)
         for month, new in sorted(buckets.items()):
             p = os.path.join(archive_dir(godspeed), "%s-%s.jsonl" % (machine, month))
+            with io.open(p, "a+b") as fh:
+                # A run that was cut off can have left half a line. Written on, it would take the next row with it.
+                cut = fh.seek(0, 2) and fh.seek(-1, 2) >= 0 and fh.read(1) != b"\n"
             with io.open(p, "a", encoding="utf-8", newline="\n") as fh:
+                fh.write("\n" if cut else "")
                 for r in sorted(new, key=lambda r: r["at"]):
                     fh.write(json.dumps(r, ensure_ascii=False) + "\n")
                     stored[(r["id"], r["at"])] = len(r.get("answer", ""))
-        if patch:
-            healed = attach_answers(godspeed, patch, terms, False)
+        if patch or chats:
+            healed = attach_answers(godspeed, patch, terms, False, chats, failed)
             stored.update(healed)
-        if not since:
+        if not since and not failed:
+            for about in [was[3] for was in got.files.values() if len(was) > 3]:
+                for name in [name for name in about if name not in ("me", "chat", "said")]:
+                    del about[name]
             for t in got.turns:
                 if t.get("file") in got.files and t["key"] in stored:
                     got.files[t["file"]][2][" ".join(t["key"])] = stored[t["key"]]
@@ -1718,6 +2050,7 @@ def _harvest_locked(godspeed, dry, since, machine):
     for month, new in sorted(buckets.items()):
         print("  %s-%s.jsonl  +%d" % (machine, month, len(new)))
     print("  %d already archived, in the chats that changed since the last run" % dupes)
+    say_forgotten(gone, went, dry)
     if healed:
         print("  %d earlier prompt%s got %s answer completed"
               % (len(healed), "" if len(healed) == 1 else "s", "its" if len(healed) == 1 else "their"))
@@ -1738,25 +2071,22 @@ def _harvest_locked(godspeed, dry, since, machine):
     return 0
 
 
-def attach_answers(godspeed, found, terms, dry):
+def attach_answers(godspeed, found, terms, dry, chats, failed):
     """Complete the answers of rows that are already archived. found: {key: the pieces of its answer,
     the rows that took something out of it, and its words when a part of them was pasted into a file}.
+    chats: {key: the name of its chat} of rows that do not have it yet. failed: gets the files that could
+    not be written.
     Returns {key: length of its answer now} of the rows that changed.
 
     ANY machine's monthly file may hold the row, because a conversation can have been copied
     from one machine to another. The rewrite goes through a temporary file and an atomic replace, because these
     files are appended to by harvests and synced by git, and a half-written monthly
     file would be seen by both."""
-    updated = {}
+    updated, chats = {}, chats or {}
     for f in sorted(glob.glob(os.path.join(archive_dir(godspeed), "*.jsonl"))):
-        out, file_changed = [], False
-        try:
-            src = io.open(f, encoding="utf-8", errors="replace")
-        except (IOError, OSError):
-            continue
-        with src:
-            for line in src:
-                line = line.rstrip("\n")
+        def change(body):
+            out, file_changed = [], False
+            for line in body.decode("utf-8", "replace").replace("\r\n", "\n").split("\n"):
                 if not line.strip():
                     continue
                 try:
@@ -1765,8 +2095,9 @@ def attach_answers(godspeed, found, terms, dry):
                 except Exception:
                     out.append(line)
                     continue
+                was = dict(r)
                 if key in found:
-                    new, was = found[key], dict(r)
+                    new = found[key]
                     moved = [p for a in new["moved"].values() for p in a.split("\n\n") if p]
                     answer = completed(r.get("answer") or "", new["pieces"], terms, moved)
                     r["answer"] = answer
@@ -1777,15 +2108,19 @@ def attach_answers(godspeed, found, terms, dry):
                         if persons_words(r["text"]) != r["text"]:
                             r["own_words"] = True
                     if r != was:
-                        line = json.dumps(r, ensure_ascii=False)
-                        file_changed = True
                         updated[key] = len(answer)
+                if key in chats and not r.get("chat"):
+                    r["chat"] = chats[key]
+                if r != was:
+                    line = json.dumps(r, ensure_ascii=False)
+                    file_changed = True
                 out.append(line)
-        if file_changed and not dry:
-            tmp = f + ".tmp"
-            with io.open(tmp, "w", encoding="utf-8", newline="\n") as fh:
-                fh.write("\n".join(out) + "\n")
-            os.replace(tmp, f)
+            return ("\n".join(out) + "\n").encode("utf-8", "replace") if file_changed and not dry else None
+        try:
+            rewrite(f, change)
+        except (IOError, OSError) as e:
+            print("  NOTE: could not write to %s (%s); the next run tries again" % (os.path.basename(f), e.strerror or e))
+            failed.append(f)
     return updated
 
 
@@ -1805,13 +2140,21 @@ def cmd_backfill(godspeed, dry):
             print("another harvest is already running on this machine, so this one did nothing")
             return 0
     try:
+        gone = Forgotten(godspeed)
+        went = obey(godspeed, gone, dry)
         stored = load_stored(godspeed)
+        got = read_chats(godspeed, stored)
+        if got.late:
+            went += obey(godspeed, gone, dry, got.late)
+            stored = load_stored(godspeed)
         wanted = set(key for key, n in stored.items() if not n and key[1] != MOVED)
-        rows = rows_of(read_chats(godspeed, stored).turns, stored)
+        rows = rows_of(got.turns, stored)
         found = {key: {"pieces": pieces, "moved": {}, "pasted": None} for key, (_turn, pieces) in rows.items() if key in wanted and pieces}
-        updated = len(attach_answers(godspeed, found, redact_terms(), dry))
+        chats = {key: turn["chat"] for key, (turn, _pieces) in rows.items() if turn["chat"] and key in stored and key[1] != MOVED and key not in stored.chat}
+        updated = len(attach_answers(godspeed, found, redact_terms(), dry, chats, []))
         print("%s answers onto %d of %d answer-less archived prompts (%d archived in all)"
               % ("would write" if dry else "wrote", updated, len(wanted), sum(key[1] != MOVED for key in stored)))
+        say_forgotten(gone, went, dry)
         left = len(wanted) - updated
         if left:
             print("  %d still have no answer here: the transcript is gone, or lives on "
@@ -1843,56 +2186,76 @@ def cmd_rescrub(godspeed, dry):
         print("no name list found, so a rescrub would only redo the key-shaped patterns.")
         print("Put one name per line in %s (never committed), or set GODSPEED_REDACT_TERMS."
               % os.path.join(home_dir(), ".godspeed", "redact.txt"))
+    lock = None
+    if not dry:
+        lock = lock_or_exit(godspeed)
+        if lock is None:
+            print("another harvest is already running on this machine, so this one did nothing")
+            return 0
+    try:
+        gone = Forgotten(godspeed)
+        say_forgotten(gone, obey(godspeed, gone, dry), dry)
+        return _rescrub_locked(godspeed, terms, dry)
+    finally:
+        if lock:
+            try:
+                os.remove(lock)
+            except OSError:
+                pass
+
+
+def _rescrub_locked(godspeed, terms, dry):
     changed = dropped = total = 0
     # The machine-runs drawer too: it is never searched, but it is in the same repository,
     # and on 2026-10-07 it held six copies of a bot token that only the archive got cleaned of.
     for f in sorted(glob.glob(os.path.join(archive_dir(godspeed), "*.jsonl"))
                     + glob.glob(os.path.join(machine_runs_dir(godspeed), "*.jsonl"))):
-        out, file_changed = [], False
-        for line in io.open(f, encoding="utf-8", errors="replace"):
-            line = line.rstrip("\n")
-            if not line.strip():
-                continue
-            try:
-                r = json.loads(line)
-            except Exception:
-                out.append(line)
-                continue
-            total += 1
-            clean, why = scrub(r.get("text", ""), terms)
-            if clean is None:
-                r["text"] = REMOVED
-                dropped += 1
-                file_changed = True
-            elif clean != r.get("text", ""):
-                r["text"] = clean
-                changed += 1
-                file_changed = True
-            # The project field is the working-directory basename and can carry a client or
-            # employer name too, so the day a name is added to the list it must be cleaned out
-            # of what is already stored, not only out of the text beside it. So can the channel.
-            for field in ("project", "channel"):
-                label = scrub_label(r.get(field), terms, field)
-                if label != r.get(field):
-                    r[field] = label
-                    changed += 1
-                    file_changed = True
-            # The answer is rescrubbed with the answer rule (lose the line, keep the
-            # reply), or the redact list would clean the prompts and leave the same
-            # name sitting in every answer beside them.
-            if r.get("answer"):
-                na = scrub_answer(r["answer"], terms)
-                if na != r["answer"]:
-                    if na:
-                        r["answer"] = na
-                    else:
-                        del r["answer"]
-                    changed += 1
-                    file_changed = True
-            out.append(json.dumps(r, ensure_ascii=False))
-        if file_changed and not dry:
-            with io.open(f, "w", encoding="utf-8", newline="\n") as fh:
-                fh.write("\n".join(out) + "\n")
+        n = {}
+
+        def change(body):
+            n.update(changed=0, dropped=0, total=0)
+            out = []
+            for line in body.decode("utf-8", "replace").replace("\r\n", "\n").split("\n"):
+                if not line.strip():
+                    continue
+                try:
+                    r = json.loads(line)
+                    r.get("text")
+                except Exception:
+                    out.append(line)
+                    continue
+                n["total"] += 1
+                was = dict(r)
+                clean, why = scrub(r.get("text", ""), terms)
+                if clean is None:
+                    r["text"] = REMOVED
+                    n["dropped"] += 1
+                elif clean != r.get("text", ""):
+                    r["text"] = clean
+                    n["changed"] += 1
+                # The project field is the working-directory basename and can carry a client or
+                # employer name too, so the day a name is added to the list it must be cleaned out
+                # of what is already stored, not only out of the text beside it. So can the channel.
+                for field in ("project", "channel"):
+                    label = scrub_label(r.get(field), terms, field)
+                    if label != r.get(field):
+                        r[field] = label
+                        n["changed"] += 1
+                # The answer is rescrubbed with the answer rule (lose the line, keep the
+                # reply), or the redact list would clean the prompts and leave the same
+                # name sitting in every answer beside them.
+                if r.get("answer"):
+                    na = scrub_answer(r["answer"], terms)
+                    if na != r["answer"]:
+                        if na:
+                            r["answer"] = na
+                        else:
+                            del r["answer"]
+                        n["changed"] += 1
+                out.append(line if r == was else json.dumps(r, ensure_ascii=False))
+            return ("\n".join(out) + "\n").encode("utf-8", "replace") if n["changed"] + n["dropped"] and not dry else None
+        rewrite(f, change)
+        changed, dropped, total = changed + n["changed"], dropped + n["dropped"], total + n["total"]
     print("%s %d of %d archived prompts: %d cleaned, %d removed whole"
           % ("would change" if dry else "changed", changed + dropped, total, changed, dropped))
     if not dry and (changed or dropped):
@@ -2011,14 +2374,18 @@ def cmd_sources(godspeed, machine):
     return 1 if (leaks or stale) else 0
 
 
-def all_rows(godspeed):
+def all_rows(godspeed, forgotten=False):
+    """Every row there is, or only those that are to be forgotten and are not removed yet."""
+    gone = Forgotten(godspeed)
     for f in sorted(glob.glob(os.path.join(archive_dir(godspeed), "*.jsonl"))):
         try:
             for line in io.open(f, encoding="utf-8", errors="replace"):
                 try:
-                    yield json.loads(line)
+                    r = json.loads(line)
                 except Exception:
                     continue
+                if gone.row(r) == forgotten:
+                    yield r
         except (IOError, OSError):
             continue
 
@@ -2174,6 +2541,11 @@ def cmd_search(godspeed, terms, limit):
             nb_rows, nb_mode = ans
             if not nb_rows:
                 note = "the notebook found nothing"
+
+    # The notebook can still hold what was forgotten a minute ago.
+    gone = Forgotten(godspeed)
+    hidden = set(r.get("id") for r in all_rows(godspeed, True)) - set(r.get("id") for r in all_rows(godspeed)) if gone and nb_rows else ()
+    nb_rows = [r for r in nb_rows if r["id"] not in hidden and not gone.row(r)]
 
     hits, total = [], 0
     for r in all_rows(godspeed):
@@ -2335,7 +2707,9 @@ def main(argv):
         return cmd_rescrub(godspeed, dry)
     if cmd == "backfill":
         return cmd_backfill(godspeed, dry)
-    sys.stderr.write("usage: mc-prompt-archive archive | search <term> | get <name> | stats | sources | rescrub | backfill\n")
+    if cmd == "obey":
+        return cmd_obey(godspeed, dry)
+    sys.stderr.write("usage: mc-prompt-archive archive | search <term> | get <name> | stats | sources | rescrub | backfill | obey\n")
     return 1
 
 
