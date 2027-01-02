@@ -108,14 +108,15 @@ moment() { # <hours ago>
   "$NODE" -p 'new Date(Date.now()-Number(process.argv[1])*3600000).toISOString()' "$1"
 }
 # The files below a folder that hold one of the words, in their name or inside, without Git's own folder and the
-# backups. These are the two places the page names as the ones where an older copy stays.
+# backups. These are the two places the page names as the ones where an older copy stays. The installed program is left
+# out as well: it is the same on every computer, and this scenario, with its words in it, is part of it.
 files_holding() { # <folder> <file for the list>
   local word patterns=()
   for word in $ALL_SECRET_WORDS; do patterns+=(-e "$word"); done
   {
     grep -rlaiF "${patterns[@]}" --exclude-dir=.git "$1" 2>/dev/null
     find "$1" -name .git -prune -o -type f -print 2>/dev/null | grep -iF "${patterns[@]}"
-  } | sed "s|^$1/||" | grep -v '^\.godspeed/backups/' | sort -u >"$2"
+  } | sed "s|^$1/||" | grep -vE '^\.godspeed/(backups|integrated-runtime/versions)/' | sort -u >"$2"
 }
 # What an assistant's own search of the saved chats finds: the lines "Q:" and "A:" of the messages.
 search_on() { # <a|b> <file> <words...>
@@ -143,6 +144,7 @@ notebook_runs() { # <a|b> <port>
 }
 # The first computer's notebook has the installer's usual service name.
 switch_off_a() {
+  curl -fsS "http://127.0.0.1:$NOTEBOOK_PORT/health" >/dev/null 2>&1 || fail "the first computer's notebook was not running any more before it was switched off"
   if [ -n "${NOTEBOOK_a:-}" ]; then
     kill "$NOTEBOOK_a" 2>/dev/null
     wait "$NOTEBOOK_a" 2>/dev/null
@@ -241,7 +243,8 @@ act() {
 
   say "== the second computer, set up from the copy on GitHub the way Settings makes one"
   git clone -q "$STAND_IN_ADDRESS" "$B_ROOT" || fail "the second computer could not be set up from the copy on GitHub"
-  install_the_stage_line_into "$B_ROOT" "$B_PORT" "$EVIDENCE/b-install.log"
+  # A service of its own. Under the usual name it would take the place of the first computer's, on this one machine.
+  GODSPEED_SERVICE=godspeed-second-computer.service install_the_stage_line_into "$B_ROOT" "$B_PORT" "$EVIDENCE/b-install.log"
   read_version "$B_ROOT"
   notebook_on "$B_ROOT" sync folder >&2 || fail "godspeed sync folder was refused on the second computer, so it never joined"
   hour_on b 'the second computer is there'
