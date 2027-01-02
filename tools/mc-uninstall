@@ -27,7 +27,7 @@
 set -u
 
 HELPERS="calendula.js calendula.json check-brief.js check-built-on.js check-keys.js check-moves.js check-research.js check-written.js
-compile-rules.js contracts.js due-files.js due.js forecast.js forgotten-chats.cjs goals.js holds.js judge-brief.js limit-cases.json mc-cards.js mc-mail-age.js
+compile-rules.js contracts.js due-files.js due.js forecast.js forget-program-copies forgotten-chats.cjs goals.js holds.js judge-brief.js limit-cases.json mc-cards.js mc-mail-age.js
 mc-mail-age.json mc-mail-gmail.js mc-mail-himalaya.json mc-mail-imap.js mc-mail-pair.js mc-mail-wire.js
 mc-lib.sh mc-mail.js mc-notebook.js menerio-connect.js notebook-core.js notebook-sync.py observed-state.js promises.js prompt-harvest.js
 forget-chat.js prompt-machine-openers.json prompt-machine-openers.mjs

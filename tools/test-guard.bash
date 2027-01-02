@@ -21,6 +21,9 @@ if [ -z "${GIT_CONFIG_GLOBAL:-}" ] && [ -n "${HOME:-}" ] && [ -f "$HOME/.gitconf
 fi
 TEST_GUARD_HOME="$(mktemp -d)"
 export HOME="$TEST_GUARD_HOME"
+# forget-program-copies deletes files of the AI programs. In a test it stops when one of their folders is not
+# among the throwaway ones (mktemp makes them all here).
+export GODSPEED_FORGET_ONLY_UNDER="$(dirname "$TEST_GUARD_HOME")"
 if command -v cygpath >/dev/null 2>&1; then
   # Windows keeps an assistant's settings in %LOCALAPPDATA% (Hermes, the Godspeed installation)
   # and %APPDATA% (Claude Desktop), and mc-mail and menerio-connect look there.
