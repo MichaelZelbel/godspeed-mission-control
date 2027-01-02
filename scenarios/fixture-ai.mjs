@@ -154,6 +154,15 @@ function factsReply(data) {
   return ['facts-extraction', JSON.stringify({ people: [], things: [], facts, events: [] })];
 }
 
+// forget-a-chat: the nightly day log (notebook/core/day-log.mjs dayLogRequest: a JSON prompt with the day's exchanges).
+// Every sentence of the person that begins "I decided" becomes one line, with its exact words as the quote.
+function dayLogReply(data) {
+  if (!data?.day || !data.response?.items || !Array.isArray(data.exchanges)) return;
+  const items = data.exchanges.filter((e) => /^I decided /.test(e?.question ?? '')).map((e) => ({
+    kind: 'decided', who: 'person', text: e.question.replace(/^I decided (that )?/, ''), cites: [{ id: e.id, quote: e.question }] }));
+  return ['day-log', JSON.stringify({ items })];
+}
+
 function completion(input) {
   if (!Array.isArray(input.messages) || input.model !== model) return;
   const content = input.messages.findLast(message => message.role === 'user')?.content;
@@ -185,6 +194,7 @@ function completion(input) {
   }
   if (scenario === 'first-day') return firstDayReply(input, data, user);
   if (scenario === 'day-becomes-facts') return factsReply(data);
+  if (scenario === 'forget-a-chat') return dayLogReply(data);
   if (scenario === 'update-keeps-everything' && user === 'Reply with the single word Hello.') return ['update-greeting', 'Hello'];
   if (briefScenarios.has(scenario)) return briefReply(data);
   if (scenario === 'talk-prep-honest') {

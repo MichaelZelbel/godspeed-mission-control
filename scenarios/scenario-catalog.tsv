@@ -12,6 +12,7 @@ reminders-move-keeps-everything	reminders-move-keeps-everything.sh	isolated	nati
 two-machines-move-at-once	two-machines-move-at-once.sh	isolated	native	no	two computers move reminders at once
 late-reminder-file	late-reminder-file.sh	isolated	native	no	a late old reminder file still arrives once
 closed-offline-on-both	closed-offline-on-both.sh	isolated	native	no	one reminder closed offline on both computers
+forget-a-chat	forget-a-chat.sh	isolated	native	no	a chat forgotten on one computer is gone on both
 reminder-from-settings	reminder-from-settings.sh	shared	native	no	a Settings reminder reaches the notebook and brief
 charm-challenge	charm-challenge.sh	shared	native	yes	the Charm Challenge starts, talks and restarts honestly
 no-video-skills-by-default	no-video-skills-by-default.sh	shared	native	no	video skills are absent until their add-on is set up

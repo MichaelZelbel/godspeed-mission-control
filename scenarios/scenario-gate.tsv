@@ -16,6 +16,7 @@ update-keeps-everything	release
 two-machines-move-at-once	weekly
 media-travels	weekly
 closed-offline-on-both	weekly
+forget-a-chat	weekly
 reminder-from-settings	release
 reminder-closed-elsewhere	release
 reminders-move-keeps-everything	weekly
