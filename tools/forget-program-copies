@@ -13,12 +13,14 @@ WHAT IT WRITES. prompts/forgotten/done/<machine>.json, how far this computer is:
   why: in-use, locked, not-supported or failed. No words of a chat and no path, ever. `at` is when it last
   changed, so an hour in which nothing changed makes no commit.
 
-THREE RULES IT STANDS ON.
+FOUR RULES IT STANDS ON.
   1. What the list and the archive call a conversation is one. A copy of a chat (a fork, a part that goes on
      in a second file, a helper the chat started) goes with it. A log the archive still holds other messages
      of, which nobody asked to forget, is another conversation and stays.
-  2. Whatever could not be removed is not called done. It is tried again every hour.
-  3. Nothing outside a program's own folder is touched, and links are not followed out of it.
+  2. What a person made in a chat is not the chat. A task, a schedule, a project or a room that only says in which
+     chat it was made stays. Only what is known to be part of a chat is removed, and what is not known stays.
+  3. Whatever could not be removed is not called done. It is tried again every hour.
+  4. Nothing outside a program's own folder is touched, and links are not followed out of it.
 
 WHY NOT THE PROGRAMS' OWN DELETE COMMANDS (tried on 2027-01-02 in throwaway homes). `codex delete --force`,
 `hermes sessions delete --yes` and `opencode session delete` all work without a window, and all three leave the
@@ -270,22 +272,26 @@ def spelled(name):
     return name.replace("%3A", ":")
 
 
-def without(value, is_id, top):
+def without(value, is_id, top, unsure):
     """A program's settings (JSON) without what they keep about one conversation: an entry under its id, an id in
-    a list, a record that says it belongs to it. Words that only mention the id stay."""
+    a list, a record that says it belongs to it. Words that only mention the id stay. A record with an id of its own
+    is a thing of its own (a schedule, a note), and it stays as it is. `unsure` gets a word about it."""
     if is_id(value):
         return GONE
     if isinstance(value, dict):
         if not top and any(is_id(value.get(k)) for k in SAYS_WHOSE):
-            return GONE
-        kept = {k: without(v, is_id, False) for k, v in value.items() if not is_id(k)}
+            if value.get("id") in (None, "") or is_id(value["id"]):
+                return GONE
+            unsure.append("a record with an id of its own")
+            return value
+        kept = {k: without(v, is_id, False, unsure) for k, v in value.items() if not is_id(k)}
         return {k: v for k, v in kept.items() if v is not GONE}
     if isinstance(value, list):
-        return [v for v in (without(v, is_id, False) for v in value) if v is not GONE]
+        return [v for v in (without(v, is_id, False, unsure) for v in value) if v is not GONE]
     return value
 
 
-def clean_json(text, ids, paths=False, top=False):
+def clean_json(text, ids, unsure, paths=False, top=False):
     """The same text when nothing in it is about these conversations, GONE when all of it is. With `paths`, the
     ids are names of folders, and a path through one of them goes as well. `top`: it is a whole file, and that is
     never about one conversation, even if it says which one was open last."""
@@ -299,17 +305,17 @@ def clean_json(text, ids, paths=False, top=False):
     def is_id(x):
         return isinstance(x, str) and any(i in x for i in ids) and (paths or (
             len(x) < 200 and not re.search(r"\s", x) and any(named(spelled(x), i) for i in ids)))
-    value = without(value, is_id, top)
+    value = without(value, is_id, top, unsure)
     if value is GONE or value == was:
         return value if value is GONE else text
     return json.dumps(value, ensure_ascii=text.isascii(), indent=2 if "\n" in text.strip() else None,
                       separators=None if "\n" in text.strip() or '": ' in text[:200] else (",", ":"))
 
 
-def clean_json_file(path, root, ids, paths=False):
+def clean_json_file(path, root, ids, unsure, paths=False):
     def change(old):
         try:
-            new = clean_json(old.decode("utf-8"), ids, paths, top=True)
+            new = clean_json(old.decode("utf-8"), ids, unsure, paths, top=True)
         except ValueError:
             return old
         return b"{}" if new is GONE else new.encode("utf-8")
@@ -328,12 +334,22 @@ def clean_json_file(path, root, ids, paths=False):
 # A RUNNING PROGRAM IS NOT DISTURBED. Hermes' own code says why a -wal file must never be cut to nothing while its
 # gateway writes (hermes_state.py, close), so it is filled with zeros instead.
 
-# Columns that say to which conversation a row belongs.
-OWNER = ("session_id", "thread_id", "conversation_id", "aggregate_id", "rollout", "rollout_path", "origin_session",
-         "origin_session_id", "parent_session_id", "parent_thread_id", "child_thread_id")
-# The table with one row per conversation. What it says of another one (the one before it) is emptied, not followed.
-MAIN = ("sessions", "threads", "session")
-BEFORE = ("parent_session_id", "attached_thread_parent_id", "parent_id")
+# WHAT IS PART OF A CHAT IS WRITTEN DOWN, for each program (CHAT, POINTS and LEFT in its class), and not guessed from the
+# name of a column. A column "session_id" also says where a task was made, and then the row is the person's own work
+# (2027-01-02: this program took every such row, and with it the tasks somebody had made in a chat in Hermes). So a
+# table that is not written down loses nothing, whatever database it is in. When it has a row that names the
+# conversation, nobody here knows whether that holds words of it, and the request waits as not-supported. Only what the
+# database itself ties to a chat (ON DELETE CASCADE) goes without being written down: the program's own delete takes it, too.
+# And before it is made final it is counted: when any other table lost a row, all of it is taken back.
+
+# How a column of a table ties it to a conversation:
+#   row       the row is part of it and goes
+#   before    it is the table with one row for each conversation, and this names another one: emptied, not followed
+#   settings  key and value, and what is about it goes
+#   json      the row is part of it when the JSON in this column says so ("session_id")
+#   pointer   the row is something of its own that was made in it: it stays, and this is emptied
+#   unknown   nothing is changed
+NAMES_ONE = re.compile(r"session|thread|conversation|rollout|aggregate")
 
 
 def quoted(name):
@@ -373,22 +389,28 @@ def columns(con, table):
     return [r[1] for r in con.execute("PRAGMA table_info(%s)" % quoted(table))]
 
 
-def owned(con):
-    """[(table, column, how)] of everything that can belong to a conversation."""
-    tables = con.execute("SELECT name, sql FROM sqlite_master WHERE type = 'table'").fetchall()
-    virtual = [n for n, sql in tables if (sql or "").upper().startswith("CREATE VIRTUAL")]
+def layout(con, path, program):
+    """([(table, column, how)], [the tables that must not lose a row]) of a database."""
+    found = con.execute("SELECT name, sql FROM sqlite_master WHERE type = 'table'").fetchall()
+    virtual = [n for n, sql in found if (sql or "").upper().startswith("CREATE VIRTUAL")]
+    tables = [n for n, _sql in found if not n.startswith("sqlite_") and n not in virtual and not any(n.startswith(v + "_") for v in virtual)]
+    known = bool(program.DATABASES.match(os.path.basename(path)))
+    goes = {t for t in tables if known and t in program.CHAT}
+    while True:
+        tied = {t for t in tables if t not in goes and any(
+            r[2] in goes and r[6] == "CASCADE" for r in con.execute("PRAGMA foreign_key_list(%s)" % quoted(t)))}
+        if not tied:
+            break
+        goes |= tied
     out = []
-    for name, _sql in tables:
-        if name.startswith("sqlite_") or name in virtual or any(name.startswith(v + "_") for v in virtual):
-            continue
-        has = columns(con, name)
-        if name in MAIN and "id" in has:
-            out += [(name, c, "before") for c in BEFORE if c in has] + [(name, "id", "row")]
-        else:
-            out += [(name, c, "row") for c in OWNER if c in has]
-            if "key" in has and "value" in has:
-                out.append((name, "value", "settings"))
-    return out
+    for t in tables:
+        has = columns(con, t)
+        if known and t in program.CHAT:
+            out += [(t, c, how) for c, how in program.CHAT[t] if c in has]
+        elif t not in goes and not (known and t in program.LEFT):
+            points = program.POINTS.get(t, ()) if known else ()
+            out += [(t, c, "pointer" if c in points else "unknown") for c in has if c in points or NAMES_ONE.search(c)]
+    return out, [t for t in tables if t not in goes]
 
 
 def where(column, ids):
@@ -397,28 +419,47 @@ def where(column, ids):
     return "%s IN (%s)" % (quoted(column), ", ".join("?" * len(ids)))
 
 
-def settings(con, table, ids):
+def settings(con, table, ids, unsure):
     """[(key, scope, new value or GONE)] of a program's settings that are about one of these conversations."""
     scope = "scope" if "scope" in columns(con, table) else "NULL"
     out = []
     for key, value, part in con.execute("SELECT key, value, %s FROM %s WHERE %s" % (
             scope, quoted(table), " OR ".join("instr(key, ?) OR instr(value, ?)" for _ in ids)), [i for i in ids for _ in "kv"]):
         new = GONE if isinstance(key, str) and any(named(spelled(key), i) for i in ids) else \
-            clean_json(value, ids) if isinstance(value, str) else value
+            clean_json(value, ids, unsure) if isinstance(value, str) else value
         if new is GONE or new != value:
             out.append((key, part, new))
     return out
 
 
-def about(path, ids):
-    """Whether a database has anything of these conversations. It only reads."""
+def says_it(con, table, column, ids):
+    """[(rowid, the row's first column)] of the rows whose JSON in this column says that they belong to one of these."""
+    def whose(text):
+        try:
+            value = json.loads(text)
+        except (ValueError, TypeError):
+            return None
+        return value.get("session_id") if isinstance(value, dict) else None
+    return [row[:2] for row in con.execute("SELECT rowid, %s, %s FROM %s WHERE %s" % (
+        quoted(columns(con, table)[0]), quoted(column), quoted(table), " OR ".join("instr(%s, ?)" % quoted(column) for _ in ids)), ids)
+        if whose(row[2]) in ids]
+
+
+def about(path, ids, program, unsure):
+    """In which ways a database has something of these conversations, and whether it is one that holds chats. It only
+    reads. `unsure` gets a word about every table that has something and is not known here."""
     con = connect(path, "ro")
     try:
-        for table, column, how in owned(con):
-            if settings(con, table, ids) if how == "settings" else con.execute(
-                    "SELECT 1 FROM %s WHERE %s LIMIT 1" % (quoted(table), where(column, ids)), ids).fetchone():
-                return True
-        return False
+        parts, ways = layout(con, path, program)[0], set()
+        for table, column, how in parts:
+            if how == "unknown" or how not in ways:
+                hit = settings(con, table, ids, unsure) if how == "settings" else says_it(con, table, column, ids) if how == "json" else \
+                    con.execute("SELECT 1 FROM %s WHERE %s LIMIT 1" % (quoted(table), where(column, ids)), ids).fetchone()
+                if hit and how == "unknown":
+                    unsure.append("%s in %s" % (table, os.path.basename(path)))
+                elif hit:
+                    ways.add(how)
+        return ways, any(how in ("row", "settings", "json") for _t, _c, how in parts)
     finally:
         con.close()
 
@@ -446,12 +487,14 @@ def sent(con, ids):
     return out
 
 
-def delete_rows(con, ids):
-    parts = owned(con)
-    main = [t for t, _c, how in parts if t in MAIN and how == "row"]
+def delete_rows(con, path, ids, program):
+    parts, keep = layout(con, path, program)
+    main = [t for t, column, how in parts if how == "row" and column == "id"]
 
     def others():
-        return [con.execute("SELECT count(*) FROM %s WHERE NOT (%s)" % (quoted(t), where("id", ids)), ids).fetchone() for t in main]
+        """How many rows there are that are not theirs: of the other conversations, and of everything that is none."""
+        return [con.execute("SELECT count(*) FROM %s WHERE NOT (%s)" % (quoted(t), where("id", ids)), ids).fetchone() for t in main] + \
+            [con.execute("SELECT count(*) FROM %s" % quoted(t)).fetchone() for t in keep]
     before = others()
     mine = where("id", ids)
     prompts = []
@@ -460,10 +503,15 @@ def delete_rows(con, ids):
     for row in sent(con, ids):
         con.execute("DELETE FROM delivery_obligations WHERE rowid = ?", row)
     for table, column, how in parts:
-        if how == "before":
+        if how in ("before", "pointer"):
             con.execute("UPDATE %s SET %s = NULL WHERE %s" % (quoted(table), quoted(column), where(column, ids)), ids)
+        elif how == "json":
+            for row, first in says_it(con, table, column, ids):
+                con.execute("DELETE FROM %s WHERE rowid = ?" % quoted(table), (row,))
+                if table == "responses" and columns(con, "conversations") == ["name", "response_id"]:  # a name for the last answer
+                    con.execute("DELETE FROM conversations WHERE response_id = ?", (first,))
         elif how == "settings":
-            for key, scope, new in settings(con, table, ids):
+            for key, scope, new in settings(con, table, ids, []):
                 this, keys = "key = ?" + ("" if scope is None else " AND scope = ?"), [key] + ([] if scope is None else [scope])
                 if new is GONE:
                     con.execute("DELETE FROM %s WHERE %s" % (quoted(table), this), keys)
@@ -477,13 +525,13 @@ def delete_rows(con, ids):
         con.execute("DELETE FROM system_prompts WHERE hash = ? AND NOT EXISTS "
                     "(SELECT 1 FROM sessions WHERE system_prompt_hash = ?)", (h, h))
     triggers = " ".join(r[0] or "" for r in con.execute("SELECT sql FROM sqlite_master WHERE type = 'trigger'"))
-    for name, sql in word_indexes(con):
+    for name, sql in word_indexes(con) if main else ():
         if not re.search(r"\b%s\b" % re.escape(name), triggers):
             if not re.search(r"\bcontent\s*=\s*['\"\w]", sql):
                 raise Waiting("not-supported")  # nothing says which of its words belong to which conversation
             con.execute("INSERT INTO %s(%s) VALUES ('rebuild')" % (quoted(name), quoted(name)))
     if others() != before:
-        raise Waiting("failed")
+        raise Waiting("failed")  # a trigger or a rule of the database took something else along
 
 
 def zeros(con, pages):
@@ -620,28 +668,31 @@ def remains(path, ids):
     return False
 
 
-def forget_in(path, root, ids, ctx, was_here=False):
-    """Takes these conversations out of one database. `was_here`: they were on this computer and the program does not
-    have them any more, so the person deleted them there. What programs delete stays in the file, so it is wiped."""
-    ids, mine = sorted(ids), os.path.abspath(path)
+def forget_in(path, root, ids, program):
+    """Takes these conversations out of one database. When they were on this computer and the program does not have
+    them any more (was_here), the person deleted them there. What programs delete stays in the file, so it is wiped."""
+    ids, mine, ctx = sorted(ids), os.path.abspath(path), program.ctx
     try:
-        there = about(path, ids)
-        if not there and mine not in ctx.state["wipe"] and (not was_here or mine in ctx.wiped):
+        ways, holds_chats = about(path, ids, program, ctx.unsure)
+        if not ways and mine not in ctx.state["wipe"] and (not program.was_here or not holds_chats or mine in ctx.wiped):
             return False
-        ctx.note("wipe", mine, root)
+        words = ways != {"pointer"}  # an id that is emptied has none
+        if words:
+            ctx.note("wipe", mine, root)
         con = writing(path, root)
         try:
             con.execute("BEGIN IMMEDIATE")
             con.execute("PRAGMA defer_foreign_keys = ON")
-            delete_rows(con, ids)
+            delete_rows(con, path, ids, program)
             con.execute("COMMIT")
         finally:
             con.close()
-        if not wipe(path, root):
-            ctx.note("vacuum", mine, root)
-        ctx.done("wipe", mine)
-        ctx.wiped.add(mine)
-        return there
+        if words:
+            if not wipe(path, root):
+                ctx.note("vacuum", mine, root)
+            ctx.done("wipe", mine)
+            ctx.wiped.add(mine)
+        return bool(ways)
     except sqlite3.Error as e:
         if re.search("malformed|not a database", str(e)) and not remains(path, ids):
             return False  # a damaged copy, and nothing of theirs is in it
@@ -652,7 +703,8 @@ def database_says(error):
     said = str(error)
     if re.search("locked|busy", said):
         return Waiting("locked")
-    return Waiting("not-supported" if re.search("no such|unknown|unsupported", said) else "failed")
+    # FOREIGN KEY: a table that is not known here holds on to the conversation.
+    return Waiting("not-supported" if re.search("no such|unknown|unsupported|FOREIGN KEY", said) else "failed")
 
 
 # ------------------------------------------------------------------ the four programs
@@ -691,7 +743,11 @@ def day(seconds):
 
 
 class Program(object):
-    tool = ""
+    """One program. The names of its databases, and what is in them (see "databases" above): CHAT, the tables that are
+    part of a chat, with the columns that say of which, or none where they go with another table; POINTS, things of
+    their own that were made in a chat; LEFT, things of their own whose column only looks like it or is needed."""
+    tool, LISTS = "", ()
+    DATABASES, CHAT, POINTS, LEFT = re.compile(r"(?!)"), {}, {}, ()
 
     def __init__(self, ctx):
         self.ctx, self.was_here = ctx, False
@@ -730,9 +786,20 @@ class Program(object):
         return n
 
     def lists(self, root, ids, also=lambda row: False):
-        """Takes their lines out of the lists at the top of its folder (history.jsonl, session_index.jsonl)."""
-        return sum(drop_lines(os.path.join(root, name), root, lambda row: any(row.get(k) in ids for k in SAYS_WHOSE) or also(row))
-                   for name in listed(root) if name.endswith(".jsonl"))
+        """Takes their lines out of the lists at the top of its folder. In one that is not known here they stay."""
+        def theirs(row):
+            return any(isinstance(row.get(k), str) and row[k] in ids for k in SAYS_WHOSE)
+
+        def look(row):
+            if theirs(row):
+                self.ctx.unsure.append("a list")
+        n = 0
+        for name in listed(root):
+            if name in self.LISTS:
+                n += drop_lines(os.path.join(root, name), root, lambda row: theirs(row) or also(row))
+            elif name.endswith(".jsonl"):
+                drop_lines(os.path.join(root, name), root, look)
+        return n
 
 
 def same_words(typed, text, at):
@@ -742,7 +809,7 @@ def same_words(typed, text, at):
 class ClaudeCode(Program):
     """~/.claude: a log per conversation in projects/<project>/<session>.jsonl, a folder of the same name beside
     it, a line per message in history.jsonl, and folders with something for every session."""
-    tool = "claude-code"
+    tool, LISTS = "claude-code", ("history.jsonl",)
     # Of the person or of the program, and never named by a session.
     SKIP = ("projects", "plugins", "skills", "agents", "commands", "rules", "hooks", "node_modules", ".git")
 
@@ -832,7 +899,7 @@ class ClaudeCode(Program):
         for path, sid, _there in self._running():
             n += sid in ids and remove_path(path, self.root)
         for project in [os.path.join(self.root, "projects", p) for p in listed(os.path.join(self.root, "projects"))]:
-            n += clean_json_file(os.path.join(project, "sessions-index.json"), self.root, ids)
+            n += clean_json_file(os.path.join(project, "sessions-index.json"), self.root, ids, self.ctx.unsure)
             for path in named_in(project, ids, self.logs()):
                 n += remove_path(path, self.root)
         return n
@@ -842,9 +909,27 @@ class Codex(Program):
     """~/.codex: a log per conversation in sessions/<year>/<month>/<day>/rollout-<time>-<session>.jsonl, packed
     (.zst) after a while, and the same in archived_sessions; lists of what was typed and of the names; databases for
     the sidebar, the history and its own logs; and what its desktop app remembers per conversation."""
-    tool = "codex"
+    tool, LISTS = "codex", ("history.jsonl", "session_index.jsonl")
     SKIP = ("plugins", "skills", "worktrees", "packages", "vendor_imports", "prompts", "rules", "memories", "attachments",
-            "sqlite", "log", "node_modules", ".git", ".tmp", "tmp")
+            "sqlite", "log", "node_modules", ".git", ".tmp", "tmp", "automations", "scratch")
+    DATABASES = re.compile(r"(state|goals|logs|memories|queue|thread_history|turn_metadata)_\d+\.sqlite|codex(-dev)?\.db|\.codex-global-state\.sqlite")
+    ONE = (("thread_id", "row"),)
+    CHAT = {
+        "threads": (("parent_thread_id", "before"), ("attached_thread_parent_id", "before"), ("id", "row")),
+        "thread_attachments": ONE, "thread_dynamic_tools": ONE, "thread_read_receipts": ONE, "guardian_review_feedback": ONE,
+        "session_model_ids": (("session_id", "row"),), "rollout_migration_skipped_rollouts": (("rollout_path", "row"),),
+        "thread_spawn_edges": (("parent_thread_id", "row"), ("child_thread_id", "row")),
+        # The goal set with /goal is of one thread and only works in it.
+        "thread_goals": ONE, "thread_goal_continuation_deferrals": ONE,
+        "logs": ONE, "stage1_outputs": ONE, "queued_items": ONE, "queued_thread_revisions": ONE,
+        "thread_history_projection_state": ONE, "thread_items": ONE, "thread_realtime_items": ONE, "thread_turns": ONE,
+        "turns": (("rollout", "row"),), "facts": (),
+        # The desktop app. A run of a schedule is a thread of its own, and the inbox says what came out of it.
+        "automation_runs": ONE, "inbox_items": ONE, "live_visualization_suggestions": ONE, "active_chat_turns": ONE, "local_heartbeat_runs": ONE,
+        "local_thread_catalog": ONE, "local_thread_catalog_scan_entries": ONE, "thread_timeline_ledger": ONE,
+        "settings": (("value", "settings"),)}
+    LEFT = ("automations",  # the person's schedules. Some write into a thread, and the app needs to know into which
+            "rollout_migration_state")
     NAME = re.compile(r"rollout-(\d{4}-\d\d-\d\d)T\d\d-\d\d-\d\d-(.+?)\.jsonl(\.zst)?$")
 
     def __init__(self, ctx):
@@ -899,7 +984,7 @@ class Codex(Program):
 
     def app_state(self, ids):
         """What the desktop app keeps per conversation: what was typed there last, unsent words, its place in lists."""
-        return sum(clean_json_file(os.path.join(self.root, name), self.root, ids) for name in listed(self.root)
+        return sum(clean_json_file(os.path.join(self.root, name), self.root, ids, self.ctx.unsure) for name in listed(self.root)
                    if ".codex-global-state.json" in name)
 
     def remove(self, ids):
@@ -914,11 +999,11 @@ class Codex(Program):
             pastes -= pasted(set().union(*(family(self.logs(), sid) for sid in ids)) - ids)
         if pastes:
             n += sum(remove_path(os.path.join(folder, p), self.root) for p in pastes)
-            n += clean_json_file(os.path.join(folder, "pasted-text-attachments.json"), self.root, pastes, paths=True)
+            n += clean_json_file(os.path.join(folder, "pasted-text-attachments.json"), self.root, pastes, self.ctx.unsure, paths=True)
         n += self.lists(self.root, ids) + self.app_state(ids)
         for place in (self.root, os.path.join(self.root, "sqlite")):
             for db in databases(place):
-                n += forget_in(db, self.root, ids, self.ctx, self.was_here)
+                n += forget_in(db, self.root, ids, self)
         logs = os.path.join(self.root, "log")
         n += sum(blank_lines(os.path.join(logs, f), self.root, ids) for f in listed(logs) if os.path.isfile(os.path.join(logs, f)))
         n += self.all_in(self.root, ids, self.SKIP, 5)
@@ -933,7 +1018,26 @@ class Hermes(Program):
     profile with the conversations, their messages and two search indexes; whole copies of it from before an update;
     saved session files; a log that names the session in each line; and what was typed in the terminal."""
     tool = "hermes"
-    SKIP = ("hermes-agent", "profiles", "skills", "plugins", "memories", "node", "logs", "node_modules", ".git", "venv", "bin", "lsp")
+    # The last four hold what was made: tasks with their files, scheduled jobs with their results, and files in a sandbox.
+    SKIP = ("hermes-agent", "profiles", "skills", "plugins", "memories", "node", "logs", "node_modules", ".git", "venv", "bin", "lsp",
+            "kanban", "cron", "desktop", "sandboxes")
+    DATABASES = re.compile(r"(state|kanban|shared-state|verification_evidence|response_store|runs_idempotency|projects)\.db")  # and their copies
+    ONE = (("session_id", "row"),)
+    CHAT = {
+        "sessions": (("parent_session_id", "before"), ("id", "row")),
+        "messages": ONE, "session_model_usage": ONE, "compression_locks": ONE, "session_turn_leases": (("conversation_id", "row"),),
+        "system_prompts": (), "delivery_obligations": (),  # see delete_rows. Its thread_id is a messenger's
+        "async_delegations": (("origin_session", "row"), ("parent_session_id", "row"), ("origin_session_id", "row")),  # its helpers
+        "state_meta": (("value", "settings"),),  # goal:<session>, loop:<session> and heartbeat:<session> only work in it
+        "verification_events": ONE, "verification_state": ONE,  # which commands it ran to check its work
+        "responses": (("data", "json"),), "conversations": (), "run_idempotency": (("status_json", "json"),)}  # the API's own copies
+    POINTS = {"tasks": ("session_id",)}  # where it was made. Hermes leaves it empty for tasks from the terminal
+    LEFT = ("kanban_notify_subs",  # who is told about a task. Its thread_id is a messenger's
+            # Rooms. Their thread_id is a room's, and a run there has to keep its session_id.
+            "hosted_room_policy_events", "hosted_room_policy_threads", "hosted_room_policy_transcript", "hosted_room_policy_watermarks",
+            "hosted_room_remote_runs",
+            # These go by a messenger's chat, which the next conversation with the same person has as well.
+            "gateway_routing", "gateway_hygiene_state", "conversation_generations")
 
     def __init__(self, ctx):
         Program.__init__(self, ctx)
@@ -1035,8 +1139,10 @@ class Hermes(Program):
             return b"".join(kept)
         for root in self.roots:
             n += rewrite(os.path.join(root, ".hermes_history"), root, in_terminal) + self.lists(root, ids)
-            for db in databases(root):
-                n += forget_in(db, root, ids, self.ctx, self.was_here)
+            boards = os.path.join(root, "kanban", "boards")
+            for place in [root] + [os.path.join(boards, name) for name in listed(boards)]:
+                for db in databases(place):
+                    n += forget_in(db, root, ids, self)
             logs = os.path.join(root, "logs")
             for path in named_in(logs, ids, self.logs()):
                 n += remove_path(path, root)
@@ -1051,6 +1157,11 @@ class OpenCode(Hermes):
     an event for each change; long results of tools in files of their own; a log; and, in its other folder, what was
     typed last. Before it had a database it kept a file per message, and some of them can still be there."""
     tool = "opencode"
+    DATABASES = re.compile(r"opencode[\w.-]*\.db")
+    ONE = (("session_id", "row"),)
+    CHAT = {"session": (("parent_id", "before"), ("id", "row")), "message": ONE, "part": ONE, "todo": ONE, "session_message": ONE, "session_input": ONE,
+            "session_context_epoch": ONE, "session_share": ONE, "event_sequence": (("aggregate_id", "row"),), "event": (("aggregate_id", "row"),)}
+    POINTS, LEFT = {}, ()
 
     def __init__(self, ctx):
         Program.__init__(self, ctx)
@@ -1100,6 +1211,11 @@ class OpenCode(Hermes):
 
     def remove(self, ids):
         typed, others, n = self.typed(ids), self.typed(s for s in self.logs() if s not in ids), 0
+        for _db, con in self._each():
+            if "share_url" in columns(con, "session") and con.execute(
+                    "SELECT 1 FROM session WHERE share_url IS NOT NULL AND " + where("id", ids), sorted(ids)).fetchone():
+                # It is a page on the internet as well, and the key to take that down is only here (/unshare).
+                raise Waiting("not-supported")
         results = os.path.join(self.root, "tool-output")
         there = set(listed(results))
         for _db, con in self._each():
@@ -1109,7 +1225,7 @@ class OpenCode(Hermes):
         n += drop_lines(os.path.join(self.typed_last, "prompt-history.jsonl"), self.typed_last,
                         lambda row: str(row.get("input") or "").strip() in typed and str(row.get("input")).strip() not in others)
         for db in databases(self.root):
-            n += forget_in(db, self.root, ids, self.ctx, self.was_here)
+            n += forget_in(db, self.root, ids, self)
         logs, store = os.path.join(self.root, "log"), os.path.join(self.root, "storage")
         n += sum(blank_lines(os.path.join(logs, f), self.root, ids) for f in listed(logs) if os.path.isfile(os.path.join(logs, f)))
         for sid in ids:
@@ -1269,6 +1385,7 @@ class Work(object):
         self.state = {k: v if isinstance(v, dict) else {} for k, v in
                       ((k, (was if isinstance(was, dict) else {}).get(k)) for k in ("found", "looked", "wipe", "vacuum", "watch"))}
         self._rows, self.wiped = None, set()  # the last: databases that were wiped in this run
+        self.unsure = []  # what names a conversation and is not known here, so that it stays
         self.now = "%s, %d requests" % (day(time.time()), sum(n.endswith(".json") for n in listed(os.path.join(godspeed, "prompts", "forgotten"))))
 
     def save(self):
@@ -1391,11 +1508,15 @@ def forget(ask, program, ids, work):
                 raise Waiting("in-use")
             work.note("found", mark, sorted(set(work.state["found"][mark]) | go))
             program.was_here = not go <= set(logs) and work.machine in ask["machines"]
+            del work.unsure[:]
             try:
                 if program.remove(go) and program.remove(go):
                     raise Waiting("in-use")  # it is still writing about it
             finally:
                 program.look_again()
+            if work.unsure:
+                sys.stderr.write("forget-program-copies: %s: not known here, so it stays: %s\n" % (program.tool, ", ".join(sorted(set(work.unsure)))))
+                raise Waiting("not-supported")
         except Waiting as e:
             whys.add(e.why)
     return whys

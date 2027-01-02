@@ -470,6 +470,14 @@ def codex(p):
                                                                  ("prompt-history", json.dumps({X1: ["zebra"], X2: ["quiet harbour"]}))])
     con.commit()
     con.close()
+    os.makedirs(c + "/sqlite")
+    con = sqlite3.connect(c + "/sqlite/codex.db")
+    con.executescript("""PRAGMA journal_mode = WAL; CREATE TABLE automations(id TEXT PRIMARY KEY, name TEXT NOT NULL, prompt TEXT NOT NULL, target_thread_id TEXT);
+      CREATE TABLE automation_runs(thread_id TEXT PRIMARY KEY, automation_id TEXT NOT NULL, inbox_summary TEXT);""")
+    con.executemany("INSERT INTO automations VALUES (?, 'every day', 'water the plants', ?)", [("water", X1), ("news", None)])
+    con.executemany("INSERT INTO automation_runs VALUES (?, 'news', ?)", [(X1, "zebra"), (X2, "quiet harbour")])
+    con.commit()
+    con.close()
     for f in glob.glob(c + "/*sessions/**/*.jsonl*", recursive=True):
         os.utime(f, (NOW - HOUR, NOW - HOUR))
     return c
@@ -505,9 +513,24 @@ check(con.execute("SELECT id, title, attached_thread_parent_id FROM threads").fe
       con.execute("SELECT * FROM thread_dynamic_tools").fetchall() == [(X2, "harbour")] and con.execute("PRAGMA integrity_check").fetchone()[0] == "ok",
       "Codex: the sidebar's database has the other chat only")
 con.close()
+con = sqlite3.connect(c + "/sqlite/codex.db")
+check(con.execute("SELECT id, target_thread_id FROM automations").fetchall() == [("water", X1), ("news", None)] and con.execute("SELECT thread_id FROM automation_runs").fetchall() == [(X2,)],
+      "Codex: a schedule stays, also one that writes into the chat, and a run that was the chat goes")
+con.close()
 write(c + "/.codex-global-state.json", before[os.path.join(c, ".codex-global-state.json")])
 p.run()
 check(not left(c, *GONE), "Codex: what its open app writes back later is taken out again")
+
+p = Place()
+c = codex(p)
+state = json.loads(read(c + "/.codex-global-state.json").decode())
+state["reminders"] = [{"id": "r-1", "threadId": X1, "text": "water the plants"}]
+write(c + "/.codex-global-state.json", json.dumps(state))
+write(c + "/ideas.jsonl", lines({"id": 1, "threadId": X1, "text": "an idea"}))
+p.ask("r1", ["codex:" + X1])
+p.run()
+check(p.why("r1") == "not-supported" and json.loads(read(c + "/.codex-global-state.json").decode())["reminders"] == state["reminders"] and b"an idea" in read(c + "/ideas.jsonl")
+      and not left(c, *GONE), "Codex: a record with an id of its own, and a list that is not known here, stay, and the rest of the chat goes", [p.said] + left(c, *GONE))
 
 # ------------------------------------------------------------------ Hermes
 H1, H2, H3, H4 = "20261201_100000_aaaaaa", "20261201_110000_bbbbbb", "20261201_120000_cccccc", "20261201_130000_dddddd"
@@ -687,6 +710,132 @@ p.ask("r1", ["hermes:" + H1])
 p.run()
 check(there and p.why("r1") == "done" and not left(home, *GONE), "what the program's own delete left in the file goes as well", left(home, *GONE))
 
+# What a person made in a chat is not the chat. The tables are those of Hermes 0.21 (hermes_cli/kanban_db.py), to the letter.
+KANBAN = """PRAGMA journal_mode = WAL;
+CREATE TABLE tasks (id TEXT PRIMARY KEY, title TEXT NOT NULL, body TEXT, assignee TEXT, status TEXT NOT NULL, priority INTEGER DEFAULT 0, created_by
+  TEXT, created_at INTEGER NOT NULL, started_at INTEGER, completed_at INTEGER, workspace_kind TEXT NOT NULL DEFAULT 'scratch', workspace_path TEXT,
+  branch_name TEXT, project_id TEXT, claim_lock TEXT, claim_expires INTEGER, tenant TEXT, result TEXT, idempotency_key TEXT, consecutive_failures
+  INTEGER NOT NULL DEFAULT 0, worker_pid INTEGER, last_failure_error TEXT, max_runtime_seconds INTEGER, last_heartbeat_at INTEGER, current_run_id
+  INTEGER, workflow_template_id TEXT, current_step_key TEXT, skills TEXT, model_override TEXT, provider_override TEXT, reasoning_effort TEXT,
+  max_retries INTEGER, goal_mode INTEGER NOT NULL DEFAULT 0, goal_max_turns INTEGER, session_id TEXT, block_kind TEXT, block_recurrences INTEGER NOT
+  NULL DEFAULT 0);
+CREATE TABLE task_links (parent_id TEXT NOT NULL, child_id TEXT NOT NULL, PRIMARY KEY (parent_id, child_id));
+CREATE TABLE task_comments (id INTEGER PRIMARY KEY AUTOINCREMENT, task_id TEXT NOT NULL, author TEXT NOT NULL, body TEXT NOT NULL, created_at INTEGER
+  NOT NULL);
+CREATE TABLE task_events (id INTEGER PRIMARY KEY AUTOINCREMENT, task_id TEXT NOT NULL, run_id INTEGER, kind TEXT NOT NULL, payload TEXT, created_at
+  INTEGER NOT NULL);
+CREATE TABLE task_runs (id INTEGER PRIMARY KEY AUTOINCREMENT, task_id TEXT NOT NULL, profile TEXT, step_key TEXT, status TEXT NOT NULL, claim_lock
+  TEXT, claim_expires INTEGER, worker_pid INTEGER, max_runtime_seconds INTEGER, last_heartbeat_at INTEGER, started_at INTEGER NOT NULL, ended_at
+  INTEGER, outcome TEXT, summary TEXT, metadata TEXT, error TEXT);
+CREATE TABLE task_attachments (id INTEGER PRIMARY KEY AUTOINCREMENT, task_id TEXT NOT NULL, filename TEXT NOT NULL, stored_path TEXT NOT NULL,
+  content_type TEXT, size INTEGER NOT NULL DEFAULT 0, uploaded_by TEXT, created_at INTEGER NOT NULL);
+CREATE TABLE kanban_notify_subs (task_id TEXT NOT NULL, platform TEXT NOT NULL, chat_id TEXT NOT NULL, thread_id TEXT NOT NULL DEFAULT '', user_id
+  TEXT, user_id_alt TEXT, chat_type TEXT, notifier_profile TEXT, delivery_mode TEXT NOT NULL DEFAULT 'notify', delivery_metadata TEXT, created_at
+  INTEGER NOT NULL, last_event_id INTEGER NOT NULL DEFAULT 0, last_ping_event_id INTEGER NOT NULL DEFAULT 0, PRIMARY KEY (task_id, platform, chat_id,
+  thread_id));"""
+
+
+def kanban(path, prefix):
+    """Two tasks with all that hangs on them: one made in the chat that is forgotten, one in the other."""
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    con = sqlite3.connect(path)
+    con.executescript(KANBAN)
+    for task, sid in ((prefix + "1", H1), (prefix + "2", H2), (prefix + "3", None)):
+        con.execute("INSERT INTO tasks(id, title, body, status, created_at, session_id, project_id) VALUES (?, 'paint the fence', 'in green', 'todo', 1, ?, 'p1')", (task, sid))
+        con.execute("INSERT INTO task_comments(task_id, author, body, created_at) VALUES (?, 'me', 'buy the paint first', 2)", (task,))
+        con.execute("INSERT INTO task_runs(task_id, status, started_at, summary) VALUES (?, 'done', 3, 'bought it')", (task,))
+        con.execute("INSERT INTO task_events(task_id, run_id, kind, payload, created_at) VALUES (?, 1, 'created', '{}', 1)", (task,))
+        con.execute("INSERT INTO task_attachments(task_id, filename, stored_path, created_at) VALUES (?, 'a.pdf', 'x', 4)", (task,))
+        con.execute("INSERT INTO kanban_notify_subs(task_id, platform, chat_id, thread_id, created_at) VALUES (?, 'telegram', 'tg', '4711', 1)", (task,))
+    con.execute("INSERT INTO task_links VALUES (?, ?)", (prefix + "1", prefix + "2"))
+    con.commit()
+    con.close()
+
+
+p = Place()
+home = hermes(p, n=3)
+boards = [home + "/kanban.db", home + "/kanban/boards/garden/kanban.db"]
+for i, board in enumerate(boards):
+    kanban(board, "t_%d" % i)
+write(home + "/kanban/attachments/t_01/a.pdf", "the plan of the fence")
+write(home + "/sandboxes/docker/%s/fence.txt" % H1, "a file that was made")
+before = [dump(board) for board in boards]
+p.ask("r1", ["hermes:" + H1])
+p.run()
+after = [dump(board) for board in boards]
+changed = [(a, b) for was, now in zip(before, after) for a, b in zip(was, now) if a != b]
+check(p.why("r1") == "done" and not left(home + "/state.db", *GONE) and not left(home, *GONE) and [len(d) for d in before] == [len(d) for d in after]
+      and len(changed) == 2 and all(H1 in a and a.replace("'%s'" % H1, "NULL") == b for a, b in changed) and H2 in "".join(after[0]),
+      "Hermes: a task made in the chat stays with its comment, event, run, link, file and who is told, and only forgets where it was made", [p.said, changed])
+check(os.path.exists(home + "/kanban/attachments/t_01/a.pdf") and os.path.exists(home + "/sandboxes/docker/%s/fence.txt" % H1), "and so do the files that were made")
+
+# A number that is a messenger's thread is no conversation, even if somebody asks for one of that name.
+before = [dump(board) for board in boards]
+p.ask("r2", ["hermes:4711"])
+p.run()
+check(p.why("r2") == "done" and before == [dump(board) for board in boards], "a messenger's thread is never taken for a conversation", p.said)
+
+# Tables nobody here knows, in a database of their own and among the chats. And one the database itself ties to the chat.
+p = Place()
+home = hermes(p, n=3)
+con = sqlite3.connect(home + "/plugin.db")
+con.execute("CREATE TABLE plans(id INTEGER PRIMARY KEY, session_id TEXT, text TEXT)")
+con.execute("CREATE TABLE messages(id INTEGER PRIMARY KEY, session_id TEXT, key TEXT, value TEXT)")  # a name from Hermes, in a database that is not
+con.executemany("INSERT INTO plans(session_id, text) VALUES (?, 'the plan')", [(H1,), (H2,)])
+con.execute("INSERT INTO messages VALUES (1, ?, ?, ?)", (H1, H1, H1))
+con.commit()
+con.close()
+con = sqlite3.connect(home + "/state.db")
+con.executescript("""CREATE TABLE ideas(id INTEGER PRIMARY KEY, made_in_session TEXT, text TEXT);
+  CREATE TABLE cron_notepad(job_id TEXT, key TEXT, value TEXT);
+  CREATE TABLE tied(id INTEGER PRIMARY KEY, session_id TEXT REFERENCES sessions(id) ON DELETE CASCADE, text TEXT);
+  INSERT INTO ideas VALUES (1, '%s', 'an idea'), (2, '%s', 'another one'); INSERT INTO cron_notepad VALUES ('job', 'last:%s', 'a note of a job');
+  INSERT INTO tied VALUES (1, '%s', 'zebra'), (2, '%s', 'harbour');""" % (H1, H2, H1, H1, H2))
+con.close()
+plugin = dump(home + "/plugin.db")
+p.ask("r1", ["hermes:" + H1])
+p.run()
+con = sqlite3.connect(home + "/state.db")
+check(plugin == dump(home + "/plugin.db") and con.execute("SELECT count(*) FROM ideas").fetchone() == (2,) and con.execute("SELECT count(*) FROM cron_notepad").fetchone() == (1,),
+      "a table that is not known here loses nothing, in whatever database", p.said)
+check(p.why("r1") == "not-supported" and "ideas in state.db" in p.said and "plans in plugin.db" in p.said and H1 not in p.said and not left(home, *GONE)
+      and con.execute("SELECT id FROM sessions").fetchall() == [(H2,)] and con.execute("SELECT id FROM tied").fetchall() == [(2,)],
+      "the chat itself is gone, what the database ties to it too, and because nobody knows what the rest is, it is not called done", p.said)
+con.close()
+
+# A rule of the database that would take the person's things along: then nothing is taken.
+p = Place()
+home = hermes(p, n=3)
+con = sqlite3.connect(home + "/state.db")
+con.executescript("""CREATE TABLE notes(id INTEGER PRIMARY KEY, text TEXT); INSERT INTO notes VALUES (1, 'mine');
+  CREATE TRIGGER sweep AFTER DELETE ON sessions BEGIN DELETE FROM notes; END;""")
+con.close()
+p.ask("r1", ["hermes:" + H1])
+p.run()
+con = sqlite3.connect(home + "/state.db")
+check(p.why("r1") == "failed" and con.execute("SELECT count(*) FROM notes").fetchone() == (1,) and con.execute("SELECT count(*) FROM sessions").fetchone() == (2,),
+      "when another table would lose a row with it, all of it is taken back", p.said)
+con.close()
+
+# The copies of whole conversations that Hermes' own API keeps. Which chat it is stands in their JSON only.
+p = Place()
+home = hermes(p, n=3)
+con = sqlite3.connect(home + "/response_store.db")
+con.executescript("""PRAGMA journal_mode = WAL; CREATE TABLE responses(response_id TEXT PRIMARY KEY, data TEXT NOT NULL, accessed_at REAL NOT NULL);
+  CREATE TABLE conversations(name TEXT PRIMARY KEY, response_id TEXT NOT NULL);""")
+con.executemany("INSERT INTO responses VALUES (?, ?, 1)", [
+    ("a", json.dumps({"session_id": H1, "conversation_history": [{"content": "zebra lantern"}]})),
+    ("b", json.dumps({"session_id": H2, "conversation_history": [{"content": "quiet harbour, like in " + H1}]}))])
+con.executemany("INSERT INTO conversations VALUES (?, ?)", [("one", "a"), ("two", "b")])
+con.commit()
+con.close()
+p.ask("r1", ["hermes:" + H1])
+p.run()
+con = sqlite3.connect(home + "/response_store.db")
+check(p.why("r1") == "done" and not left(home, *GONE) and con.execute("SELECT response_id FROM responses").fetchall() == [("b",)]
+      and con.execute("SELECT name FROM conversations").fetchall() == [("two",)], "Hermes: the API's copy of the chat goes, too", [p.said] + left(home, *GONE))
+con.close()
+
 p = Place()
 home = hermes(p)
 con = sqlite3.connect(home + "/state.db")
@@ -748,6 +897,21 @@ check(p.why("r1") == "done" and not left(p.home, *GONE), "OpenCode: chat, copy a
 check([t for t in was if "harbour" in t[1]] == p.turns("opencode") != [] and kept == [l for l in dump(o + "/opencode.db") if l.startswith("INSERT")]
       and os.path.exists(o + "/tool-output/tool_def456") and os.path.exists(o + "/storage/session/proj/%s.json" % O2) and b"harbour" in read(p.home + "/.local/state/opencode/prompt-history.jsonl"),
       "OpenCode: the other chat is as before, row by row")
+
+p = Place()
+o = opencode(p)
+con = sqlite3.connect(o + "/opencode.db")
+con.executescript("ALTER TABLE session ADD COLUMN share_url TEXT; UPDATE session SET share_url = 'https://x' WHERE id = '%s';" % O1)
+con.close()
+p.ask("r1", ["opencode:" + O1])
+p.run()
+con = sqlite3.connect(o + "/opencode.db")
+check(p.why("r1") == "not-supported" and con.execute("SELECT count(*) FROM session").fetchone() == (4,), "OpenCode: a chat that is shared on the internet waits, because only this copy can take it down", p.said)
+con.execute("UPDATE session SET share_url = NULL")
+con.commit()
+con.close()
+p.run()
+check(p.why("r1") == "done" and not left(p.home, *GONE), "and when it is not shared any more, it goes", p.said)
 
 # Rows alone, in the three that keep their chats in a database or packed.
 for tool, make, sid in (("hermes", hermes, H1), ("opencode", opencode, O1), ("codex", codex, X1)):
