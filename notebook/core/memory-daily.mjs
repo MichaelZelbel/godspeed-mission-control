@@ -5,6 +5,7 @@ import {fieldList} from './fields.mjs';
 import {rememberWhatYouSaidRoot} from './file-policy.mjs';
 import {sameValue as sameThing} from './same-thing.mjs';
 import {MACHINE_BANNER,personsWords} from '../../tools/prompt-machine-openers.mjs';
+import {readForgotten,isForgotten} from './forgotten-chats.mjs';
 import {dailyMemorySubjectId,normalName as normal} from './memory-daily-identity.mjs';
 import {MODEL_TEXT_BYTES} from './addon-model.mjs';
 import {localDay} from './day-log.mjs';
@@ -55,12 +56,12 @@ export function qualifiesMessage(row,{notBefore,consumed=new Set(),timezone='UTC
  return {ok:true};
 }
 export function archivedMessages(root,{state,now=new Date(),timezone='UTC'}={}){
- const folder=path.join(root,'prompts','archive'),rows=[];
+ const folder=path.join(root,'prompts','archive'),forgotten=readForgotten(root),rows=[];
  let index=0;
  for(const name of (()=>{try{return fs.readdirSync(folder).filter(n=>n.endsWith('.jsonl')).sort();}catch{return [];}})()){
   const file=path.join(folder,name);let line=0;
   for(const raw of fs.readFileSync(file,'utf8').split(/\r?\n/)){line++;if(!raw.trim())continue;let item;try{item=JSON.parse(raw);}catch{continue;}
-   if(!item||typeof item!=='object')continue;
+   if(!item||typeof item!=='object'||isForgotten(item,forgotten))continue;
    rows.push({id:typeof item.id==='string'?item.id:hash([name,line,item.at,item.text]),at:String(item.at||''),text:typeof item.text==='string'?item.text:'',file,line,index:index++});
   }
  }

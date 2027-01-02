@@ -58,7 +58,8 @@ export function chatOf(row) {
 // The rows of one archive file, by uid. A damaged line is skipped; the rest of
 // the file is still read. A generator, so a background reader can pause
 // between parts of a large file (it yields after about a megabyte of lines).
-export function* chatsOf(text, into = new Map()) {
+// `skip` says of a row that it is to be forgotten (forgotten-chats.mjs).
+export function* chatsOf(text, into = new Map(), skip = () => false) {
   let since = 0;
   // A file saved with a byte order mark keeps its first row.
   for (const line of String(text).replace(/^\uFEFF/, '').split('\n')) {
@@ -66,6 +67,7 @@ export function* chatsOf(text, into = new Map()) {
     if (since > 1024 * 1024) { since = 0; yield; }
     if (!line.trim()) continue;
     let row; try { row = JSON.parse(line); } catch { continue; }
+    if (skip(row)) continue;
     const chat = chatOf(row);
     // The same id twice in one file: the later line is the newer one.
     if (chat) { into.delete(chat.uid); into.set(chat.uid, chat); }
