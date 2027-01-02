@@ -161,7 +161,7 @@ case "$1" in
    *' node scripts/run-tests.mjs '*)
     printf '%s\\0' "$@" > exec-argv
     exec "$(dirname "$0")/docker-exec" "$@" ;;
-   *' sh -c ps '*stat=*' | grep -c "^Z"'*) echo 0 ;;
+   *' sh -c left='*stat=,pid=*) echo 0 ;;
    *'test-addon-model.mjs --serve') touch model-ready ;;
    *'test -f /tmp/godspeed-addon-model-ready.json') test -f model-ready ;;
    *'process.kill(p.pid,'*) rm model-ready ;;
