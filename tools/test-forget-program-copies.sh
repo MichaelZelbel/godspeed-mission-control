@@ -151,6 +151,7 @@ GONE, STAYS = ("zebra", "lantern"), ("quiet harbour",)
 
 
 # ------------------------------------------------------------------ Claude Code
+CUT = '{"display":"half a line","pastedContents":{"1":{"id":1,"contentHash":"cc'
 C1, C2, C3 = "11111111-aaaa-4bbb-8ccc-000000000001", "22222222-aaaa-4bbb-8ccc-000000000002", "33333333-aaaa-4bbb-8ccc-000000000003"
 
 
@@ -181,10 +182,11 @@ def claude(p, age=2 * HOUR):
         write(c + "/paste-cache/%s.txt" % ("aa" if sid == C1 else "bb"), "pasted " + words)
     write(c + "/projects/proj/memory/MEMORY.md", "a note of the person")
     write(c + "/settings.json", '{"x": "%s"}' % C2)
-    row = {"project": "proj", "pastedContents": {"1": {"id": 1, "type": "text", "contentHash": "aa"}}}
-    write(c + "/history.jsonl", lines(dict(row, display="Tell me about the zebra lantern, part 0", timestamp=OLD * 1000, sessionId=C1))
-          + '{"display":"half a li\n' + lines({"display": "Tell me about the quiet harbour", "timestamp": OLD * 1000, "project": "proj", "sessionId": C2,
-                                              "pastedContents": {"1": {"id": 1, "contentHash": "bb"}}})
+    write(c + "/paste-cache/dd.txt", "pasted into both")
+    row = {"project": "proj", "pastedContents": {"1": {"id": 1, "type": "text", "contentHash": "aa"}, "2": {"id": 2, "contentHash": "dd"}}}
+    write(c + "/history.jsonl", CUT + "\n" + lines(dict(row, display="Tell me about the zebra lantern, part 0", timestamp=OLD * 1000, sessionId=C1))
+          + CUT + "\n" + lines({"display": "Tell me about the quiet harbour", "timestamp": OLD * 1000, "project": "proj", "sessionId": C2,
+                               "pastedContents": {"1": {"id": 1, "contentHash": "bb"}, "2": {"id": 2, "contentHash": "dd"}}})
           + lines({"display": "Tell me about the zebra lantern, part 1", "timestamp": (OLD + 61) * 1000, "project": "proj"}))
     write(c + "/projects/proj/sessions-index.json", json.dumps({"version": 1, "entries": [
         {"sessionId": C1, "firstPrompt": "zebra lantern"}, {"sessionId": C2, "firstPrompt": "quiet harbour, like in %s" % C1}]}))
@@ -221,8 +223,9 @@ after = files(p.home)
 same = [f for f in before if C1 not in f and "history.jsonl" not in f and "sessions-index" not in f and not f.endswith("aa.txt")]
 check(all(after.get(f) == before[f] for f in same) and set(p.turns("claude-code")) == {t for t in was if "harbour" in t[1]} != set(),
       "Claude Code: the other chat, its files and the person's notes are as before", [f for f in same if after.get(f) != before[f]])
-check(read(c + "/history.jsonl").decode().splitlines()[0] == '{"display":"half a li' and len(read(c + "/history.jsonl").splitlines()) == 2,
-      "a line in a shared list that cannot be read is kept")
+left_over = read(c + "/history.jsonl").decode().splitlines()
+check(left_over[:2] == [CUT, CUT] and len(left_over) == 3 and sorted(os.listdir(c + "/paste-cache")) == ["bb.txt", "dd.txt"],
+      "a line in a shared list that cannot be read is kept, and the pasted text of every line around it is still told apart", left_over)
 check([e["sessionId"] for e in json.loads(read(c + "/projects/proj/sessions-index.json").decode())["entries"]] == [C2], "its list of chats lost one entry")
 receipt = p.done()
 check(sorted(receipt) == ["at", "done", "godspeed", "machine", "version", "waiting"] and receipt["version"] == 1 and receipt["machine"] == "pc"
@@ -272,12 +275,31 @@ p.run()
 check(p.why("r1") == "done" and not left(c, *GONE), "a copy of the chat in a second file goes with it", p.said)
 p = Place()
 c = claude(p)
+for name in ("copy-1", "copy-2"):  # the first file is gone, and both say what they are a copy of
+    write(c + "/projects/other/%s.jsonl" % name, claude_log(name, "zebra lantern", OLD + 7, forkedFrom={"sessionId": C1, "messageUuid": "u0"}))
+    os.utime(c + "/projects/other/%s.jsonl" % name, (NOW - HOUR, NOW - HOUR))
+shutil.rmtree(c + "/projects/proj/" + C1)
+os.remove(c + "/projects/proj/%s.jsonl" % C1)
+p.ask("r1", ["claude-code:" + C1])
+p.run()
+check(p.why("r1") == "done" and not left(c, *GONE) and left(c, *STAYS), "also when the first file, the one the request names, is not there any more", left(c, *GONE))
+p = Place()
+c = claude(p)
 own = [json.loads(l) for l in claude_log(C3, "garden fence", OLD + 9000, 1).splitlines()[1:]]
 write(c + "/projects/other/%s.jsonl" % C3, lines(*(fork + own)))
 os.utime(c + "/projects/other/%s.jsonl" % C3, (NOW - HOUR, NOW - HOUR))
 turns = [t for f in glob.glob(c + "/projects/*/*.jsonl") for t in arc.human_turns_claude(f)]
 ids = {t["text"]: arc.row_key(t, ())[0] for t in turns}
-write(p.mc + "/prompts/archive/pc-2026-01.jsonl", lines(*[{"id": ids[t["text"]], "at": arc.utc19(t["at"]), "tool": "claude-code", "text": t["text"]} for t in turns]))
+saved = [{"id": ids[t["text"]], "at": arc.utc19(t["at"]), "tool": "claude-code", "text": t["text"]} for t in turns]
+p2 = Place()
+shutil.copytree(c, p2.home + "/.claude")
+write(p2.mc + "/prompts/archive/pc-2026-01.jsonl", lines(*[r for r in saved if "garden" not in r["text"]]))
+write(p2.mc + "/prompts/machine-runs/pc-2026-01.jsonl", "half a line\n" + lines(*[r for r in saved if "garden" in r["text"]]))
+p2.ask("r1", ["claude-code:" + C1], [i for t, i in ids.items() if "zebra" in t])
+p2.run()
+check(p2.why("r1") == "not-supported" and os.path.exists(p2.home + "/.claude/projects/other/%s.jsonl" % C3),
+      "a copy with messages that were moved to prompts/machine-runs is another conversation as well", p2.said)
+write(p.mc + "/prompts/archive/pc-2026-01.jsonl", lines(*saved))
 p.ask("r1", ["claude-code:" + C1], [i for t, i in ids.items() if "zebra" in t])
 p.run()
 check(p.why("r1") == "not-supported" and os.path.exists(c + "/projects/other/%s.jsonl" % C3) and not os.path.exists(c + "/projects/proj/%s.jsonl" % C1),
@@ -300,12 +322,41 @@ p.ask("words", [], [old, arc.short_id("claude-code", "Tell me about the quiet ha
 p.run()
 check(p.why("words") == "not-supported" and left(c, *STAYS), "an id that is only made of the words (before 2.0.13) is not enough to remove a log")
 write(p.mc + "/prompts/archive/pc-2026-01.jsonl", lines({"id": old, "at": arc.utc19(iso(OLD)), "tool": "claude-code", "text": "x"}))
-p.ask("words", [], [old, arc.short_id("claude-code", "Tell me about the quiet harbour, part 1")], tools=["claude-code"])
+p.ask("words2", [], [old, arc.short_id("claude-code", "Tell me about the quiet harbour, part 1")], tools=["claude-code"])
 p.run()
-check(p.why("words") == "not-supported" and left(c, *STAYS), "also when the archive still has it under that id")
+check(p.why("words2") == "not-supported" and left(c, *STAYS), "also when the archive still has it under that id")
 p.ask("times", [], [old], times={old: [arc.utc19(iso(OLD))]}, tools=["claude-code"])
 p.run()
 check(p.why("times") == "done" and not left(c, *STAYS), "with the time of the message it is", p.said)
+
+YES = arc.short_id("claude-code", "yes")
+first, second = iso(OLD), iso(OLD + 500)
+for what, more, mine, others, why in (
+        ("with its time it is the one that was asked for", {"times": {YES: [arc.utc19(first)]}}, False, True, "done"),
+        ("without a time both stay, and it waits", {}, True, True, "not-supported"),
+        ("one on a day that was not asked for is none of them", {"days": ["2020-01-01", "2020-01-02"]}, True, True, "done")):
+    p = Place()
+    for sid, at in ((C1, first), (C2, second)):
+        write(p.home + "/.claude/projects/proj/%s.jsonl" % sid, lines({"type": "user", "sessionId": sid, "timestamp": at, "message": {"role": "user", "content": "yes"}}))
+        os.utime(p.home + "/.claude/projects/proj/%s.jsonl" % sid, (NOW - HOUR, NOW - HOUR))
+    write(p.mc + "/prompts/archive/pc-2026-01.jsonl", lines(*[{"id": YES, "at": arc.utc19(at), "tool": "claude-code", "text": "yes"} for at in (first, second)]))
+    p.ask("yes", [], [YES], **dict({"tools": ["claude-code"]}, **more))
+    p.run()
+    there = [os.path.exists(p.home + "/.claude/projects/proj/%s.jsonl" % sid) for sid in (C1, C2)]
+    check(there == [mine, others] and p.why("yes") == why, 'two chats that both say "yes" have one id from before 2.0.13: ' + what, [there, p.done()])
+
+# What cannot be done is not searched for anew every hour, and is when something changed.
+p = Place()
+c = claude(p)
+write(p.mc + "/prompts/archive/pc-2026-01.jsonl", lines(*saved))
+p.ask("part", [], [ids["Tell me about the zebra lantern, part 0"]])
+p.run()
+os.remove(p.mc + "/prompts/archive/pc-2026-01.jsonl")
+p.run()
+same_day = p.why("part")
+p.ask("rest", [], [ids["Tell me about the zebra lantern, part 1"]])
+p.run()
+check(same_day == "not-supported" and p.why("part") == p.why("rest") == "done" and not left(c, *GONE), "a request that waits for another one is looked at again when that one comes", [same_day, p.done()] + left(c, *GONE))
 
 # 7. Ids that are none, lists that are damaged, requests from a later version.
 p = Place()
@@ -496,7 +547,10 @@ def hermes(p, home=None, chats=((H1, "zebra lantern", 0), (H2, "quiet harbour", 
     con.execute("INSERT INTO messages_fts(messages_fts) VALUES ('rebuild')")
     con.execute("INSERT INTO messages_fts_words(messages_fts_words) VALUES ('rebuild')")
     con.executemany("INSERT INTO async_delegations VALUES (?, ?, ?, ?)", [("a", H1, H1, "zebra"), ("b", H2, H2, "harbour")])
-    con.executemany("INSERT INTO delivery_obligations VALUES (?, 'tg', ?, ?)", [("a", "the zebra was sent", OLD + 30), ("b", "sent the day before", OLD - 86400)])
+    # Both are chats with one person, so what was sent is filed under the same name. The first was sent when an answer of
+    # the other chat is nearer, and has the words of this one.
+    con.executemany("INSERT INTO delivery_obligations VALUES (?, 'tg', ?, ?)", [
+        ("a", " the zebra lantern again, number 2.\n", OLD + 26.5), ("b", "sent the day before", OLD - 86400), ("c", "sent of the harbour", OLD + 26.5)])
     con.commit()
     con.close()
     for sid, words in ((H1, "zebra lantern"), (H2, "quiet harbour")):
@@ -523,12 +577,46 @@ check([t for t in was if "harbour" in t[1]] == p.turns("hermes") != [] and rows 
 con = sqlite3.connect(main + "/state.db")
 con.execute("INSERT INTO messages_fts(messages_fts) VALUES ('integrity-check')")
 check(con.execute("SELECT count(*) FROM messages_fts WHERE messages_fts MATCH 'harbour'").fetchone()[0] == 80 and con.execute("PRAGMA integrity_check").fetchone()[0] == "ok"
-      and con.execute("SELECT hash FROM system_prompts").fetchall() == [("h0",)] and con.execute("SELECT obligation_id FROM delivery_obligations").fetchall() == [("b",)],
+      and con.execute("SELECT hash FROM system_prompts").fetchall() == [("h0",)] and con.execute("SELECT obligation_id FROM delivery_obligations").fetchall() == [("b",), ("c",)],
       "Hermes: its search still finds the other chat, and the database is whole")
 con.close()
 now = read(main + "/logs/agent.log")
 check(len(now) == len(log) and now.split(b"\n")[2] == log.split(b"\n")[2] and read(main + "/.hermes_history").count(b"# ") == 1,
       "Hermes: its log lost the entries of that chat in place, and the list of what was typed its line")
+
+# A person who begins a new conversation a few minutes later: the answer that was sent there is not of the one before.
+p = Place()
+home = hermes(p, n=3)
+con = sqlite3.connect(home + "/state.db")
+con.execute("UPDATE messages SET timestamp = timestamp + 300 WHERE session_id = ?", (H2,))
+con.execute("UPDATE sessions SET started_at = started_at + 300 WHERE id = ?", (H2,))
+con.execute("INSERT INTO delivery_obligations VALUES ('d', 'tg', 'in other words', ?)", (OLD + 307,))
+con.commit()
+con.close()
+p.ask("r1", ["hermes:" + H1])
+p.run()
+con = sqlite3.connect(home + "/state.db")
+check(p.why("r1") == "done" and ("d",) in con.execute("SELECT obligation_id FROM delivery_obligations").fetchall() and not left(home, *GONE),
+      "Hermes: what was sent in the next conversation with the same person stays", p.said)
+con.close()
+
+# A database that has no -wal file, as Codex' settings: nothing in it says whether somebody has it open.
+p = Place()
+home = hermes(p)
+con = sqlite3.connect(home + "/state.db")
+con.execute("PRAGMA journal_mode = DELETE")
+con.close()
+con = sqlite3.connect(home + "/state.db")
+con.execute("SELECT count(*) FROM messages").fetchone()
+p.ask("r1", ["hermes:" + H1])
+p.run()
+waits = json.loads(read(p.home + "/.godspeed/forget-program-copies.json").decode())["vacuum"]
+check(p.why("r1") == "done" and len(waits) == 1 and con.execute("SELECT count(*), max(session_id) FROM messages").fetchone() == (80, H2),
+      "a database without a -wal file is not written anew while a program has it open", waits)
+con.close()
+p.run()
+check(not left(home, *GONE) and not glob.glob(home + "/state.db-*") and not json.loads(read(p.home + "/.godspeed/forget-program-copies.json").decode())["vacuum"],
+      "and when nobody has, no scrap is left, and no file beside it", left(home, *GONE))
 
 # A database another program has open, one it is writing to, a reset, a summary and a branch.
 p = Place()
@@ -565,6 +653,27 @@ con = sqlite3.connect(home + "/state.db")
 check(p.why("r1") == "done" and not left(home, *GONE) and con.execute("SELECT id, parent_session_id FROM sessions ORDER BY id").fetchall() == [(H2, None), (H4, None)],
       "Hermes: what goes on after a summary is the same chat, a new day is another one", p.said)
 con.close()
+
+p = Place()
+home = hermes(p, chats=((H1, "garden fence", 0), (H2, "quiet harbour", 0), (H3, "zebra stripes", 0)), n=3)
+con = sqlite3.connect(home + "/state.db")
+con.executescript("DELETE FROM messages WHERE session_id = '%s'; DELETE FROM sessions WHERE id = '%s'; DELETE FROM delivery_obligations;" % (H1, H1))
+con.close()
+p.ask("r1", ["hermes:" + H1], sorted({arc.short_id("hermes", text, arc.utc19(at)) for at, text, _a in p.turns("hermes") if "zebra" in text}), tools=["hermes"])
+p.run()
+con = sqlite3.connect(home + "/state.db")
+check(p.why("r1") == "done" and con.execute("SELECT id FROM sessions").fetchall() == [(H2,)],
+      "Hermes: when its own delete took the first part and the link to it, the saved rows still say what went on after it", p.said)
+con.close()
+
+p = Place()
+home = hermes(p, n=3)
+os.makedirs(home + "/profiles")
+p.ask("r1", ["hermes:" + H1])
+got = subprocess.run([PYTHON, "-c", "import os, runpy, sys\nreal = os.listdir\ndef listdir(path='.'):\n    if os.path.basename(str(path)) == 'profiles': raise PermissionError(13, 'no')\n"
+                      "    return real(path)\nos.listdir = listdir\nsys.argv = sys.argv[1:]\nrunpy.run_path(sys.argv[0], run_name='__main__')", TOOL, "--godspeed", p.mc, "--machine", "pc"],
+                     env=p.env(), stdout=subprocess.PIPE, stderr=subprocess.STDOUT, universal_newlines=True)
+check(p.why("r1") == "locked" and left(home, *GONE), "a folder of profiles that cannot be opened can hold the chat, so the request waits", got.stdout)
 
 p = Place()
 home = hermes(p)
@@ -668,6 +777,7 @@ git("config", "user.email", "t@example.invalid")
 p.ask("r1", ["claude-code:" + C1])
 p.ask("r2", ["claude-code:" + C2])
 os.utime(p.home + "/.claude/projects/proj/%s.jsonl" % C2, (NOW - 60, NOW - 60))
+write(p.home + "/.claude/projects/proj/%s.jsonl" % C3, claude_log(C3, "garden fence", OLD))
 write(p.mc + "/mine.txt", "the person is in the middle of this")
 git("add", "prompts")
 git("commit", "-qm", "start")
@@ -676,7 +786,7 @@ got = subprocess.run([os.environ.get("GODSPEED_NODE") or "node", HERE + "/prompt
 saved = json.loads(git("show", "HEAD:prompts/forgotten/done/pc.json") or "{}") if "done/pc.json" in git("ls-files") else {}
 check(got.returncode == 0 and saved.get("done") == ["r1"] and saved.get("waiting") == [{"id": "r2", "why": "in-use"}], "the hourly harvest starts it and saves what it says", got.stdout + git("status", "--short"))
 archive = "".join(read(f).decode() for f in glob.glob(p.mc + "/prompts/archive/*.jsonl"))
-check("zebra" not in archive and "harbour" in archive and "mine.txt" in git("status", "--short"), "it runs before the chats are saved, and nothing else of the folder is saved with it", archive)
+check("zebra" not in archive and "garden" in archive and "mine.txt" in git("status", "--short"), "it runs before the chats are saved, and nothing else of the folder is saved with it", archive)
 shutil.copytree(HERE, p.root + "/bin", ignore=shutil.ignore_patterns("test-*", "node_modules"))
 write(p.root + "/bin/forget-program-copies", "import sys\nsys.exit('broken')\n")
 got = subprocess.run([os.environ.get("GODSPEED_NODE") or "node", p.root + "/bin/prompt-harvest.js", "--no-push", "--verbose"], cwd=p.mc,

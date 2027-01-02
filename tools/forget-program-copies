@@ -33,6 +33,7 @@ it, it stops with exit code 3 before it changes anything. tools/test-guard.* set
 Usage: forget-program-copies --godspeed DIR [--machine NAME]
 """
 
+import glob
 import importlib.machinery
 import importlib.util
 import json
@@ -52,7 +53,6 @@ VACUUM_MAX = 200 * 2**20  # a larger database is not written anew: its program c
 WATCH_DAYS = 30
 WHYS = ("not-supported", "failed", "locked", "in-use")  # the one that takes longest to clear is the one told
 PLAIN = re.compile(r"[A-Za-z0-9_-]+\Z")
-SQLITE = b"SQLite format 3\0"
 arc = None  # mc-prompt-archive beside this file, loaded when there is something to do
 
 
@@ -427,6 +427,25 @@ def word_indexes(con):
     return con.execute("SELECT name, sql FROM sqlite_master WHERE type = 'table' AND sql LIKE 'CREATE VIRTUAL TABLE%USING fts%'").fetchall()
 
 
+def sent(con, ids):
+    """[rowid] of what Hermes sent to a messenger in these conversations. It keeps that for a week, filed under the
+    messenger's chat, which every conversation with that person has. Each was written right after the answer it
+    holds, so it is of the conversation with the nearest answer: with these words if there is one."""
+    if not {"session_key", "content", "created_at"} <= set(columns(con, "delivery_obligations")) or "session_key" not in columns(con, "sessions"):
+        return []
+    out = []
+    for row, key, text, at in con.execute(
+            "SELECT rowid, session_key, content, created_at FROM delivery_obligations WHERE session_key IN (SELECT session_key FROM sessions WHERE %s) "
+            "AND created_at BETWEEN (SELECT min(timestamp) - 600 FROM messages WHERE %s) AND (SELECT max(timestamp) + 600 FROM messages WHERE %s)"
+            % (where("id", ids), where("session_id", ids), where("session_id", ids)), ids * 3).fetchall():
+        near = con.execute("SELECT m.session_id FROM sessions s JOIN messages m ON m.session_id = s.id WHERE s.session_key = ? AND m.role = 'assistant' "
+                           "AND m.timestamp BETWEEN ? AND ? ORDER BY instr(coalesce(m.content, ''), ?) > 0 DESC, abs(m.timestamp - ?) LIMIT 1",
+                           (key, at - 600, at + 600, (text or "").strip(), at)).fetchone()
+        if near and near[0] in ids:
+            out.append((row,))
+    return out
+
+
 def delete_rows(con, ids):
     parts = owned(con)
     main = [t for t, _c, how in parts if t in MAIN and how == "row"]
@@ -438,11 +457,8 @@ def delete_rows(con, ids):
     prompts = []
     if "system_prompt_hash" in columns(con, "sessions"):
         prompts = con.execute("SELECT DISTINCT system_prompt_hash FROM sessions WHERE " + mine, ids).fetchall()
-    if {"session_key", "created_at"} <= set(columns(con, "delivery_obligations")) and {"session_key", "started_at"} <= set(columns(con, "sessions")):
-        # Hermes keeps what it sent to a messenger for a week, filed under the messenger's chat.
-        con.execute("DELETE FROM delivery_obligations WHERE EXISTS (SELECT 1 FROM sessions s WHERE s.%s AND "
-                    "s.session_key = delivery_obligations.session_key AND delivery_obligations.created_at BETWEEN s.started_at AND "
-                    "(SELECT max(m.timestamp) + 600 FROM messages m WHERE m.session_id = s.id))" % mine, ids)
+    for row in sent(con, ids):
+        con.execute("DELETE FROM delivery_obligations WHERE rowid = ?", row)
     for table, column, how in parts:
         if how == "before":
             con.execute("UPDATE %s SET %s = NULL WHERE %s" % (quoted(table), quoted(column), where(column, ids)), ids)
@@ -478,16 +494,52 @@ def zeros(con, pages):
         con.execute("INSERT INTO godspeed_zeros VALUES (zeroblob(?))", (max(size // 2, min(pages - at, 20000) * (size - 4) - 2000),))
 
 
+def open_elsewhere(path):
+    """Whether another program has this file open. The system is asked, and where it cannot say it, one has."""
+    if os.name == "nt":
+        import ctypes
+        kernel = ctypes.windll.kernel32
+        kernel.CreateFileW.restype = ctypes.c_void_p
+        handle = kernel.CreateFileW(path, 0x80000000, 0, None, 3, 0, None)  # to read, with nobody else
+        if handle in (None, ctypes.c_void_p(-1).value):
+            return True
+        kernel.CloseHandle(ctypes.c_void_p(handle))
+        return False
+    if not os.path.isdir("/proc/self/fd"):  # a Mac
+        try:
+            return bool(subprocess.run(["lsof", "-t", "--", path], stdout=subprocess.PIPE, stderr=subprocess.DEVNULL).stdout.strip())
+        except OSError:
+            return True
+    this = os.stat(path)
+    for process in os.listdir("/proc"):
+        folder = "/proc/%s/fd" % process
+        try:
+            for name in os.listdir(folder) if process.isdigit() else ():
+                try:
+                    if os.path.samestat(os.stat(os.path.join(folder, name)), this):
+                        return True
+                except OSError:
+                    continue
+        except OSError:
+            continue  # it has ended, or it is somebody else's and so are its files
+    return False
+
+
 def alone(path, root):
-    """A connection that has the database to itself, or None when another program has it open. Only a database
-    with a -wal file can tell, and all four programs' are."""
+    """A connection that has the database to itself until it is closed, or None when another program has it open. A
+    database with a -wal file can tell that itself. For one without (Codex' settings) the system is asked."""
+    with open(path, "rb") as fh:
+        plain = fh.read(19)[18:] != b"\2"
+    if plain and open_elsewhere(path):
+        return None
     con = writing(path, root, 0)
     try:
-        if con.execute("PRAGMA journal_mode").fetchone()[0] == "wal":
-            con.execute("PRAGMA locking_mode = EXCLUSIVE").fetchall()
-            con.execute("BEGIN IMMEDIATE")
-            con.execute("COMMIT")
-            return con
+        con.execute("PRAGMA locking_mode = EXCLUSIVE").fetchall()
+        con.execute("BEGIN EXCLUSIVE")
+        con.execute("COMMIT")
+        if plain:  # or what was there before would stay in the -journal file
+            con.execute("PRAGMA journal_mode = TRUNCATE").fetchall()
+        return con
     except sqlite3.OperationalError as e:
         if not re.search("locked|busy", str(e)):
             con.close()
@@ -502,7 +554,7 @@ def wal_round(wal):
 
 
 def wipe(path, root):
-    """Takes what deleted rows left behind. Returns False when scraps can be left that only VACUUM takes."""
+    """Takes what deleted rows left behind. Returns False when scraps can be left that VACUUM takes another time."""
     con = alone(path, root)
     sole = con is not None
     con = con or writing(path, root)
@@ -540,11 +592,14 @@ def wipe(path, root):
         else:
             if shared:
                 raise Waiting("locked")  # somebody is still reading what was there before
+        if con.execute("PRAGMA journal_mode").fetchone()[0] == "truncate":  # the empty -journal file goes, too
+            con.execute("PRAGMA locking_mode = NORMAL").fetchall()
+            con.execute("PRAGMA journal_mode = DELETE").fetchall()
     finally:
         con.close()
     if sole and os.path.exists(wal) and os.path.getsize(wal):
         raise Waiting("locked")
-    return not (shared and small)
+    return sole or not small
 
 
 def remains(path, ids):
@@ -757,13 +812,18 @@ class ClaudeCode(Program):
             return not row.get("sessionId") and same_words(typed, row.get("display"), (row.get("timestamp") or 0) / 1000.0)
         try:
             with open(os.path.join(self.root, "history.jsonl"), "rb") as fh:
-                for line in fh:
-                    found = re.findall(rb'"contentHash"\s*:\s*"([A-Za-z0-9]+)"', line)
-                    if found:
-                        row = json.loads(line.decode("utf-8", "replace"))
-                        (pastes if row.get("sessionId") in ids or old_line(row) else kept).update(found)
-        except (OSError, ValueError, AttributeError):
-            pass  # a list that cannot be read has no line of theirs that could be taken out either
+                typed_lines = [line for line in fh if b"contentHash" in line]
+        except FileNotFoundError:
+            typed_lines = []
+        except OSError as e:
+            raise refused(e)
+        for line in typed_lines:
+            try:
+                row = json.loads(line.decode("utf-8", "replace"))
+            except ValueError:
+                row = None  # it stays in the list, and so does what was pasted there
+            mine = isinstance(row, dict) and (row.get("sessionId") in ids or old_line(row))
+            (pastes if mine else kept).update(re.findall(rb'"contentHash"\s*:\s*"([A-Za-z0-9]+)"', line))
         for name in pastes - kept:
             paste = os.path.join(self.root, "paste-cache", name.decode() + ".txt")
             n += os.path.isfile(paste) and remove_path(paste, self.root)
@@ -843,12 +903,15 @@ class Codex(Program):
                    if ".codex-global-state.json" in name)
 
     def remove(self, ids):
-        n, pastes, folder = 0, set(), os.path.join(self.root, "attachments")
+        n, folder = 0, os.path.join(self.root, "attachments")
         there = set(listed(folder))
-        for sid in ids:
-            for path in self.logs()[sid].files if sid in self.logs() and there else ():
-                for line in arc.session_lines(path) if os.path.exists(path) else ():
-                    pastes.update(p.decode() for p in re.findall(rb"attachments[\\/]+([A-Za-z0-9-]{8,})[\\/]", line) if p.decode() in there)
+
+        def pasted(sids):
+            return there & {name.decode() for sid in sids if sid in self.logs() and there for path in self.logs()[sid].files if os.path.exists(path)
+                            for line in arc.session_lines(path) for name in re.findall(rb"attachments[\\/]+([A-Za-z0-9-]{8,})[\\/]", line)}
+        pastes = pasted(ids)
+        if pastes:  # a copy of the chat that stays has the same ones
+            pastes -= pasted(set().union(*(family(self.logs(), sid) for sid in ids)) - ids)
         if pastes:
             n += sum(remove_path(os.path.join(folder, p), self.root) for p in pastes)
             n += clean_json_file(os.path.join(folder, "pasted-text-attachments.json"), self.root, pastes, paths=True)
@@ -874,10 +937,14 @@ class Hermes(Program):
 
     def __init__(self, ctx):
         Program.__init__(self, ctx)
-        self.homes, self.roots = arc.hermes_homes(ctx.godspeed), []
+        self.homes, self.roots, self.closed = arc.hermes_homes(ctx.godspeed), [], None
         for home in self.homes:
             places = [os.path.join(home, "profiles"), os.path.join(home, "profiles", ".deleted")]
-            for root in [home] + [os.path.join(place, name) for place in places for name in listed(place) if name != ".deleted"]:
+            try:
+                names = [os.path.join(place, name) for place in places for name in listed(place) if name != ".deleted"]
+            except Waiting as e:
+                names, self.closed = [], e
+            for root in [home] + names:
                 if os.path.isdir(root) and not any(os.path.realpath(root) == os.path.realpath(r) for r in self.roots):
                     self.roots.append(root)
 
@@ -894,6 +961,8 @@ class Hermes(Program):
                     con.close()
 
     def read(self):
+        if self.closed:  # nobody knows what is in there
+            raise self.closed
         logs = {}
         for _db, con in self._each():
             has = columns(con, "sessions")
@@ -1188,7 +1257,8 @@ class Work(object):
 
     WHAT IT REMEMBERS (~/.godspeed/forget-program-copies.json, ids and database files, never words): `found`, the
     sessions of each request, because a log that is removed can no longer say that a database still waits for it;
-    `looked`, where the logs were searched for rows already; `wipe`, databases rows were deleted in and that are
+    `looked`, where the logs were searched for rows already (true), or the day and the number of requests when that
+    found a log that cannot be removed, because it is looked at again only when one of them changed; `wipe`, databases rows were deleted in and that are
     not wiped yet; `vacuum`, those to be written anew when nobody has them open; `watch`, sessions of Codex its
     desktop app can write back into its settings until it is started again."""
 
@@ -1199,6 +1269,7 @@ class Work(object):
         self.state = {k: v if isinstance(v, dict) else {} for k, v in
                       ((k, (was if isinstance(was, dict) else {}).get(k)) for k in ("found", "looked", "wipe", "vacuum", "watch"))}
         self._rows, self.wiped = None, set()  # the last: databases that were wiped in this run
+        self.now = "%s, %d requests" % (day(time.time()), sum(n.endswith(".json") for n in listed(os.path.join(godspeed, "prompts", "forgotten"))))
 
     def save(self):
         write_json(self.path, self.state)
@@ -1213,26 +1284,36 @@ class Work(object):
             self.save()
 
     def rows(self):
-        """{(row id, time): its chat or None} of everything the archive still holds."""
+        """{(row id, time): its chat or None} of everything that is saved: in prompts/archive, and in
+        prompts/machine-runs, where messages that look like a program's were moved."""
         if self._rows is None:
-            self._rows = {(r.get("id"), str(r.get("at") or "")[:19]): r.get("chat") for r in arc.all_rows(self.godspeed) if isinstance(r, dict)}
+            def moved():
+                for path in glob.glob(os.path.join(glob.escape(arc.machine_runs_dir(self.godspeed)), "*.jsonl")):
+                    with open(path, "rb") as fh:
+                        for line in fh:
+                            try:
+                                yield json.loads(line.decode("utf-8", "replace"))
+                            except ValueError:
+                                continue
+            self._rows = {(r.get("id"), str(r.get("at") or "")[:19]): r.get("chat")
+                          for rows in (moved(), arc.all_rows(self.godspeed)) for r in rows if isinstance(r, dict)}
         return self._rows
 
     def asked(self, turn, ask):
         """What a request says of a message: "asked", "other" (the archive holds it, and nobody asked to forget it),
         "maybe" or None. An id from before 2.0.13 is made of the words alone, and every "yes" has the same. So it
-        counts with the time it was said (`times`), and without one it is a maybe."""
+        counts with the time it was said (`times`), and without one it is a maybe on the days of the request."""
         rows, asked, said = self.rows(), ask["rows"], None
         for tool in ("hermes", "telegram") if turn["tool"] == "hermes" and "telegram" in ask["tools"] else (turn["tool"],):
             turn = dict(turn, tool=tool)
             (new, at), there = arc.row_key(turn, ()), arc.row_key(turn, rows)
             old = {arc.short_id(tool, words) for words in (turn["raw"], turn["text"]) if words} & asked
-            times = [t for o in old for t in ask["times"].get(o, ())]
+            times = [t[:19] for o in old for t in ask["times"].get(o, ())]
             if new in asked or at in times or turn["at"][:19] in times or there in rows and rows[there] in ask["chats"]:
                 return "asked"
             if there in rows and (times or there[0] not in old):
                 said = "other"
-            elif old and not times:
+            elif old and not times and (not ask["days"] or ask["days"][0][:10] <= at[:10] <= ask["days"][-1][:10]):
                 said = said or "maybe"
         return said
 
@@ -1266,7 +1347,10 @@ def forget(ask, program, ids, work):
     def says(sid):
         return [work.asked(t, ask) for t in program.turns(sid) if t["text"]]
     tools = {program.tool, "telegram"} if program.tool == "hermes" else {program.tool}
-    if ask["rows"] and mark not in work.state["looked"] and (not ask["tools"] or tools & set(ask["tools"])):
+    looked = work.state["looked"].get(mark)
+    if looked == work.now:
+        whys.add("not-supported")
+    elif ask["rows"] and looked is not True and (not ask["tools"] or tools & set(ask["tools"])):
         unclear = False
         known = set().union(*(family(logs, sid) for sid in found)) if found else set()
         days = [d[:10] for d in ask["days"]] or ["0000", "9999"]
@@ -1280,12 +1364,11 @@ def forget(ask, program, ids, work):
                 said = ["maybe"]
             if "asked" in said and "other" not in said:
                 found.add(sid)
-            elif "asked" in said or not ids and said and set(said) == {"maybe"}:
+            elif "asked" in said or not ids and "maybe" in said and "other" not in said:
                 unclear = True  # only a part of it was asked for, or another chat with the same words is meant
         if unclear:
             whys.add("not-supported")
-        else:
-            work.state["looked"][mark] = True
+        work.state["looked"][mark] = work.now if unclear else True
     if not found:
         return whys
     work.note("found", mark, sorted(found))
@@ -1308,11 +1391,13 @@ def forget(ask, program, ids, work):
                 raise Waiting("in-use")
             work.note("found", mark, sorted(set(work.state["found"][mark]) | go))
             program.was_here = not go <= set(logs) and work.machine in ask["machines"]
-            if program.remove(go) and program.remove(go):
-                raise Waiting("in-use")  # it is still writing about it
+            try:
+                if program.remove(go) and program.remove(go):
+                    raise Waiting("in-use")  # it is still writing about it
+            finally:
+                program.look_again()
         except Waiting as e:
             whys.add(e.why)
-        program.look_again()
     return whys
 
 
