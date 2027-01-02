@@ -36,6 +36,7 @@ say() { node -e '
 # forget <json>: writes a request the way the notebook does.
 forget() { node -e 'const f = require(process.argv[1]); console.log(f.writeForgotten(process.argv[2], JSON.parse(process.argv[3])).id)' "$HERE/forgotten-chats.cjs" "$M" "$1"; }
 # field <name> <words>: a field of the row that holds these words.
+OURS=""
 field() { node -e 'const rows = require("fs").readFileSync(0, "utf8").split("\n").filter(Boolean).map((l) => JSON.parse(l)); const r = rows.find((r) => JSON.stringify(r).includes(process.argv[2])); console.log(r ? String(r[process.argv[1]]) : "no such row")' "$1" "$2" < <(rows); }
 same() { [ "$1" = "$2" ]; }
 
@@ -101,6 +102,29 @@ rm -f "$H/.godspeed/prompt-archive-read.json"; NAMES archive > /dev/null
   && ok "2 rows from before get it where the log is still there, and only there" || bad "2 older rows" "$(rows)"
 B="$(rows)"; NAMES archive > /dev/null; NAMES backfill > /dev/null
 same "$B" "$(rows)" && ok "2b once: the next runs change nothing" || bad "2b the next run changed something" "$(diff <(echo "$B") <(rows))"
+
+
+# Another computer has the chat this one was resumed from, and called it after its own file.
+world twonames
+say mmmm-2 2026-12-01T08:00:00.101Z "plan the garden wall" "Forty stones will do."
+say mmmm-2 2026-12-01T09:00:00.101Z "and now a hedge" "Yew."
+say yyyy-8 2026-12-01T09:30:00.100Z "about soup" "Leek."; say yyyy-8 2026-12-01T10:00:00.100Z "yes" "Soup it is."
+say xxxx-9 2026-12-01T09:40:00.100Z "about bread" "Rye."; say xxxx-9 2026-12-01T10:00:00.700Z "yes" "Bread it is."
+arc archive > /dev/null
+same "$(field chat "about soup")" claude-code:yyyy-8 && same "$(field chat "about bread")" claude-code:xxxx-9 && ok "2c the same word in two chats within one second makes them no copies" || bad "2c two chats became one" "$(rows)"
+WALL="$(rows | grep "garden wall")"
+for other in aaaa-1 zzzz-3; do
+  printf '%s\n' "$WALL" "$(echo "$WALL" | sed 's/"id": "[^"]*"/"id": "00000000000000aa"/; s/08:00:00/08:30:00/; s/garden wall/garden path/')" | sed "s/mmmm-2/$other/" > "$M/prompts/archive/otherbox-2026-12.jsonl"
+  echo '{"id": "00000000000000bb", "at": "2026-12-01T08:31:00", "machine": "otherbox", "tool": "claude-code", "project": "p", "text": "a strange row", "chat": ["claude-code:aaaa-1"]}' >> "$M/prompts/archive/otherbox-2026-12.jsonl"
+  rm -f "$H/.godspeed/prompt-archive-read.json"; arc archive > "$W/two.out"; B="$(rows)"; arc archive > /dev/null
+  NAME="$(field chat "garden path")"
+  same "$NAME" "$(printf '%s\n' "claude-code:$other" "$OURS" claude-code:mmmm-2 | grep . | sort | head -1)" && same "$(field chat "now a hedge")" "$NAME" && [ "$(rows | grep "garden wall" | grep -c "\"$NAME\"")" = 2 ] && same "$B" "$(rows)" \
+    && ok "2d one chat that two computers called differently gets one name in the files of both ($other)" || bad "2d two names ($other)" "$(rows) $(cat "$W/two.out")"
+  OURS="$NAME"
+done
+same "$(field chat "about soup")$(field chat "about bread")" claude-code:yyyy-8claude-code:xxxx-9 && rows | grep -q '"chat": \["claude-code:aaaa-1"\]' && ok "2e other chats keep theirs, and a row with a strange chat stops nothing" || bad "2e" "$(rows)"
+forget "{\"chats\":[\"$NAME\"]}" > /dev/null; arc archive > /dev/null
+! rows | grep -q "garden\|hedge" && rows | grep -q soup && rows | grep -q bread && ok "2f and forgetting it takes the rows of both" || bad "2f a part of it stayed" "$(rows)"
 
 echo "== a forgotten chat goes and stays away"
 world one

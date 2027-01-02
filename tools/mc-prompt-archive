@@ -1427,7 +1427,7 @@ class Reading(object):
 
     def __init__(self, stored, before):
         self.stored, self.before = stored, before
-        self.turns, self.files, self.unread, self.late = [], {}, [], set()
+        self.turns, self.files, self.unread, self.late, self.renamed = [], {}, [], set(), {}
 
     def missed(self, path, name, why):
         print("  NOTE: could not read %s (%s), so what was said there is NOT being archived." % (name, why))
@@ -1482,12 +1482,17 @@ class Reading(object):
 
         ONE CONVERSATION CAN BE IN SEVERAL FILES: it was branched, resumed into a new file, or went on after a
         summary. They are one chat when the app says so, or when both hold the same message, its words and its
-        time to the last digit, as only a copy does. It is called after what its rows are called already, or
-        else after the first of them.
+        time to the last digit, as only a copy does. A saved row has the time to the second only. So the name it
+        has counts when that chat's own file is not here, and the row is the beginning, which a copy always shares:
+        the same "yes" in two chats within one second makes them no copies.
+
+        A chat is called after what its rows are called already, or else after the first of its files. Two
+        computers that each have one of the files call it differently; the name that sorts first is taken, so all
+        come to the same, and `renamed` has the others.
 
         A file that is not read again (Reading.file) still says which chat it is, so what is remembered of it
         holds that, and a print of the messages it has."""
-        talks, kin, prints, names, seen = {}, {}, {}, {}, set()
+        talks, kin, prints, names, begins, seen = {}, {}, {}, {}, {}, set()
 
         def top(one):
             while kin.setdefault(one, one) != one:
@@ -1513,41 +1518,49 @@ class Reading(object):
                     self.files[t["file"]].append(talk)
                     before = self.before.get(t["file"]) or ()
                     if len(before) > 3 and before[3].get("chat"):
-                        names.setdefault(before[3]["chat"], set()).add(me)
+                        one_chat(me, before[3]["chat"])
             if t["text"] and "." in t["at"]:
                 talk["said"].append(short_id(talk["tool"], t["text"], t["at"]))
             there = self.stored.chat.get(row_key(t, self.stored)) if t["text"] else None
+            for name in there or ():
+                names.setdefault(name, set()).add(me)
+                if not talk.get("begun"):
+                    begins.setdefault(name, set()).add(me)
             if there:
-                names.setdefault(there, set()).add(me)
+                talk["begun"] = True
         for was in self.files.values():
             about = was[3] if len(was) > 3 else None
             if about and about.get("me") and "chat" in about:
-                one_chat(about["me"], about["me"])
-                names.setdefault(about["chat"], set()).add(about["me"])
+                one_chat(about["me"], about["chat"])
                 prints.update(dict.fromkeys(about["said"], about["me"]))
         for me, mine in talks.items():
             for talk in mine:
                 for said in talk["said"]:
                     one_chat(me, prints.setdefault(said, me))
+        for name in sorted(begins):
+            if name not in kin:
+                for me in begins[name]:
+                    one_chat(me, name)
         begun = {"%s:%s" % (talk["tool"], talk["from"]) for mine in talks.values() for talk in mine if talk["from"]}
         from_others = {me for me, mine in talks.items() if any(talk["from"] for talk in mine)}
         family, called = {}, {}
         for one in kin:
             family.setdefault(top(one), []).append(one)
         for name, mine in names.items():
-            for me in mine:
-                called.setdefault(top(me), set()).add(name)
+            if name in kin and top(name) in map(top, mine):
+                called.setdefault(top(name), set()).add(name)
+        # What is left of the archive under a chat's name shows that the chat itself is not to be forgotten.
+        still_there, forget = set().union(*self.stored.chat.values()), set()
+        asked = {top(one) for one in kin if one in gone.chats}
         for it, members in family.items():
             firsts = sorted(m for m in members if m in begun and m not in from_others) or sorted(m for m in members if m not in from_others) or sorted(members)
             there = called.get(it) or ()
-            called[it] = firsts[0] if not there or firsts[0] in there else sorted(there)[0]
-        # What is left of the archive under a chat's name shows that the chat itself is not to be forgotten.
-        still_there, forget = set(self.stored.chat.values()), set()
+            called[it] = sorted(there)[0] if there else firsts[0]
+            self.renamed.update((name, called[it]) for name in there if name != called[it])
         for me, mine in talks.items():
-            name = called[top(me)]
             for talk in mine:
-                talk["chat"] = name
-                if name in gone.chats or me in gone.chats:
+                talk["chat"] = called[top(me)]
+                if top(me) in asked:
                     forget.add(id(talk))
         for t in self.turns:
             t["chat"] = t["talk"].get("chat")
@@ -1663,10 +1676,11 @@ MOVED = "machine-runs"  # stands where a row's time does, for a row that was mov
 
 
 class Stored(dict):
-    """{(id, time): length of the answer} of every row there is, and in `chat` {(id, time): name of its chat}."""
+    """{(id, time): length of the answer} of every row there is. `chat`: {(id, time): names of its chat}, more than
+    one when two computers saved the message and called the chat differently. `nameless`: those of rows without."""
     def __init__(self):
         super(Stored, self).__init__()
-        self.chat = {}
+        self.chat, self.nameless = {}, set()
 
 
 def load_stored(godspeed):
@@ -1675,8 +1689,10 @@ def load_stored(godspeed):
     for r in all_rows(godspeed):
         key = (r.get("id"), (r.get("at") or "")[:19])
         stored[key] = len(r.get("answer") or "")
-        if r.get("chat"):
-            stored.chat[key] = r["chat"]
+        if isinstance(r.get("chat"), str) and r["chat"]:
+            stored.chat.setdefault(key, set()).add(r["chat"])
+        else:
+            stored.nameless.add(key)
     for f in glob.glob(os.path.join(machine_runs_dir(godspeed), "*.jsonl")):
         try:
             for line in io.open(f, encoding="utf-8", errors="replace"):
@@ -1986,7 +2002,7 @@ def _harvest_locked(godspeed, dry, since, machine):
         answer = answers[key] = answer_of(pieces, terms)
         if key in stored:
             dupes += 1
-            if turn["chat"] and key[1] != MOVED and key not in stored.chat:
+            if turn["chat"] and key[1] != MOVED and key in stored.nameless:
                 chats[key] = turn["chat"]
             if len(answer) != stored[key] or turn.get("pasted"):
                 patch[key] = {"pieces": pieces, "moved": {}, "pasted": turn.get("pasted") and scrub(turn["text"], terms)[0]}
@@ -2031,8 +2047,8 @@ def _harvest_locked(godspeed, dry, since, machine):
                 for r in sorted(new, key=lambda r: r["at"]):
                     fh.write(json.dumps(r, ensure_ascii=False) + "\n")
                     stored[(r["id"], r["at"])] = len(r.get("answer", ""))
-        if patch or chats:
-            healed = attach_answers(godspeed, patch, terms, False, chats, failed)
+        if patch or chats or got.renamed:
+            healed = attach_answers(godspeed, patch, terms, False, chats, failed, got.renamed)
             stored.update(healed)
         if not since and not failed:
             for about in [was[3] for was in got.files.values() if len(was) > 3]:
@@ -2071,18 +2087,18 @@ def _harvest_locked(godspeed, dry, since, machine):
     return 0
 
 
-def attach_answers(godspeed, found, terms, dry, chats, failed):
+def attach_answers(godspeed, found, terms, dry, chats, failed, renamed):
     """Complete the answers of rows that are already archived. found: {key: the pieces of its answer,
     the rows that took something out of it, and its words when a part of them was pasted into a file}.
-    chats: {key: the name of its chat} of rows that do not have it yet. failed: gets the files that could
-    not be written.
+    chats: {key: the name of its chat} of rows that do not have it yet. renamed: {another name of a chat: its name}.
+    failed: gets the files that could not be written.
     Returns {key: length of its answer now} of the rows that changed.
 
     ANY machine's monthly file may hold the row, because a conversation can have been copied
     from one machine to another. The rewrite goes through a temporary file and an atomic replace, because these
     files are appended to by harvests and synced by git, and a half-written monthly
     file would be seen by both."""
-    updated, chats = {}, chats or {}
+    updated = {}
     for f in sorted(glob.glob(os.path.join(archive_dir(godspeed), "*.jsonl"))):
         def change(body):
             out, file_changed = [], False
@@ -2109,8 +2125,9 @@ def attach_answers(godspeed, found, terms, dry, chats, failed):
                             r["own_words"] = True
                     if r != was:
                         updated[key] = len(answer)
-                if key in chats and not r.get("chat"):
-                    r["chat"] = chats[key]
+                name = r["chat"] if isinstance(r.get("chat"), str) and r["chat"] else chats.get(key)
+                if name:
+                    r["chat"] = renamed.get(name, name)
                 if r != was:
                     line = json.dumps(r, ensure_ascii=False)
                     file_changed = True
@@ -2150,8 +2167,8 @@ def cmd_backfill(godspeed, dry):
         wanted = set(key for key, n in stored.items() if not n and key[1] != MOVED)
         rows = rows_of(got.turns, stored)
         found = {key: {"pieces": pieces, "moved": {}, "pasted": None} for key, (_turn, pieces) in rows.items() if key in wanted and pieces}
-        chats = {key: turn["chat"] for key, (turn, _pieces) in rows.items() if turn["chat"] and key in stored and key[1] != MOVED and key not in stored.chat}
-        updated = len(attach_answers(godspeed, found, redact_terms(), dry, chats, []))
+        chats = {key: turn["chat"] for key, (turn, _pieces) in rows.items() if turn["chat"] and key[1] != MOVED and key in stored.nameless}
+        updated = len(attach_answers(godspeed, found, redact_terms(), dry, chats, [], got.renamed))
         print("%s answers onto %d of %d answer-less archived prompts (%d archived in all)"
               % ("would write" if dry else "wrote", updated, len(wanted), sum(key[1] != MOVED for key in stored)))
         say_forgotten(gone, went, dry)
