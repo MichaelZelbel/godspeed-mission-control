@@ -338,3 +338,23 @@ test('mc-forget finds, shows, asks for the yes and removes, for a program and fo
  store.scan(true);assert.deepEqual(left(root),[]);assert.deepEqual(store.get('notes','shopping'),w.shopping);
  assert.equal(data('forget',seen.id,'--yes',YES).already,true);assert.equal(data('status').length,1);assert.match(mc('status').stdout,/a chat of 2026-12-01/);assert.equal(mc('clean').status,0);
 });
+test('"this chat" is the one of the program that asks, and is never guessed',async()=>{
+ const {root}=await world(),home=folder(),tool=fileURLToPath(new URL('../../tools/forget-chat.js',import.meta.url));
+ const clear=Object.fromEntries(Object.entries(process.env).filter(([k])=>!/^(?:CLAUDE_CODE_SESSION_ID|CODEX_THREAD_ID|HERMES_SESSION_ID|OPENCODE)$/.test(k)));
+ const look=here=>spawnSync(process.execPath,[tool,'preview','this','--json','--godspeed',root],{env:{...clear,HOME:home,USERPROFILE:home,GODSPEED_HOME:home,...here},cwd:home,encoding:'utf8',windowsHide:true}),said=here=>JSON.parse(look(here).stdout);
+ assert.equal(said({CLAUDE_CODE_SESSION_ID:'gone'}).chat.chat,CHAT);
+ for(const [name,chat] of [['CODEX_THREAD_ID','codex:new'],['HERMES_SESSION_ID','hermes:new']]){const p=said({[name]:'new'});assert.deepEqual([p.chat.chat,p.chat.unsaved,p.always],[chat,true,[]]);}
+ // One program that was started out of another: the name could be that of the wrong chat.
+ assert.match(said({CLAUDE_CODE_SESSION_ID:'gone',CODEX_THREAD_ID:'new'}).error.message,/^More than one AI program could be meant by "this": claude-code:gone, codex:new\./);
+ assert.match(said({CLAUDE_CODE_SESSION_ID:'gone',OPENCODE:'1'}).error.message,/claude-code:gone, opencode/);
+ for(const here of [{},{OPENCODE:'1'}])assert.match(said(here).error.message,/does not tell which chat this is\. About an hour after/);
+});
+test('a program gives the words, the yes and the choice on the input',async()=>{
+ const w=await world(),{root,store}=w,home=folder(),tool=fileURLToPath(new URL('../../tools/forget-chat.js',import.meta.url)),env={...process.env,HOME:home,USERPROFILE:home,GODSPEED_HOME:home};
+ const mc=(what,input)=>JSON.parse(spawnSync(process.execPath,[tool,what,'--stdin','--json','--godspeed',root],{env,cwd:home,input:typeof input==='string'?input:JSON.stringify(input),encoding:'utf8',windowsHide:true}).stdout);
+ assert.deepEqual(mc('find',{words:'--limit zebrafinch',limit:1}).map(c=>c.chat),[CHAT]);assert.deepEqual(mc('find',{words:'volcano',means:[GONE[1].id]}).map(c=>[c.chat,c.found]),[[CHAT,'meaning']]);
+ const seen=mc('preview',{chat:CHAT}),before=snapshot(root);
+ for(const input of ['','nonsense',{preview:seen.id,yes:true},{preview:seen.id,yes:YES,also:'none'},{preview:seen.id,yes:YES,also:[1]},{preview:seen.id}])assert.ok(mc('forget',input).error,JSON.stringify(input));
+ assert.deepEqual(snapshot(root),before);
+ assert.equal(mc('forget',{preview:seen.id,yes:YES,also:[w.note.uid]}).went.records,1);store.scan(true);assert.ok(!store.get('notes','zebrafinch-diary')?.content);assert.equal(store.get('claims',w.fact.id)?.value,'Quokkaville','what was ticked and not chosen stays');
+});

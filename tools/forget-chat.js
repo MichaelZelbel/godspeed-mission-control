@@ -21,13 +21,27 @@ const HELP = `mc-forget: forget a chat, and what came from it
   mc-forget clean                      what this computer still has to do. The hourly run calls it
 
   <chat> is what find or an AI program calls it, like claude-code:1f0c... A chat of which nothing is
-  saved yet can be forgotten too: then nothing said in it is saved.
+  saved yet can be forgotten too: then nothing said in it is saved. this: the chat you ask in, where
+  the AI program tells its name (Claude Code, Codex and Hermes do).
   <preview> is the id that preview gave. When the chat or something that came from it changed since,
   nothing is removed, and you look again.
   --yes    the words the person said yes with. Without them nothing is removed.
   --also   the ids of what you chose in the preview. Left out: what is ticked there. none: nothing of it.
   --json   the answer for a program instead of sentences
+  --stdin  a program gives the words, the chat, the preview, the yes and the choice as JSON on the input,
+           because everybody on the computer can read what stands behind a command
   --godspeed <folder>   another mission control than this one`;
+
+// What each AI program puts into the surroundings of a command it starts: the name of the chat. OpenCode only says that
+// it is OpenCode.
+const HERE = { 'claude-code': 'CLAUDE_CODE_SESSION_ID', codex: 'CODEX_THREAD_ID', hermes: 'HERMES_SESSION_ID', opencode: 'OPENCODE' };
+// A program that was started out of another one has the names of both, and the wrong chat must not be the one that goes.
+function thisChat(env = process.env) {
+  const here = Object.entries(HERE).filter(([, name]) => env[name]).map(([app, name]) => app === 'opencode' ? app : `${app}:${env[name]}`);
+  if (here.length > 1) throw new Error(`More than one AI program could be meant by "this": ${here.join(', ')}. Name the chat of the one you are.`);
+  if (!here.length || here[0] === 'opencode') throw new Error('This AI program does not tell which chat this is. About an hour after its last message the chat is saved, and then mc-forget find finds it by its words.');
+  return here[0];
+}
 
 let appName = (app) => app;
 const day = (chat) => [chat.day, chat.computers.join(', '), appName(chat.app)].filter(Boolean).join(', ');
@@ -67,11 +81,21 @@ function meaning(root) {
 function options(argv) {
   const o = { _: [] };
   for (let i = 0; i < argv.length; i++) {
-    const name = (argv[i].match(/^--(json|help|limit|yes|also|godspeed)$/) || [])[1];
+    const name = (argv[i].match(/^--(json|help|stdin|limit|yes|also|godspeed)$/) || [])[1];
     if (!name) { if (argv[i].startsWith('--')) throw new Error(`There is no ${argv[i]}. Nothing was done.`); o._.push(argv[i]); continue; }
-    o[name] = name === 'json' || name === 'help' || (i + 1 < argv.length && !argv[i + 1].startsWith('--') ? argv[++i] : undefined);
+    o[name] = ['json', 'help', 'stdin'].includes(name) || (i + 1 < argv.length && !argv[i + 1].startsWith('--') ? argv[++i] : undefined);
   }
   return o;
+}
+
+// {words, limit, means} for find (means: the ids of saved messages that mean the same), {chat} for preview, and
+// {preview, yes, also} for forget.
+async function given() {
+  let text = '';
+  for await (const part of process.stdin.setEncoding('utf8')) text += part;
+  const g = JSON.parse(text), strings = (list) => Array.isArray(list) && list.every((x) => typeof x === 'string');
+  if (['words', 'chat', 'preview', 'yes'].some((k) => k in g && typeof g[k] !== 'string') || ['means', 'also'].some((k) => k in g && !strings(g[k]))) throw new Error('This input is not what --stdin needs. Nothing was done.');
+  return g;
 }
 
 async function main(argv) {
@@ -94,16 +118,17 @@ async function main(argv) {
     const [{ Store, NIGHTLY_LOCK_WAIT_MS }, { machineDevice }] = await Promise.all([load('records/store.mjs'), load('device-id.mjs')]);
     return new Store(root, { device: machineDevice(root).id, waitMs: NIGHTLY_LOCK_WAIT_MS });
   };
+  const g = o.stdin ? await given() : { words: rest.join(' '), limit: o.limit, chat: rest[0], preview: rest[0], yes: o.yes };
   let out;
-  if (what === 'find') out = await chats.find({ root, ask: meaning(root) }, rest.join(' '), { limit: Number(o.limit) > 0 ? Math.floor(Number(o.limit)) : 5 });
+  if (what === 'find') out = await chats.find({ root, ask: g.means ? async () => g.means : meaning(root) }, g.words, { limit: Number(g.limit) > 0 ? Math.floor(Number(g.limit)) : 5 });
   else if (what === 'status') out = chats.status({ root });
   else if (what === 'clean') out = await chats.clean({ root, open: store });
-  else if (!rest[0]) throw new Error(what === 'preview' ? 'Which chat? mc-forget find shows them.' : 'Which preview? mc-forget preview <chat> gives its id.');
-  else if (what === 'preview') out = chats.preview({ root, store: await store() }, rest[0]);
+  else if (!g[what === 'preview' ? 'chat' : 'preview']) throw new Error(what === 'preview' ? 'Which chat? mc-forget find shows them.' : 'Which preview? mc-forget preview <chat> gives its id.');
+  else if (what === 'preview') out = chats.preview({ root, store: await store() }, g.chat === 'this' ? thisChat() : g.chat);
   else {
     if ('also' in o && !o.also) throw new Error('Nothing was removed. After --also come the ids you chose, or none.');
-    const also = o.also && (o.also === 'none' ? [] : o.also.split(',').map((id) => id.trim()).filter(Boolean));
-    out = await chats.forget({ root, store: await store() }, rest[0], { yes: o.yes, also });
+    const also = o.stdin ? g.also : o.also && (o.also === 'none' ? [] : o.also.split(',').map((id) => id.trim()).filter(Boolean));
+    out = await chats.forget({ root, store: await store() }, g.preview, { yes: g.yes, also });
   }
   // A quote is data: it cannot start a line of its own here.
   const flat = (x) => typeof x === 'string' ? x.replace(/[\s\p{C}]+/gu, ' ') : Array.isArray(x) ? x.map(flat) : x && typeof x === 'object' ? Object.fromEntries(Object.entries(x).map(([k, v]) => [k, flat(v)])) : x;

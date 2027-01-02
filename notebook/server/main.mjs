@@ -57,6 +57,7 @@ import { WebAuth, safeReturn, clientAddress, limitKey, trustedProxies } from './
 import { SharedFiles } from '../core/shared-files.mjs';
 import { MenerioImport } from './menerio-import.mjs';
 import {TelegramConnection} from './telegram-connect.mjs';
+import {PastChats} from './past-chats.mjs';
 import {hermesSettingsFor,connectRoutineAI,disconnectRoutineAI,routineAIStatus,checkRoutineAI,baseAddress,askDirectly,connectPlanMain} from '../core/routine-ai.mjs';
 import {withBackup,readBackupEndpoint,backupEntryFor,connectBackupAI,connectHermesBackup,removeBackupAI,backupStatus,fallbackChain} from '../core/backup-ai.mjs';
 import {PlanSignIn,PLAN_PROVIDER} from '../core/plan-signin.mjs';
@@ -368,6 +369,7 @@ export async function createService({ root, mediaRoot, host = '127.0.0.1', port 
   const factClosing=domains.factClosing=new FactClosing({store,query,device});
   const menerioImport=new MenerioImport(store,mediaRoot,()=>{index.rebuild();factClosing.request();},{beat});
   const telegramConnection=new TelegramConnection({hermes:()=>hermesPython({executable:descriptor?.executable,home:descriptor?.home,sourceRoot:descriptor?.sourceRoot})});
+  const pastChats=new PastChats({store,index});
   // A send the person stopped is not a failure: it ends as the plain outcome the chat already shows, never the engine's abort error.
   const stoppedReply=(controller,error)=>controller.signal.aborted?Object.assign(new Error('Reply stopped.'),{status:409}):error;
   const chatRequests=new Map(),recoveryRunner=new RecoveryRunner(store),backupRunner=new BackupRunner(store,mediaRoot);let dictationBusy=false;
@@ -711,6 +713,8 @@ export async function createService({ root, mediaRoot, host = '127.0.0.1', port 
         return send(res,405,{error:'Use GET or POST'});
       }
       if(menerioImport.mutating&&(route==='/mcp'||route.startsWith('/api/'))&&!['/api/session','/api/status','/api/chat/options'].includes(route))return send(res,423,{error:'Your Menerio content is being copied. Wait for the import to finish.'});
+      // The page Past chats: what is saved, and forgetting one (past-chats.mjs, which says who may).
+      if(route==='/api/past-chats'||route.startsWith('/api/past-chats/'))return await pastChats.route(req,res,url,{signedIn:auth.authorized(req),send,body});
       if(req.method==='POST'&&route.startsWith('/api/')&&!['/api/chat/stop','/api/backup','/api/functions/draft-event'].includes(route))await store.waitForWriter();
       if(route==='/chat'&&req.method==='GET'){
         res.writeHead(303,{'Location':'/dashboard/chat'+url.search,'Cache-Control':'no-store'});return res.end();
