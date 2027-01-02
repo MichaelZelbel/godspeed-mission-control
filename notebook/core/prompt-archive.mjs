@@ -9,6 +9,7 @@ import path from 'node:path';
 import {createHash} from 'node:crypto';
 import {hash} from './records/store.mjs';
 import {personsWords} from '../../tools/prompt-machine-openers.mjs';
+import {readForgotten,isForgotten} from './forgotten-chats.mjs';
 
 const field=value=>typeof value==='string'?value:'';
 const folderOf=root=>path.join(root,'prompts','archive');
@@ -18,14 +19,15 @@ export const instant=at=>Date.parse(/(?:Z|[+-]\d\d:?\d\d)$/i.test(String(at))?at
 
 // The rows of one file. `said` is what of `text` the person wrote themselves (all of it where the collector says so,
 // with own_words: they typed something that only looks like a program's). `place` says where the exchange was
-// held (machine, tool, project), so the exchanges before and after it in the same conversation can be found.
-function rowsOf(folder,name){
+// held (machine, tool, project), so the exchanges before and after it in the same conversation can be found. Rows of
+// a chat the person asked to forget are left out, whether the collector has removed them yet or not.
+function rowsOf(folder,name,forgotten){
  let text='';try{text=fs.readFileSync(path.join(folder,name),'utf8').replace(/^\uFEFF/,'');}catch{return [];}
  const rows=[];let line=0;
  for(const raw of text.split(/\r?\n/)){
   line++;if(!raw.trim())continue;
   let item;try{item=JSON.parse(raw);}catch{continue;}
-  if(!item||typeof item!=='object'||Array.isArray(item))continue;
+  if(!item||typeof item!=='object'||Array.isArray(item)||isForgotten(item,forgotten))continue;
   if(/memory-bench/i.test(field(item.project)))continue;
   const question=field(item.text),answer=field(item.answer);
   if(!question.trim()&&!answer.trim())continue;
@@ -36,7 +38,7 @@ function rowsOf(folder,name){
 }
 const lastWins=lists=>{const rows=new Map();for(const list of lists)for(const row of list){rows.delete(row.id);rows.set(row.id,row);}return [...rows.values()];};
 // Every row of the archive, the later line of the same id winning (as past-chats.mjs does).
-export function archiveRows(root){const folder=folderOf(root);return lastWins(filesIn(folder).map(name=>rowsOf(folder,name)));}
+export function archiveRows(root){const folder=folderOf(root),forgotten=readForgotten(root);return lastWins(filesIn(folder).map(name=>rowsOf(folder,name,forgotten)));}
 
 // WHAT A ROW HAS IN IT, WITHOUT ITS TEXT: its id, its time, a print of what the person and the assistant said, and
 // how long both are. An answer that is added or corrected later changes the print, so "was this row read?" can be
@@ -44,18 +46,18 @@ export function archiveRows(root){const folder=folderOf(root);return lastWins(fi
 const printOf=row=>createHash('sha1').update(row.said).update('\0').update(row.answer).digest('hex').slice(0,10);
 export const markOf=row=>({id:row.id,at:instant(row.at),machine:row.machine,print:printOf(row),said:row.said.length,answer:row.answer.length});
 // The archive can be some 90 MB, so a process reads each file once, and again only when it changed. While nothing
-// changed the very same list comes back.
+// changed the very same list comes back. A new request to forget a chat is a change of every file.
 const SEEN=new Map();
 export function archiveMarks(root){
- const folder=folderOf(root),before=SEEN.get(folder),files=new Map();let same=!!before;
+ const folder=folderOf(root),forgotten=readForgotten(root),seen=SEEN.get(folder),before=seen?.forgotten===forgotten.stamp?seen:null,files=new Map();let same=!!before;
  for(const name of filesIn(folder)){
   let stamp='';try{const s=fs.statSync(path.join(folder,name));stamp=[s.ino,s.size,s.mtimeMs].join('|');}catch{continue;}
   const known=before?.files.get(name);
   if(known?.stamp===stamp)files.set(name,known);
-  else{same=false;files.set(name,{stamp,marks:rowsOf(folder,name).map(markOf)});}
+  else{same=false;files.set(name,{stamp,marks:rowsOf(folder,name,forgotten).map(markOf)});}
  }
  if(same&&files.size===before.files.size)return before.all;
- const all=lastWins([...files.values()].map(f=>f.marks));SEEN.set(folder,{files,all});return all;
+ const all=lastWins([...files.values()].map(f=>f.marks));SEEN.set(folder,{files,all,forgotten:forgotten.stamp});return all;
 }
 
 // ---------------------------------------------------------------- machines whose chats stopped arriving

@@ -24,6 +24,10 @@ the outside.
   `prompts/archive/` in your mission control. It never keeps the AI's internal machinery, only
   text you actually saw, and nothing its own program wrote in your place, so you can later
   ask "what was that answer again" as well as "what did I type".
+  It also obeys a list of chats to forget, `prompts/forgotten/`, one small file per request with no
+  words of the chat in it. Every run first takes those chats out of the archive, whichever computer
+  saved them, and never writes them again. What a request looks like, and how the archive of two
+  computers is merged without losing a line, is in `forgotten-chats.cjs` beside it.
 
 Together they are the program that fills the optional `prompts/archive/` drawer
 (Chapter 2).
