@@ -71,7 +71,15 @@ print("Understanding voice notes with ElevenLabs (" + model + " at stt.elevenlab
 # after every fetch is, must not stay behind (Dockerfile says why).
 docker exec "$name" ps -o args= -p 1 | grep -q "^/usr/local/sbin/tini-static " || { echo "Process 1 is not the image's init."; exit 1; }
 docker exec "$name" sh -c 'for i in 1 2 3 4 5; do sh -c "sleep 0.2 &"; done; sleep 2'
-left=$(docker exec "$name" sh -c 'ps -eo stat= | grep -c "^Z" || true')
+# A program that ends at this very moment is uncollected for an instant, and one look took that for a
+# fault (30 December 2026 and 2 January 2027). Only what stays uncollected for five seconds counts.
+left=$(docker exec "$name" sh -c 'left=$(ps -eo stat=,pid= | sed -n "s/^Z[^ ]*  *//p")
+  for i in 1 2 3 4 5; do
+    [ -n "$left" ] || break
+    sleep 1; seen=$left; left=
+    for p in $seen; do case "$(ps -o stat= -p "$p")" in Z*) left="$left $p" ;; esac; done
+  done
+  set -- $left; echo $#')
 [ "$left" = 0 ] || { echo "$left finished programs were never collected."; exit 1; }
 echo "Finished programs are collected by the image's own init."
 docker exec -u hermes "$name" node /opt/godspeed/kit/docker/full-candidate/test-addon-model.mjs | tee "$evidence/addon-model.log"
