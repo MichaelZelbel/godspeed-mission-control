@@ -37,8 +37,9 @@ function rowsOf(folder,name,forgotten){
  return rows;
 }
 const lastWins=lists=>{const rows=new Map();for(const list of lists)for(const row of list){rows.delete(row.id);rows.set(row.id,row);}return [...rows.values()];};
-// Every row of the archive, the later line of the same id winning (as past-chats.mjs does).
-export function archiveRows(root){const folder=folderOf(root),forgotten=readForgotten(root);return lastWins(filesIn(folder).map(name=>rowsOf(folder,name,forgotten)));}
+// Every row of the archive, the later line of the same id winning (as past-chats.mjs does). `forgotten` is another
+// list than the mission control's own (forget-chat.mjs).
+export function archiveRows(root,{forgotten=readForgotten(root)}={}){const folder=folderOf(root);return lastWins(filesIn(folder).map(name=>rowsOf(folder,name,forgotten)));}
 
 // WHAT A ROW HAS IN IT, WITHOUT ITS TEXT: its id, its time, a print of what the person and the assistant said, and
 // how long both are. An answer that is added or corrected later changes the print, so "was this row read?" can be

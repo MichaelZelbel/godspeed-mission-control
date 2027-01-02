@@ -28,6 +28,11 @@ the outside.
   words of the chat in it. Every run first takes those chats out of the archive, whichever computer
   saved them, and never writes them again. What a request looks like, and how the archive of two
   computers is merged without losing a line, is in `forgotten-chats.cjs` beside it.
+- **`mc-forget`** is how a chat gets onto that list. `mc-forget find <words>` shows the chats that fit,
+  `mc-forget preview <chat>` shows what goes with one (lines in the day log, quotes at the reminders, and
+  the facts and notes you can choose), and `mc-forget forget <preview> --yes "<your yes>"` removes exactly
+  that. Without the yes, or when something changed since the preview, nothing goes. `mc-forget status` says
+  how far each of your computers is. Your assistant uses the same command when you ask it in a chat.
 
 Together they are the program that fills the optional `prompts/archive/` drawer
 (Chapter 2).

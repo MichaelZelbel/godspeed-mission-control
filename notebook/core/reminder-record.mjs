@@ -29,6 +29,7 @@ import {createRequire} from 'node:module';
 import {fileURLToPath} from 'node:url';
 import {runChild} from './child-process.mjs';
 import {atomic,hash,withFileLockAsync} from './records/store.mjs';
+import {readForgotten,isForgotten} from './forgotten-chats.mjs';
 import {archiveMarks,archiveRows,instant,markOf,nameless,redactionTerms,silentMachines} from './prompt-archive.mjs';
 import {foundRequest,checkFound,settleRequest,checkSettled,doubtRequest,checkDoubt,whichRequest,checkWhich,sameRequest,checkSame,placeOf} from './reminder-questions.mjs';
 import {createDueRecords} from './due-records.mjs';
@@ -128,17 +129,41 @@ const block=(keys,whole=[],half=[])=>{const middle=Math.ceil(keys.length/2);retu
 const keysOf=({keys},part=0)=>part?keys[part-1]:keys.flat();
 
 const emptyLedger=()=>({version:2,began:'',ai:true,next:1,blocks:[],reminders:{}});
+// What is known about the reminders, without what came from a chat the person asked to forget (2.0.14), or null when
+// nothing did. The list names those exchanges, and every finding has the id and the time of its exchange. A second look
+// goes with it when it was given an exchange of such a chat to read (`saw`), because its own words may come from there.
+// One from before 2.0.14 does not say what it was given, so it goes when it has words of its own. Losing a look costs a
+// new one and nothing else.
+export function withoutForgottenChats(reminders,list){
+ if(!list.requests.length)return null;
+ const mine=(ex,at)=>!!ex&&isForgotten({id:ex,at:Number.isFinite(at)?new Date(at).toISOString():''},list),gone=[],out={};let changed=false;
+ for(const [slug,entry] of Object.entries(reminders||{})){
+  const items=(entry.items||[]).filter(i=>!mine(i.ex,i.at)||void gone.push({slug,quote:i.quote})),answers=Object.values(entry.look?.windows||{});
+  const look=entry.look&&!answers.some(a=>mine(a.ex,a.at))&&!(entry.look.saw?entry.look.saw.some(([ex,at])=>mine(ex,at)):items.length<entry.items.length||answers.some(a=>a.left||a.unchecked?.thing))?entry.look:null;
+  if(items.length===(entry.items||[]).length&&look===(entry.look||null)){out[slug]=entry;continue;}
+  for(const a of entry.look&&!look?answers:[])if(a.quote)gone.push({slug,quote:a.quote});
+  out[slug]={...entry,items,look};changed=true;
+ }
+ return changed?{reminders:out,gone}:null;
+}
 // A ledger that cannot be read is an empty one: it costs a new reading and nothing else.
 export function readLedger(root,text=null){
  let data=null;try{data=JSON.parse(text??fs.readFileSync(ledgerFile(root),'utf8'));}catch{return null;}
  if(data?.version!==2||!Array.isArray(data.blocks)||!data.reminders||typeof data.reminders!=='object'||!Number.isInteger(data.next))return null;
  if(!data.blocks.every(b=>[[b?.keys,2],[b?.read,3]].every(([lists,n])=>Array.isArray(lists)&&lists.length===n&&lists.every(Array.isArray))))return null;
- return data;
+ const less=withoutForgottenChats(data.reminders,readForgotten(root));
+ return less?{...data,reminders:less.reminders}:data;
+}
+// The ledger is on this computer only, so the list of chats to be forgotten is all there is to clean it by: the hourly
+// run calls this (forget-chat.mjs), and every reading saves the ledger as it was read. Whether anything went.
+export async function forgetInLedger(root){
+ const file=ledgerFile(root);if(!fs.existsSync(file))return false;
+ return withFileLockAsync(file+'.lock',()=>{const ledger=readLedger(root);if(!ledger||JSON.stringify(ledger)===fs.readFileSync(file,'utf8'))return false;saveLedger(root,ledger);return true;},{timeoutMs:LOCK_MS});
 }
 // The same for a reader that asks many times a minute (the screens of the notebook): read again only when it changed.
 let LAST=null;
 function ledgerNow(root){
- const file=ledgerFile(root);let stamp='';try{const s=fs.statSync(file);stamp=[file,s.ino,s.size,s.mtimeMs].join('|');}catch{return null;}
+ const file=ledgerFile(root);let stamp='';try{const s=fs.statSync(file);stamp=[file,s.ino,s.size,s.mtimeMs,readForgotten(root).stamp].join('|');}catch{return null;}
  if(LAST?.stamp!==stamp)LAST={stamp,ledger:readLedger(root)};
  return LAST.ledger;
 }
@@ -394,7 +419,7 @@ async function readLocked({root,store,model,now,timezone:zone,rows,terms,maxCall
     if(unseen)answers[w.from]={answer:'careful',ex:unseen.ex,at:unseen.at,day:unseen.day,who:unseen.who,quote:unseen.quote,left:''};
     if(newer)answers[w.from]={...given,answer:'kept'};
    }
-   entry.look={covered:newest.map(i=>i.id),windows:answers};saveLedger(root,ledger);
+   entry.look={covered:newest.map(i=>i.id),saw:exchanges.map(e=>[e.row,e.at]),windows:answers};saveLedger(root,ledger);
   }
   // Nothing is closed and nothing is called open on that one answer.
   for(const w of unsettled()){
