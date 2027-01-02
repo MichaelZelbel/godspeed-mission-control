@@ -52,13 +52,13 @@ const SIDEWAYS_FULL=" [@media(max-height:500px)]:max-h-none [@media(max-height:5
 
 export function DashboardLayout() {
   const pathname=useLocation().pathname;
-  const isChat=pathname==="/dashboard/chat",isNotes=pathname.startsWith("/dashboard/notes"),isImport=pathname==="/dashboard/settings/import",isHabit=pathname.startsWith("/trackers/habits/"),isBrain=pathname===BRAIN_PAGE.path;
+  const isChat=pathname==="/dashboard/chat",isNotes=pathname.startsWith("/dashboard/notes"),isImport=pathname==="/dashboard/settings/import",isPastChats=pathname==="/dashboard/past-chats",isHabit=pathname.startsWith("/trackers/habits/"),isBrain=pathname===BRAIN_PAGE.path;
   const isPeople=pathname.startsWith("/dashboard/people")||pathname.startsWith("/dashboard/groups")||pathname.startsWith("/dashboard/world");
   // A collection page (not templates or schema) reaches the window's bottom at phone widths: the
   // button floats over it, and its own card leaves room (#1045). Other pages keep the reserve.
   const isCollection=isCollectionPage(pathname),isCollectionItem=isCollectionItemPage(pathname);
   const isAddon=!!matchPath(ADDON_PAGE_ROUTE, pathname);
-  const floatingChat=!isChat&&!isNotes&&!isImport&&!isHabit&&!isBrain&&!isAddon;
+  const floatingChat=!isChat&&!isNotes&&!isImport&&!isPastChats&&!isHabit&&!isBrain&&!isAddon;
 
   return (
     <SidebarProvider>

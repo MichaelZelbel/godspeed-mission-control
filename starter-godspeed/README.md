@@ -42,7 +42,9 @@ What is here. Thirteen names, and they are the whole system:
   something real in it from the first day; Chapter 25 shows how to make it your
   own. `research-watch` keeps one open question alive between searches: it
   checks the sources you name on the rhythm you name, keeps what each one said
-  and brings back only what changed (Chapter 29). The
+  and brings back only what changed (Chapter 29). `forget-a-chat` is what runs
+  when you say "forget the chat about ...": it finds the chat, tells you what
+  goes and what stays, and waits for your yes. The
   installer has already told Hermes where this room is, so a recipe you put
   here is found without you naming it. Chapters 15 to 17 fill it further, and
   the five starter recipes are in the kit download beside this folder, ready
@@ -64,8 +66,12 @@ What is here. Thirteen names, and they are the whole system:
   folder on its own**, it only searches it when you ask, and that rule is
   what makes it safe to keep. Two drawers, each with its own README:
   `prompts/library/` holds the prompts you keep and paste into other
-  tools, and `prompts/archive/` is the optional log of your conversations,
-  empty unless you switched collection on. Chapters 16 and 39.
+  tools, and `prompts/archive/` is the log of your chats: every new chat with
+  one of your AI programs is saved there. To have one forgotten, say "forget
+  the chat about ..." to your assistant, or open the page Past chats in your
+  notebook. To stop one computer saving, add the line
+  `GODSPEED_PROMPT_ARCHIVE=off` to `.godspeed/device.env` in your home folder
+  there. Chapters 16 and 39.
 - `goals/`: what you want, one card each, and who gets attention today. An
   outcome, a strategy or project meant to produce one, or a protected
   commitment. A new idea is filed **provisional** and is never worked on until

@@ -925,11 +925,12 @@ export class Store {
   // Tell every watching store which files under notebook/ this process
   // wrote ('*' for "anything may have changed"). Writers hold the workspace
   // lock, so lines never interleave. A journal past four megabytes starts
-  // over under a new epoch, which a reader answers with one full read.
-  journal(names){
+  // over under a new epoch, which a reader answers with one full read. So does
+  // one after a purge (`anew`): a file is often named after its record's title.
+  journal(names,{anew=false}={}){
     if(!names.length)return;
     const file=path.join(this.state,'changes.log');
-    let epoch=null;try{const stat=fs.statSync(file);if(stat.size<4*1024*1024)epoch=true;}catch(error){if(error.code!=='ENOENT')throw error;}
+    let epoch=null;try{const stat=fs.statSync(file);if(!anew&&stat.size<4*1024*1024)epoch=true;}catch(error){if(error.code!=='ENOENT')throw error;}
     if(!epoch)fs.writeFileSync(file,'#'+randomUUID()+'\n');
     // Tagged per store, not per process: two stores in one process (an
     // import beside the server) must still see each other's writes.
@@ -984,10 +985,11 @@ export class Store {
     return record;
   }
   // The tombstone of a record the person asked to be gone (D-321): its identity and when it went,
-  // nothing it held. Committed, it also takes the record's history copies with it (commit).
-  purgeRecord(old) {
+  // nothing it held. Committed, it also takes the record's history copies with it (commit). `id` gives it
+  // another name, for one that was made out of the record's own title (forget-chat.mjs).
+  purgeRecord(old, { id = old.id } = {}) {
     const now = new Date().toISOString();
-    return { format: 1, type: safe(old.type), id: safe(old.id), uid: safe(String(old.uid)), device: old.device || this.device, revision: (old.revision || 0) + 1,
+    return { format: 1, type: safe(old.type), id: safe(id), uid: safe(String(old.uid)), device: old.device || this.device, revision: (old.revision || 0) + 1,
       created_at: old.created_at || now, updated_at: now, removed_at: now, purged: true, tags: [], aliases: [], references: [], metadata: {}, user_id: old.user_id || 'owner' };
   }
   save(type, value, expectedHash) {
@@ -1126,14 +1128,19 @@ export class Store {
     this.scan();
     // A purge (purgeRecord) keeps nothing of the record: no history copy of its last version, and
     // the copies of its earlier versions go too (D-321, "delete my cycle tracker").
-    const purged=new Set(records.filter(r=>r.removed_at&&r.purged===true).map(r=>r.uid));
-    if(purged.size)removeKeys=[...removeKeys,...[...this.records.values()].filter(r=>r.type==='record_history'&&purged.has(r.source_uid)).map(r=>'record_history/'+r.id)];
+    // And a record that words of a forgotten chat were taken out of says so in `forgotten_at` (forget-chat.mjs). A
+    // version that does not say the same is from before that and is not kept: not the one this write replaces, not
+    // one that is there, and not one another computer made meanwhile and sends here.
+    const saved=new Map(records.filter(r=>r.type!=='record_history').map(r=>[r.uid,r]));
+    const mayStay=(uid,version)=>{const r=saved.get(uid)||this.records.get(this.keyOfUid?.get(uid));return !r||r.purged!==true&&(!r.forgotten_at||version?.forgotten_at===r.forgotten_at);};
+    records=records.filter(r=>r.type!=='record_history'||mayStay(r.source_uid,r.snapshot));
+    if([...saved.values()].some(r=>r.purged===true||r.forgotten_at))removeKeys=[...removeKeys,...this.ofType('record_history').filter(r=>saved.has(r.source_uid)&&!mayStay(r.source_uid,r.snapshot)).map(r=>'record_history/'+r.id)];
     this.freshen([...records.flatMap(r=>[this.fileOf.get(r.type+'/'+r.id),this.fileOf.get(this.keyOfUid?.get(r.uid))]),...removeKeys.map(k=>this.fileOf.get(k))]);
     records=this.withSuggestionChanges(records);
     const history=[];
     for(const record of records){
       const old=this.records.get(record.type+'/'+record.id)||removeKeys.map(k=>this.records.get(k)).find(r=>r?.uid===record.uid);
-      if(old&&record.type!=='record_history'&&!purged.has(record.uid)&&old._hash!==hash(encode(record))){
+      if(old&&record.type!=='record_history'&&mayStay(record.uid,old)&&old._hash!==hash(encode(record))){
         const snapshot={...old};delete snapshot._hash;
         const id=old.uid+'-'+old.revision+'-'+old._hash.slice(0,12);
         if(!this.records.has('record_history/'+id)&&!records.some(r=>r.type==='record_history'&&r.id===id)){
@@ -1174,6 +1181,7 @@ export class Store {
     const items=[...deletes.filter(recase),...writes,...deletes.filter(item=>!recase(item))];
     const staged=this.stage(items);
     this.publish(staged);this.prune(staged.manifest.filter(item=>item.delete).map(item=>path.resolve(this.root,item.file)));this.refreshView(records,removeKeys,targets,checked);
+    if([...saved.values()].some(r=>r.purged===true))this.journal(['*'],{anew:true});
   }
   // A note trashed, deleted or with the quoted words taken out withdraws the suggestions it
   // made, and brings them back when it comes back (review-sources.mjs). Here, so every way a note

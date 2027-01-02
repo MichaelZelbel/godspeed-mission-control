@@ -37,6 +37,13 @@ function settings(at: string, status: Record<string, unknown> = {}) {
 describe("Settings opened at one of its sections", () => {
   afterEach(() => { cleanup(); vi.unstubAllGlobals(); scrolled.length = 0; });
 
+  it("leads to the past chats, beside what is about privacy", async () => {
+    const { findByRole } = settings("/dashboard/settings");
+    const link = await findByRole("link", { name: "Open your past chats" }, WAIT);
+    expect(link).toHaveAttribute("href", "/dashboard/past-chats");
+    expect(link.closest("section")!.nextElementSibling).toHaveTextContent("Privacy, suggestions and notifications");
+  });
+
   // Since the same day the AI connection (Your AI, ConnectAI.tsx) is a section that is always open,
   // because it says whether the routines reach the AI; the link scrolls to it.
   it("scrolls to the AI connection for the sidebar's Connect AI", async () => {

@@ -76,6 +76,7 @@ const ROUTES: RouteCheck[] = [
   { pattern: "/dashboard/settings", urls: () => ["/dashboard/settings"] },
   { pattern: "/settings", urls: () => ["/settings"] },
   { pattern: "/dashboard/settings/import", urls: () => ["/dashboard/settings/import"] },
+  { pattern: "/dashboard/past-chats", urls: () => ["/dashboard/past-chats"] },
   { pattern: "/dashboard/telegram", urls: () => ["/dashboard/telegram"] },
   { pattern: "/dashboard/people", urls: () => ["/dashboard/people"], addButton: "Add person" },
   { pattern: "/dashboard/people/:id", urls: (s) => [`/dashboard/people/${s ? s.person : MISSING}`] },

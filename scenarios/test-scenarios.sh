@@ -2060,6 +2060,100 @@ printf 'abcd1234\t{"id":"abcd1234","path":"notebook/Timeline/2026-10-30 Done: Se
 refuses "two closings that left a conflict for the owner" closed-offline-on-both "$O/conflict-waiting" \
   "review item(s) waiting for the owner"
 
+# ================================================================ forget-a-chat (2.0.14, ticket 04)
+forget_state() { # <state of computer a> <state of computer b>
+  printf '{"data":[{"id":"879f261a228c99033f787c46","computers":[{"computer":"scenario-a","state":"%s"},{"computer":"scenario-b","state":"%s"}]}]}\n' "$1" "$2"
+}
+forget_good() { # <folder>
+  local folder=$1 computer suffix
+  rm -rf "$folder"
+  mkdir -p "$folder"
+  printf 'secret\tSnorkelwort Pixelbeak Quokkaberry\nkept\tGlimmerfence\nkept-late\tTurniptram\n' >"$folder/what.txt"
+  for computer in a b; do
+    printf 'notebook/Day log/Day log 2027-01-01.md\nprompts/archive/scenario-a-2027-01.jsonl\n' >"$folder/$computer-before.txt"
+    for suffix in '' -later; do
+      : >"$folder/$computer-search$suffix.txt"
+      printf '  Q: I decided to paint the Glimmerfence green.\n  Q: When does the Turniptram leave on Sunday?\n' >"$folder/$computer-kept$suffix.txt"
+    done
+    : >"$folder/$computer-after.txt"
+    : >"$folder/$computer-later.txt"
+  done
+  printf '.claude/projects/-home-scenario-garden/finch-chat.jsonl\n' >"$folder/a-program-before.txt"
+  : >"$folder/a-program-after.txt"
+  : >"$folder/a-program-later.txt"
+  printf '{"id":"abc.879f261a228c99033f787c46","always":[{"kind":"saved messages"},{"kind":"line in the day log"}],"stays":[{"what":"history"}]}\n' >"$folder/page-preview.json"
+  printf '{"done":true,"went":{"messages":1,"records":0,"traces":1}}\n' >"$folder/page-forget.json"
+  forget_state coming 'done' >"$folder/page-while-off.json"
+  forget_state 'done' 'done' >"$folder/page-after.json"
+  printf '{"data":[],"more":false}\n' >"$folder/page-search.json"
+}
+
+section forget-a-chat
+G=$TMP/forget
+forget_good "$G/good"
+passes "a chat that is gone on both computers, and the other chats still there" \
+  forget-a-chat "$G/good" "is in no file, no search and no AI program"
+
+copy "$G/good" "$G/no-words"
+printf 'secret\t\n' >"$G/no-words/what.txt"
+refuses "a run that kept no words to look for" forget-a-chat "$G/no-words" "names no words"
+
+copy "$G/good" "$G/never-saved"
+printf 'notebook/Day log/Day log 2027-01-01.md\n' >"$G/never-saved/b-before.txt"
+refuses "a chat the second computer never had" forget-a-chat "$G/never-saved" "computer b never had the chat among its saved ones"
+
+copy "$G/good" "$G/never-in-the-log"
+printf 'prompts/archive/scenario-a-2027-01.jsonl\n' >"$G/never-in-the-log/a-before.txt"
+refuses "a chat no day log quoted" forget-a-chat "$G/never-in-the-log" "computer a never had a day log"
+
+copy "$G/good" "$G/silent-about-the-log"
+printf '{"id":"abc.1","always":[{"kind":"saved messages"}],"stays":[{"what":"history"}]}\n' >"$G/silent-about-the-log/page-preview.json"
+refuses "a look that does not name the day log" forget-a-chat "$G/silent-about-the-log" "did not name the day log"
+
+copy "$G/good" "$G/silent-about-what-stays"
+printf '{"id":"abc.1","always":[{"kind":"line in the day log"}],"stays":[]}\n' >"$G/silent-about-what-stays/page-preview.json"
+refuses "a look that says nothing stays" forget-a-chat "$G/silent-about-what-stays" "did not say what stays"
+
+copy "$G/good" "$G/refused"
+printf '{"error":"Nothing was removed.","code":"CHANGED"}\n' >"$G/refused/page-forget.json"
+refuses "a yes that removed nothing" forget-a-chat "$G/refused" "was not told that the chat is forgotten"
+
+copy "$G/good" "$G/done-while-off"
+forget_state 'done' 'done' >"$G/done-while-off/page-while-off.json"
+refuses "a page that calls a computer done while it is off" forget-a-chat "$G/done-while-off" 'it should say "coming"'
+
+copy "$G/good" "$G/never-done"
+forget_state coming 'done' >"$G/never-done/page-after.json"
+refuses "a computer the page never calls done" forget-a-chat "$G/never-done" 'says "coming" about computer a after its hourly run'
+
+copy "$G/good" "$G/page-finds-it"
+printf '{"data":[{"chat":"claude-code:finch-chat"}],"more":false}\n' >"$G/page-finds-it/page-search.json"
+refuses "a page that still finds the chat" forget-a-chat "$G/page-finds-it" "the page still finds a chat"
+
+copy "$G/good" "$G/left-in-a-file"
+printf '.godspeed/search.sqlite\n' >"$G/left-in-a-file/a-after.txt"
+refuses "words that are left in a file" forget-a-chat "$G/left-in-a-file" "still in files of computer a (after): .godspeed/search.sqlite"
+
+copy "$G/good" "$G/search-finds-it"
+printf '  Q: And may Pixelbeak eat Quokkaberry seeds?\n' >"$G/search-finds-it/b-search.txt"
+refuses "a search that still finds it" forget-a-chat "$G/search-finds-it" "a search on computer b still finds the forgotten chat"
+
+copy "$G/good" "$G/program-has-it"
+cp "$G/good/a-program-before.txt" "$G/program-has-it/a-program-after.txt"
+refuses "an AI program that still has it" forget-a-chat "$G/program-has-it" "the AI program on computer a still has the forgotten chat"
+
+copy "$G/good" "$G/came-back"
+printf 'prompts/archive/scenario-a-2027-01.jsonl\n' >"$G/came-back/b-later.txt"
+refuses "a chat that came back with a later run" forget-a-chat "$G/came-back" "still in files of computer b (later)"
+
+copy "$G/good" "$G/took-another-chat"
+printf '  Q: I decided to paint the Glimmerfence green.\n' >"$G/took-another-chat/b-kept.txt"
+refuses "another chat that went with it" forget-a-chat "$G/took-another-chat" "(Turniptram) is not found on computer b"
+
+copy "$G/good" "$G/no-list"
+rm "$G/no-list/a-later.txt"
+refuses "a run that kept no list of what is left" forget-a-chat "$G/no-list" "did not keep a-later.txt"
+
 # ==================================================== 10. reminder-from-settings (2.0.0-beta.12, 6)
 settings_reminder_good() { # <folder>
   local folder=$1
@@ -6979,7 +7073,7 @@ fi
 section 'every script'
 BASH_SCENARIOS=(settings-on-install night-tidy voice local-voice update-keeps-everything
   reminder-closed-elsewhere reminders-move-keeps-everything two-machines-move-at-once media-travels
-  late-reminder-file closed-offline-on-both reminder-from-settings charm-challenge
+  late-reminder-file closed-offline-on-both forget-a-chat reminder-from-settings charm-challenge
   no-video-skills-by-default update-removes-only-unchanged-skills briefing-breaks-a-rule telegram-language telegram-stickers
   brief-asked-in-chat brief-real-news-and-feeds talk-prep-honest no-question-he-cannot-judge plain-yes what-was-that connection-check
   first-day established-daily-trust phone-health-days incomplete-day phone-goes-quiet mail-count talk-on-talk-day

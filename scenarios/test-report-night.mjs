@@ -887,11 +887,11 @@ test('every scenario job is in exactly one group, and the groups are the approve
   assert.deepEqual(groupProblems(jobs, rows), [], 'every job of scenarios.yml must be on exactly one row of scenarios/scenario-gate.tsv, release or weekly');
   const release = rows.filter((r) => r.gate === 'release').map((r) => r.id);
   assert.equal(release.length, 23, 'the release gate is the 17 jobs approved on 2026-11-22 and the brief scenarios approved on 2026-12-10 (all five are in now); changing it is the owner\'s decision');
-  assert.equal(rows.length - release.length, 15);
+  assert.equal(rows.length - release.length, 16);
   // The approved list itself, pinned so that swapping one job between the groups cannot pass unseen.
   assert.deepEqual([...release].sort(), ['brief-a-week-of-mornings', 'brief-after-the-computer-was-off', 'brief-asked-in-chat', 'brief-failures-say-so', 'brief-mornings-in-six-cities', 'brief-real-news-and-feeds', 'briefing-breaks-a-rule', 'charm-challenge', 'docker-server', 'first-day', 'linux-install', 'linux-update', 'mac-install', 'plain-yes', 'reminder-closed-elsewhere', 'reminder-from-settings', 'server-update-keeps-everything', 'settings-on-install', 'talk-prep-honest', 'telegram-language', 'update-keeps-everything', 'what-was-that', 'windows-old-names-move']);
   for (const id of ['linux-install', 'docker-server', 'first-day', 'plain-yes', 'reminder-closed-elsewhere', 'windows-old-names-move']) assert.ok(release.includes(id), `${id} holds up a release`);
-  for (const id of ['voice', 'connection-check', 'late-reminder-file', 'hermes-update-rollback', 'media-travels']) assert.ok(!release.includes(id), `${id} is weekly only`);
+  for (const id of ['voice', 'connection-check', 'late-reminder-file', 'hermes-update-rollback', 'media-travels', 'forget-a-chat']) assert.ok(!release.includes(id), `${id} is weekly only`);
 });
 
 test('a job in no group, in both, or on no job at all is found', () => {

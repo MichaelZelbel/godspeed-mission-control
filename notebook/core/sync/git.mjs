@@ -765,7 +765,8 @@ export class FileSync {
       }
       let merged=new Store(dir);
       const lost=()=>[...this.store.records.keys()].filter(key=>!merged.records.has(key)&&!heldKey(key));
-      const proven=key=>[...merged.records.values()].some(r=>r.uid===this.store.records.get(key).uid&&[...(r.former_ids||[]),...(r.aliases||[])].includes(this.store.records.get(key).id));
+      // A record that is gone for good (purged) may have lost its name too, when that was made of its title.
+      const proven=key=>[...merged.records.values()].some(r=>r.uid===this.store.records.get(key).uid&&(r.purged===true||[...(r.former_ids||[]),...(r.aliases||[])].includes(this.store.records.get(key).id)));
       const deletable=key=>isDeletable(this.store.records.get(key)),unproven=lost().filter(key=>!proven(key)&&!deletable(key));let accepted=new Set();
       if(unproven.length){
         const many=tooManyRemoved(unproven.map(key=>this.store.records.get(key)),liveCounts(this.store.records.values()));
@@ -1165,8 +1166,11 @@ export class FileSync {
     // The notebook server re-reads only files it is told about: the ones
     // this merge changed, before it next writes under the workspace lock.
     let changed=['*'];try{changed=this.names(['diff','--name-only','-z','--no-renames',from,target,'--',recordsFolder]).map(name=>name.slice(recordsFolder.length+1));}catch{}
+    const purged=()=>[...this.store.records?.values()||[]].filter(r=>r.purged===true).length,before=purged();
     this.store.journal(changed);
     this.store.scan(true);
+    // A record purged on another machine: the list of changed files does not keep its title either (records/store.mjs).
+    if(purged()>before)this.store.journal(['*'],{anew:true});
   }
   // After the push: the reviews of the merge first, then the owner's branch
   // moves to the pushed commit. A push the process did not live to see

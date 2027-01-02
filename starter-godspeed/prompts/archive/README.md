@@ -30,6 +30,21 @@ To stop one computer saving at all, add the line `GODSPEED_PROMPT_ARCHIVE=off` t
 `.godspeed/device.env` in your home folder on that computer. Deleting a file in
 here does not stop it.
 
+## How to have a chat forgotten
+
+Tell your assistant: "Forget the chat about the doctor." It looks for the chat,
+says what goes with it and what stays, and removes it after your yes. The page
+**Past chats** in your notebook does the same with a button: open Settings, then
+Past chats.
+
+The messages then leave this drawer, every computer of yours removes the copy its
+AI program keeps, and what your assistant noted down from the chat goes too, as
+far as you choose. Older versions in your private GitHub repository and your
+backups stay.
+
+Deleting a line in here by hand does not work. The AI program still has the chat,
+so it can be saved again within the hour, and your notes still quote it.
+
 ## One file per machine, and why that matters
 
 A month file is named after the machine that wrote it, like
