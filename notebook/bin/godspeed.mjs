@@ -14,7 +14,7 @@ import {assistantProfiles,selectAssistantProfile} from '../core/assistant-files.
 import {installSkillTree} from '../core/packaged-skills.mjs';
 import {removeRetiredSkills} from '../core/retired-skills.mjs';
 import {planWorkspaceMove,moveWorkspace,undoWorkspaceMove} from '../core/workspace-move.mjs';
-import {installStarter,adoptedMissionControl,addArchiveLine,addStepLine,addStarterHooks,addMemoryFormat} from '../core/starter-workspace.mjs';
+import {installStarter,adoptedMissionControl,addArchiveLine,addStepLine,addForgetLine,addStarterHooks,addMemoryFormat} from '../core/starter-workspace.mjs';
 import {machineDevice} from '../core/device-id.mjs';
 import {listHabits,initializeHabitProgress} from '../../third-party/addons/godspeed-coach/lib/habits.mjs';
 import {localParts,now as clockNow} from '../../third-party/addons/godspeed-coach/lib/clock.mjs';
@@ -104,6 +104,7 @@ if(command==='init'){
   installStarter(root);
   addArchiveLine(root,store.state);
   addStepLine(root,store.state);
+  addForgetLine(root,store.state);
   addStarterHooks(root,store.state);
   addMemoryFormat(root,store.state);
   const addons=fileURLToPath(new URL('../../third-party/addons/',import.meta.url));
