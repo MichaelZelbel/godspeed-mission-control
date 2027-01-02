@@ -1,6 +1,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
+import { searchText, UNSEARCHED } from './search-text.mjs';
 import {durableRoots,durableFiles,shared,recordsFolder,devicePrivate} from '../file-policy.mjs';
 import {hash,decode,encode,readWithIdentity,identityNow,unchangedFile,sameFile} from '../records/store.mjs';
 import {candidate} from '../records/layout.mjs';
@@ -44,25 +45,7 @@ export const SPACE = {
   walLimitBytes: 64 * 1024 * 1024,
   delayMs: 5000,                 // after a write, before the steps begin
 };
-// Bookkeeping nobody searches for: earlier versions of records, receipts,
-// schedules, settings. Their words would only push the notes and people
-// they belong to further down.
-export const UNSEARCHED = new Set(['record_history','jobs','job_receipts','command_receipts','work_tool_receipts','import_mappings','settings','connector_status','embeddings','review_queue_bulk_jobs','note_ai_jobs','gdrive_imports','approvals','mcp_api_tokens','mcp_preferences','notification_preferences','user_roles','github_sync_log','event_corrections','supervisor_state','reminder_record']);
-const SKIPPED_KEYS = new Set(['id','uid','type','format','revision','device','user_id','references','metadata','embedding','embeddings','structured_fields','_hash','share_token','token','request_hash']);
-const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
-// The words of a record a person would search for: every text it holds,
-// not its field names, identifiers, dates or bookkeeping.
-export function searchText(record) {
-  const parts = [];
-  const visit = (value, depth) => {
-    if (depth > 6 || value == null) return;
-    if (typeof value === 'string') { if (value.trim() && !UUID.test(value)) parts.push(value); return; }
-    if (Array.isArray(value)) { for (const item of value) visit(item, depth + 1); return; }
-    if (typeof value === 'object') for (const [key, next] of Object.entries(value)) { if (depth === 0 && (SKIPPED_KEYS.has(key) || /(_id|_uid|_at|_hash|_ids)$/.test(key))) continue; visit(next, depth + 1); }
-  };
-  visit(record, 0);
-  return parts.join('\n');
-}
+export { searchText, UNSEARCHED };
 export const SEARCH_ONLY_ROOTS = ['archives', 'brief', 'investigations', 'reviews', 'watch', 'video', 'routines'];
 // The run logs of a routine are never searched, in whichever root they lie (a durable root such as
 // routines/remember-what-you-said is read with `shared`, which does not know them).

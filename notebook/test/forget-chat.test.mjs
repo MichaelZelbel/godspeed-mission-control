@@ -313,6 +313,12 @@ test('which computers are done is read from what each of them wrote',()=>{
  const [one]=status({root});assert.equal(one.id,ask.id);assert.deepEqual(one.computers.map(c=>[c.computer,c.state,c.why]),[['ancient','old',undefined],['asleep','coming',undefined],['desk','waiting','Codex is open'],['laptop','done',undefined]]);
  assert.deepEqual(status({root:folder()}),[]);
 });
+test('the hourly run cleans what only this computer has on an older Node too',async()=>{
+ const {root}=await world(),home=folder(),tool=fileURLToPath(new URL('../../tools/forget-chat.js',import.meta.url)),env={...process.env,HOME:home,USERPROFILE:home,GODSPEED_HOME:home};writeForgotten(root,{chats:[CHAT]});
+ const old=(...args)=>spawnSync(process.execPath,['--no-experimental-sqlite',tool,...args,'--godspeed',root],{env,cwd:home,encoding:'utf8',windowsHide:true});
+ const r=old('clean');assert.equal(r.status,0,r.stderr);const ledger=fs.readFileSync(path.join(root,'.godspeed','reminder-record.json'),'utf8');assert.ok(!ledger.includes('Snorkelweed'));assert.ok(ledger.includes('library card'));
+ assert.match(old('find','x').stderr,/^This needs Node 22/);
+});
 
 // ================================================================ the command
 test('mc-forget finds, shows, asks for the yes and removes, for a program and for a person',async()=>{

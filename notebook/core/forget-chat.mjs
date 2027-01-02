@@ -51,7 +51,7 @@ import {RECORD_ID,RECORD_TYPE,forgetInLedger,withoutForgottenChats} from './remi
 import {NOW_NOTE_ID,NOW_NOTE_TYPE,buildNowNote,readNowNote,saveNowNote} from './now-note.mjs';
 import {STOPWORDS} from './index/stopwords.mjs';
 import {PAST_CHATS} from './index/past-chats.mjs';
-import {searchText,UNSEARCHED} from './index/search.mjs';
+import {searchText,UNSEARCHED} from './index/search-text.mjs';
 
 const HOUR=3600000,GAP_MS=2*HOUR,AFTER_MS=HOUR/2,LOCK_MS=30000,RUN=8,LATE_MS=3*HOUR;
 export const FORGOTTEN_WORDS='said in a chat you asked Godspeed to forget';

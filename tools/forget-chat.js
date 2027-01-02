@@ -83,7 +83,12 @@ async function main(argv) {
   if (!core && what === 'clean') return 0; // no notebook, so there is nothing in it
   if (!core) throw new Error('The notebook of this Godspeed is missing or too old to forget a chat. Update Godspeed on this computer.');
   const load = (name) => import(pathToFileURL(path.join(core, name)).href);
-  const chats = await load('forget-chat.mjs');
+  const chats = await load('forget-chat.mjs').catch((error) => { if (error.code !== 'ERR_UNKNOWN_BUILTIN_MODULE') throw error; return null; });
+  if (!chats) {
+    // The Node that starts the hourly run can be older than the notebook's own. What is on this computer only goes all the same.
+    if (what === 'clean') { await (await load('reminder-record.mjs')).forgetInLedger(root); return 0; }
+    throw new Error(`This needs Node 22.19 or a later 22, like the notebook. ${process.version} is what runs here.`);
+  }
   appName = chats.appName;
   const store = async () => {
     const [{ Store, NIGHTLY_LOCK_WAIT_MS }, { machineDevice }] = await Promise.all([load('records/store.mjs'), load('device-id.mjs')]);
