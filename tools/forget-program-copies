@@ -1,0 +1,1469 @@
+#!/usr/bin/env python3
+"""forget-program-copies - the AI programs on this computer drop their own copy of a forgotten chat.
+
+WHY. Claude Code, Codex, Hermes and OpenCode each keep their own log of a chat on the computer where it
+happened. A chat the person forgot in Godspeed would still be listed there, could be opened there, and the
+next harvest would find it there. Only a program on that computer can take it away, and this is it.
+prompt-harvest.js starts it every hour, after it has pulled and before it saves. Nobody types it.
+
+WHAT IT READS. prompts/forgotten/<id>.json, one file per request:
+  {version:1, id, at, by, chats:["<tool>:<session id>"], rows:[row ids], days:[first, last], tools, machines}
+WHAT IT WRITES. prompts/forgotten/done/<machine>.json, how far this computer is:
+  {version:1, machine, at, godspeed, done:[request ids], waiting:[{id, why}]}
+  why: in-use, locked, not-supported or failed. No words of a chat and no path, ever. `at` is when it last
+  changed, so an hour in which nothing changed makes no commit.
+
+THREE RULES IT STANDS ON.
+  1. What the list and the archive call a conversation is one. A copy of a chat (a fork, a part that goes on
+     in a second file, a helper the chat started) goes with it. A log the archive still holds other messages
+     of, which nobody asked to forget, is another conversation and stays.
+  2. Whatever could not be removed is not called done. It is tried again every hour.
+  3. Nothing outside a program's own folder is touched, and links are not followed out of it.
+
+WHY NOT THE PROGRAMS' OWN DELETE COMMANDS (tried on 2027-01-02 in throwaway homes). `codex delete --force`,
+`hermes sessions delete --yes` and `opencode session delete` all work without a window, and all three leave the
+words of the chat behind in the bytes of their database, its -wal file or a log. Codex' leaves the line in
+history.jsonl too, and starts to fetch its plugins. What they free without wiping it cannot be wiped afterwards.
+Claude Code can only delete a whole project (`claude project purge`). So the rows and files are removed
+here, the way those commands do it, and wiped while that is done.
+
+TESTS. GODSPEED_FORGET_ONLY_UNDER names a folder, and when anything this program would change lies outside
+it, it stops with exit code 3 before it changes anything. tools/test-guard.* set it for every test.
+
+Usage: forget-program-copies --godspeed DIR [--machine NAME]
+"""
+
+import importlib.machinery
+import importlib.util
+import json
+import os
+import re
+import shutil
+import socket
+import sqlite3
+import subprocess
+import sys
+import time
+from datetime import datetime, timedelta, timezone
+
+QUIET_SECONDS = 3600      # a chat whose log changed this recently is in use
+LOCK_SECONDS = 5          # how long a database another program is writing to is waited for
+VACUUM_MAX = 200 * 2**20  # a larger database is not written anew: its program could not start meanwhile
+WATCH_DAYS = 30
+WHYS = ("not-supported", "failed", "locked", "in-use")  # the one that takes longest to clear is the one told
+PLAIN = re.compile(r"[A-Za-z0-9_-]+\Z")
+SQLITE = b"SQLite format 3\0"
+arc = None  # mc-prompt-archive beside this file, loaded when there is something to do
+
+
+class Waiting(Exception):
+    """This cannot be removed now. `why` is one of WHYS."""
+
+    def __init__(self, why):
+        super(Waiting, self).__init__(why)
+        self.why = why
+
+
+class OutsideTest(Exception):
+    pass
+
+
+def home_dir():
+    return os.environ.get("GODSPEED_HOME") or os.path.expanduser("~")
+
+
+def load_archive():
+    """The collector knows where each program keeps its chats and how a row's id is made, so it is asked."""
+    sys.dont_write_bytecode = True  # no __pycache__ among the installed tools
+    path = os.path.join(os.path.dirname(os.path.abspath(__file__)), "mc-prompt-archive")
+    loader = importlib.machinery.SourceFileLoader("mc_prompt_archive", path)
+    module = importlib.util.module_from_spec(importlib.util.spec_from_loader("mc_prompt_archive", loader))
+    loader.exec_module(module)
+    return module
+
+
+# ------------------------------------------------------------------ what may be touched
+
+def within(path, root):
+    path, root = (os.path.normcase(os.path.realpath(p)) for p in (path, root))
+    return path == root or path.startswith(root.rstrip(os.sep) + os.sep)
+
+
+def in_test(path):
+    only = os.environ.get("GODSPEED_FORGET_ONLY_UNDER")
+    if only and not within(path, only):
+        raise OutsideTest(path)
+    return path
+
+
+def ours(path, root):
+    """The path, when it may be changed. A link that leads out of the program's folder is left alone."""
+    in_test(path)
+    if not within(path, root):
+        raise Waiting("not-supported")
+    return path
+
+
+def refused(error):
+    """What an error of the system means: a file another program holds can go later."""
+    if isinstance(error, PermissionError) or getattr(error, "winerror", None) in (5, 32, 33):
+        return Waiting("locked")
+    return Waiting("failed")
+
+
+def listed(folder):
+    """What is in a folder. One that is not there has nothing in it. In one that cannot be opened, anything can be."""
+    try:
+        return sorted(os.listdir(folder))
+    except (FileNotFoundError, NotADirectoryError):
+        return []
+    except OSError as e:
+        raise refused(e)
+
+
+def files_under(folder):
+    for name in listed(folder):
+        path = os.path.join(folder, name)
+        if os.path.isdir(path):
+            yield from files_under(path)
+        else:
+            yield path
+
+
+# Everything below that changes something says whether it did, so that a second look can show that nothing is left.
+
+def remove_path(path, root):
+    def once_more(how, name, _error):
+        os.chmod(name, 0o700)  # a file marked read only
+        how(name)
+    ours(path, root)
+    try:
+        if os.path.isdir(path) and not os.path.islink(path):
+            shutil.rmtree(path, **{"onexc" if sys.version_info >= (3, 12) else "onerror": once_more})
+        else:
+            os.remove(path)
+    except FileNotFoundError:
+        pass
+    except OSError as e:
+        raise refused(e)
+    return True
+
+
+def rewrite(path, root, change):
+    """A file other conversations share, changed in one step: change(bytes) gives the new bytes. A line that
+    another program adds meanwhile is kept."""
+    new_file = path + ".godspeed-new"
+    if os.path.exists(new_file):  # of a run that was cut off
+        remove_path(new_file, root)
+    if not os.path.isfile(path):
+        return False
+    ours(path, root)
+    try:
+        for _ in range(5):
+            with open(path, "rb") as fh:
+                old = fh.read()
+            new = change(old)
+            if new == old:
+                return False
+            with open(new_file, "wb") as fh:
+                fh.write(new)
+                fh.flush()
+                os.fsync(fh.fileno())
+            shutil.copymode(path, new_file)
+            if hasattr(os, "chown"):
+                owner = os.stat(path)
+                try:
+                    os.chown(new_file, owner.st_uid, owner.st_gid)
+                except OSError:
+                    pass
+            if os.name == "nt":  # a file that is open cannot be replaced there
+                if os.path.getsize(path) != len(old):
+                    continue
+                os.replace(new_file, path)
+                return True
+            with open(path, "rb") as before:
+                if os.fstat(before.fileno()).st_size != len(old):
+                    continue
+                os.replace(new_file, path)
+                before.seek(len(old))
+                late = before.read()
+            if late:
+                with open(path, "ab") as fh:
+                    fh.write(late)
+            return True
+        raise Waiting("locked")
+    except OSError as e:
+        raise refused(e)
+    finally:
+        if os.path.exists(new_file):
+            os.remove(new_file)
+
+
+def drop_lines(path, root, gone):
+    """Takes the lines out of a .jsonl file for which gone(their object) is true. Every other line stays byte
+    for byte, also one that cannot be read."""
+    def change(old):
+        kept = []
+        for line in old.splitlines(True):
+            try:
+                row = json.loads(line.decode("utf-8"))
+            except ValueError:
+                row = None
+            if not (isinstance(row, dict) and gone(row)):
+                kept.append(line)
+        return b"".join(kept)
+    return rewrite(path, root, change)
+
+
+def blank_lines(path, root, ids):
+    """Puts spaces over every entry of a program's own log file (agent.log, opencode.log) that names one of these
+    conversations. The program may have the file open and go on writing at its end, so it is neither replaced nor
+    made shorter. Lines that belong to the entry above them go with it, where entries begin with their time."""
+    ours(path, root)
+    begins = re.compile(rb"(\x1b\[[\d;]*m)*(time(stamp)?=|[A-Z]+ +|\[)?\d{4}-\d\d-\d\d|time(stamp)?=")
+    names = [i.encode() for i in ids]
+    try:
+        with open(path, "rb") as fh:
+            if not any(name in line for line in fh for name in names):
+                return False
+        with open(path, "r+b") as fh:
+            at, hit, dated = 0, False, None
+            for line in iter(fh.readline, b""):
+                dated = bool(begins.match(line)) if dated is None else dated
+                if not dated or begins.match(line):
+                    hit = False
+                hit = hit or any(name in line for name in names)
+                if hit:
+                    fh.seek(at)
+                    fh.write(b" " * len(line.rstrip(b"\r\n")))
+                    fh.seek(at + len(line))
+                at += len(line)
+    except OSError as e:
+        raise refused(e)
+    return True
+
+
+def named(name, sid, others=()):
+    """Whether a file or folder carries this conversation's id in its name, and not the longer id of another."""
+    if not re.search(r"(?<![A-Za-z0-9])%s(?![A-Za-z0-9])" % re.escape(sid), name):
+        return False
+    return not any(o != sid and sid in o and o in name for o in others)
+
+
+def named_in(folder, ids, others, skip=(), deep=1):
+    """Everything under this folder, `deep` levels down, that is named by one of these conversations."""
+    found = []
+    for name in listed(folder):
+        path = os.path.join(folder, name)
+        if any(named(name, sid, others) for sid in ids):
+            found.append(path)
+        elif deep > 1 and name not in skip and os.path.isdir(path):
+            found += named_in(path, ids, others, skip, deep - 1)
+    return found
+
+
+GONE = object()
+SAYS_WHOSE = ("sessionId", "session_id", "threadId", "thread_id", "conversationId", "conversation_id", "id")
+
+
+def spelled(name):
+    return name.replace("%3A", ":")
+
+
+def without(value, is_id, top):
+    """A program's settings (JSON) without what they keep about one conversation: an entry under its id, an id in
+    a list, a record that says it belongs to it. Words that only mention the id stay."""
+    if is_id(value):
+        return GONE
+    if isinstance(value, dict):
+        if not top and any(is_id(value.get(k)) for k in SAYS_WHOSE):
+            return GONE
+        kept = {k: without(v, is_id, False) for k, v in value.items() if not is_id(k)}
+        return {k: v for k, v in kept.items() if v is not GONE}
+    if isinstance(value, list):
+        return [v for v in (without(v, is_id, False) for v in value) if v is not GONE]
+    return value
+
+
+def clean_json(text, ids, paths=False, top=False):
+    """The same text when nothing in it is about these conversations, GONE when all of it is. With `paths`, the
+    ids are names of folders, and a path through one of them goes as well. `top`: it is a whole file, and that is
+    never about one conversation, even if it says which one was open last."""
+    if not any(i in text for i in ids):
+        return text
+    try:
+        value = was = json.loads(text)
+    except ValueError:
+        return text
+
+    def is_id(x):
+        return isinstance(x, str) and any(i in x for i in ids) and (paths or (
+            len(x) < 200 and not re.search(r"\s", x) and any(named(spelled(x), i) for i in ids)))
+    value = without(value, is_id, top)
+    if value is GONE or value == was:
+        return value if value is GONE else text
+    return json.dumps(value, ensure_ascii=text.isascii(), indent=2 if "\n" in text.strip() else None,
+                      separators=None if "\n" in text.strip() or '": ' in text[:200] else (",", ":"))
+
+
+def clean_json_file(path, root, ids, paths=False):
+    def change(old):
+        try:
+            new = clean_json(old.decode("utf-8"), ids, paths, top=True)
+        except ValueError:
+            return old
+        return b"{}" if new is GONE else new.encode("utf-8")
+    return rewrite(path, root, change)
+
+
+# ------------------------------------------------------------------ databases
+#
+# A ROW THAT IS DELETED IS STILL IN THE FILE. SQLite only marks its place as free, in the database and in the
+# -wal file beside it, and a full-text index keeps the words until its parts are merged. So: secure_delete
+# while deleting, the index merged, the free pages of earlier versions filled with zeros, the -wal file
+# overwritten. What can be left then are scraps in the unused middle of pages that still hold other rows. Only
+# writing the database anew (VACUUM) takes those, and that is done when no other program has it open: now, or
+# in the first hour in which that is so.
+#
+# A RUNNING PROGRAM IS NOT DISTURBED. Hermes' own code says why a -wal file must never be cut to nothing while its
+# gateway writes (hermes_state.py, close), so it is filled with zeros instead.
+
+# Columns that say to which conversation a row belongs.
+OWNER = ("session_id", "thread_id", "conversation_id", "aggregate_id", "rollout", "rollout_path", "origin_session",
+         "origin_session_id", "parent_session_id", "parent_thread_id", "child_thread_id")
+# The table with one row per conversation. What it says of another one (the one before it) is emptied, not followed.
+MAIN = ("sessions", "threads", "session")
+BEFORE = ("parent_session_id", "attached_thread_parent_id", "parent_id")
+
+
+def quoted(name):
+    return '"%s"' % name.replace('"', '""')
+
+
+def databases(folder):
+    """The SQLite databases in this folder, and the whole copies of one a program made before it was updated."""
+    out = []
+    for name in listed(folder):
+        path = os.path.join(folder, name)
+        if name.endswith(("-wal", "-shm", "-journal")) or not os.path.isfile(path):
+            continue
+        try:
+            with open(path, "rb") as fh:
+                if fh.read(16) == b"SQLite format 3\0":
+                    out.append(path)
+        except OSError as e:
+            if name.endswith((".db", ".sqlite")):
+                raise refused(e)
+    return out
+
+
+def connect(path, mode, wait=LOCK_SECONDS):
+    name = path.replace("%", "%25").replace("?", "%3f").replace("#", "%23")
+    return sqlite3.connect("file:%s?mode=%s" % (name, mode), uri=True, timeout=wait, isolation_level=None)
+
+
+def writing(path, root, wait=LOCK_SECONDS):
+    con = connect(ours(path, root), "rw", wait)
+    con.execute("PRAGMA foreign_keys = ON").fetchall()
+    con.execute("PRAGMA secure_delete = ON").fetchall()
+    return con
+
+
+def columns(con, table):
+    return [r[1] for r in con.execute("PRAGMA table_info(%s)" % quoted(table))]
+
+
+def owned(con):
+    """[(table, column, how)] of everything that can belong to a conversation."""
+    tables = con.execute("SELECT name, sql FROM sqlite_master WHERE type = 'table'").fetchall()
+    virtual = [n for n, sql in tables if (sql or "").upper().startswith("CREATE VIRTUAL")]
+    out = []
+    for name, _sql in tables:
+        if name.startswith("sqlite_") or name in virtual or any(name.startswith(v + "_") for v in virtual):
+            continue
+        has = columns(con, name)
+        if name in MAIN and "id" in has:
+            out += [(name, c, "before") for c in BEFORE if c in has] + [(name, "id", "row")]
+        else:
+            out += [(name, c, "row") for c in OWNER if c in has]
+            if "key" in has and "value" in has:
+                out.append((name, "value", "settings"))
+    return out
+
+
+def where(column, ids):
+    if column.startswith("rollout"):  # a file name with the id in it, or the id
+        return " OR ".join("instr(%s, ?)" % quoted(column) for _ in ids)
+    return "%s IN (%s)" % (quoted(column), ", ".join("?" * len(ids)))
+
+
+def settings(con, table, ids):
+    """[(key, scope, new value or GONE)] of a program's settings that are about one of these conversations."""
+    scope = "scope" if "scope" in columns(con, table) else "NULL"
+    out = []
+    for key, value, part in con.execute("SELECT key, value, %s FROM %s WHERE %s" % (
+            scope, quoted(table), " OR ".join("instr(key, ?) OR instr(value, ?)" for _ in ids)), [i for i in ids for _ in "kv"]):
+        new = GONE if isinstance(key, str) and any(named(spelled(key), i) for i in ids) else \
+            clean_json(value, ids) if isinstance(value, str) else value
+        if new is GONE or new != value:
+            out.append((key, part, new))
+    return out
+
+
+def about(path, ids):
+    """Whether a database has anything of these conversations. It only reads."""
+    con = connect(path, "ro")
+    try:
+        for table, column, how in owned(con):
+            if settings(con, table, ids) if how == "settings" else con.execute(
+                    "SELECT 1 FROM %s WHERE %s LIMIT 1" % (quoted(table), where(column, ids)), ids).fetchone():
+                return True
+        return False
+    finally:
+        con.close()
+
+
+def word_indexes(con):
+    return con.execute("SELECT name, sql FROM sqlite_master WHERE type = 'table' AND sql LIKE 'CREATE VIRTUAL TABLE%USING fts%'").fetchall()
+
+
+def delete_rows(con, ids):
+    parts = owned(con)
+    main = [t for t, _c, how in parts if t in MAIN and how == "row"]
+
+    def others():
+        return [con.execute("SELECT count(*) FROM %s WHERE NOT (%s)" % (quoted(t), where("id", ids)), ids).fetchone() for t in main]
+    before = others()
+    mine = where("id", ids)
+    prompts = []
+    if "system_prompt_hash" in columns(con, "sessions"):
+        prompts = con.execute("SELECT DISTINCT system_prompt_hash FROM sessions WHERE " + mine, ids).fetchall()
+    if {"session_key", "created_at"} <= set(columns(con, "delivery_obligations")) and {"session_key", "started_at"} <= set(columns(con, "sessions")):
+        # Hermes keeps what it sent to a messenger for a week, filed under the messenger's chat.
+        con.execute("DELETE FROM delivery_obligations WHERE EXISTS (SELECT 1 FROM sessions s WHERE s.%s AND "
+                    "s.session_key = delivery_obligations.session_key AND delivery_obligations.created_at BETWEEN s.started_at AND "
+                    "(SELECT max(m.timestamp) + 600 FROM messages m WHERE m.session_id = s.id))" % mine, ids)
+    for table, column, how in parts:
+        if how == "before":
+            con.execute("UPDATE %s SET %s = NULL WHERE %s" % (quoted(table), quoted(column), where(column, ids)), ids)
+        elif how == "settings":
+            for key, scope, new in settings(con, table, ids):
+                this, keys = "key = ?" + ("" if scope is None else " AND scope = ?"), [key] + ([] if scope is None else [scope])
+                if new is GONE:
+                    con.execute("DELETE FROM %s WHERE %s" % (quoted(table), this), keys)
+                else:
+                    con.execute("UPDATE %s SET value = ? WHERE %s" % (quoted(table), this), [new] + keys)
+    for _ in range(4):  # a trigger can write a new row about one that is deleted
+        if not sum(max(0, con.execute("DELETE FROM %s WHERE %s" % (quoted(table), where(column, ids)), ids).rowcount)
+                   for table, column, how in parts if how == "row"):
+            break
+    for (h,) in prompts:
+        con.execute("DELETE FROM system_prompts WHERE hash = ? AND NOT EXISTS "
+                    "(SELECT 1 FROM sessions WHERE system_prompt_hash = ?)", (h, h))
+    triggers = " ".join(r[0] or "" for r in con.execute("SELECT sql FROM sqlite_master WHERE type = 'trigger'"))
+    for name, sql in word_indexes(con):
+        if not re.search(r"\b%s\b" % re.escape(name), triggers):
+            if not re.search(r"\bcontent\s*=\s*['\"\w]", sql):
+                raise Waiting("not-supported")  # nothing says which of its words belong to which conversation
+            con.execute("INSERT INTO %s(%s) VALUES ('rebuild')" % (quoted(name), quoted(name)))
+    if others() != before:
+        raise Waiting("failed")
+
+
+def zeros(con, pages):
+    """Writes about this many pages of zeros into a table of its own."""
+    size = con.execute("PRAGMA page_size").fetchone()[0]
+    con.execute("CREATE TABLE IF NOT EXISTS godspeed_zeros(x)")
+    for at in range(0, pages, 20000):
+        con.execute("INSERT INTO godspeed_zeros VALUES (zeroblob(?))", (max(size // 2, min(pages - at, 20000) * (size - 4) - 2000),))
+
+
+def alone(path, root):
+    """A connection that has the database to itself, or None when another program has it open. Only a database
+    with a -wal file can tell, and all four programs' are."""
+    con = writing(path, root, 0)
+    try:
+        if con.execute("PRAGMA journal_mode").fetchone()[0] == "wal":
+            con.execute("PRAGMA locking_mode = EXCLUSIVE").fetchall()
+            con.execute("BEGIN IMMEDIATE")
+            con.execute("COMMIT")
+            return con
+    except sqlite3.OperationalError as e:
+        if not re.search("locked|busy", str(e)):
+            con.close()
+            raise
+    con.close()
+
+
+def wal_round(wal):
+    """What a -wal file says of itself and says anew when it is begun from the top."""
+    with open(wal, "rb") as fh:
+        return fh.read(32)[16:24]
+
+
+def wipe(path, root):
+    """Takes what deleted rows left behind. Returns False when scraps can be left that only VACUUM takes."""
+    con = alone(path, root)
+    sole = con is not None
+    con = con or writing(path, root)
+    wal, small = path + "-wal", os.path.getsize(path) <= VACUUM_MAX
+    shared = not sole and os.path.exists(wal)
+    try:
+        indexes = word_indexes(con)
+        for name, _sql in indexes:
+            con.execute("INSERT INTO %s(%s) VALUES ('optimize')" % (quoted(name), quoted(name)))
+        # VACUUM can number rows anew that have no number of their own, and then an index would point to others.
+        if sole and small and not any(
+                re.search(r"\bcontent\s*=\s*['\"\w]", sql) and "content_rowid" not in sql for _n, sql in indexes):
+            con.execute("VACUUM")
+        else:
+            con.execute("BEGIN IMMEDIATE")
+            free = con.execute("PRAGMA freelist_count").fetchone()[0]
+            while free:
+                zeros(con, free)
+                free = con.execute("PRAGMA freelist_count").fetchone()[0]
+            con.execute("DROP TABLE IF EXISTS godspeed_zeros")
+            con.execute("COMMIT")
+        for _ in range(5 if shared else 0):
+            # Once all of it is in the database, the next to write begins at the top of the -wal file again, and what
+            # is written and taken back stands there instead of what was there before.
+            _busy, frames, done = con.execute("PRAGMA wal_checkpoint(PASSIVE)").fetchone()
+            was = wal_round(wal)
+            if frames == done:
+                con.execute("PRAGMA cache_size = 10")
+                con.execute("BEGIN IMMEDIATE")
+                zeros(con, os.path.getsize(wal) // con.execute("PRAGMA page_size").fetchone()[0] + 300)
+                con.execute("ROLLBACK")
+                if wal_round(wal) != was:
+                    break
+            time.sleep(0.2)
+        else:
+            if shared:
+                raise Waiting("locked")  # somebody is still reading what was there before
+    finally:
+        con.close()
+    if sole and os.path.exists(wal) and os.path.getsize(wal):
+        raise Waiting("locked")
+    return not (shared and small)
+
+
+def remains(path, ids):
+    """Whether the bytes of a database name one of these conversations."""
+    names = [i.encode() for i in ids]
+    for name in (path, path + "-wal"):
+        end = b""
+        try:
+            with open(name, "rb") as fh:
+                for part in iter(lambda: fh.read(2**22), b""):
+                    if any(n in end + part for n in names):
+                        return True
+                    end = part[-100:]
+        except FileNotFoundError:
+            pass
+        except OSError as e:
+            raise refused(e)
+    return False
+
+
+def forget_in(path, root, ids, ctx, was_here=False):
+    """Takes these conversations out of one database. `was_here`: they were on this computer and the program does not
+    have them any more, so the person deleted them there. What programs delete stays in the file, so it is wiped."""
+    ids, mine = sorted(ids), os.path.abspath(path)
+    try:
+        there = about(path, ids)
+        if not there and mine not in ctx.state["wipe"] and (not was_here or mine in ctx.wiped):
+            return False
+        ctx.note("wipe", mine, root)
+        con = writing(path, root)
+        try:
+            con.execute("BEGIN IMMEDIATE")
+            con.execute("PRAGMA defer_foreign_keys = ON")
+            delete_rows(con, ids)
+            con.execute("COMMIT")
+        finally:
+            con.close()
+        if not wipe(path, root):
+            ctx.note("vacuum", mine, root)
+        ctx.done("wipe", mine)
+        ctx.wiped.add(mine)
+        return there
+    except sqlite3.Error as e:
+        if re.search("malformed|not a database", str(e)) and not remains(path, ids):
+            return False  # a damaged copy, and nothing of theirs is in it
+        raise database_says(e)
+
+
+def database_says(error):
+    said = str(error)
+    if re.search("locked|busy", said):
+        return Waiting("locked")
+    return Waiting("not-supported" if re.search("no such|unknown|unsupported", said) else "failed")
+
+
+# ------------------------------------------------------------------ the four programs
+
+class Log(object):
+    """One conversation as its program keeps it. `start`: what it begins with, which only a copy has too. `of`: the
+    conversation it is a copy or a part of. `helper`: the program began it for that one. `changed`: when something
+    was last added. `first`: its first day."""
+
+    def __init__(self, sid, of=None, helper=False):
+        self.sid, self.of, self.helper = sid, of, helper
+        self.start, self.first, self.changed, self.files = None, "", 0, []
+
+
+def newest(path):
+    """When a file, or anything in a folder, was last changed."""
+    times = [0]
+    for p in [path] + [os.path.join(r, f) for r, _d, fs in os.walk(path) for f in fs]:
+        try:
+            times.append(os.path.getmtime(p) if not os.path.isdir(p) else 0)
+        except OSError:
+            pass
+    return max(times)
+
+
+def epoch(at):
+    """The seconds of a time as the programs write it, or 0."""
+    try:
+        return datetime.strptime(at[:19].replace(" ", "T"), "%Y-%m-%dT%H:%M:%S").replace(tzinfo=timezone.utc).timestamp()
+    except (ValueError, TypeError):
+        return 0
+
+
+def day(seconds):
+    return datetime.fromtimestamp(max(0, seconds), timezone.utc).strftime("%Y-%m-%d")
+
+
+class Program(object):
+    tool = ""
+
+    def __init__(self, ctx):
+        self.ctx, self.was_here = ctx, False
+        self.look_again()
+
+    def look_again(self):
+        self._logs = self._said = None
+
+    def logs(self):
+        """{session id: Log} of every conversation it has here."""
+        if self._logs is None:
+            self._logs = self.read()
+        return self._logs
+
+    def typed(self, sids):
+        """What the person wrote in these: {text: [seconds]}. Some lists of a program have only that."""
+        out = {}
+        for sid in sids:
+            for turn in self.turns(sid):
+                if turn["text"]:
+                    out.setdefault(turn["text"].strip(), []).append(epoch(arc.utc19(turn["at"]) or turn["at"]))
+        return out
+
+    def busy(self, sid):
+        log = self.logs().get(sid)
+        return bool(log) and abs(time.time() - max([log.changed] + [newest(f) for f in log.files])) < QUIET_SECONDS
+
+    def all_in(self, root, ids, skip=(), deep=3):
+        """Removes what is named by one of these conversations, in every folder of the program but these."""
+        n = 0
+        for name in listed(root):
+            path = os.path.join(root, name)
+            if name not in skip and os.path.isdir(path):
+                for found in named_in(path, ids, self.logs(), skip, deep):
+                    n += remove_path(found, root)
+        return n
+
+    def lists(self, root, ids, also=lambda row: False):
+        """Takes their lines out of the lists at the top of its folder (history.jsonl, session_index.jsonl)."""
+        return sum(drop_lines(os.path.join(root, name), root, lambda row: any(row.get(k) in ids for k in SAYS_WHOSE) or also(row))
+                   for name in listed(root) if name.endswith(".jsonl"))
+
+
+def same_words(typed, text, at):
+    return any(abs(at - t) < 600 for t in typed.get((text or "").strip(), ()))
+
+
+class ClaudeCode(Program):
+    """~/.claude: a log per conversation in projects/<project>/<session>.jsonl, a folder of the same name beside
+    it, a line per message in history.jsonl, and folders with something for every session."""
+    tool = "claude-code"
+    # Of the person or of the program, and never named by a session.
+    SKIP = ("projects", "plugins", "skills", "agents", "commands", "rules", "hooks", "node_modules", ".git")
+
+    def __init__(self, ctx):
+        Program.__init__(self, ctx)
+        self.root = os.path.join(home_dir(), ".claude")
+        self.roots = [self.root]
+
+    def read(self):
+        projects = os.path.join(self.root, "projects")
+        if os.path.exists(os.path.join(self.root, "history.jsonl")) and not os.path.isdir(projects):
+            raise Waiting("not-supported")
+        logs = {}
+        for path in [os.path.join(projects, p, f) for p in listed(projects) for f in listed(os.path.join(projects, p)) if f.endswith(".jsonl")]:
+            sid = os.path.basename(path)[:-len(".jsonl")]
+            log = logs.setdefault(sid, Log(sid))
+            log.files += [path, path[:-len(".jsonl")]]
+            try:
+                with open(path, "rb") as fh:
+                    self._begin(log, fh)
+            except OSError as e:
+                raise refused(e)
+        return logs
+
+    @staticmethod
+    def _begin(log, lines):
+        for line in lines:
+            if b'"user"' not in line and b'"assistant"' not in line:
+                continue
+            try:
+                row = json.loads(line.decode("utf-8", "replace"))
+            except ValueError:
+                continue
+            if isinstance(row, dict) and row.get("type") in ("user", "assistant") and row.get("timestamp"):
+                said = row.get("message") or {}
+                log.start = log.start or (row["timestamp"], json.dumps(said.get("content") if isinstance(said, dict) else said))
+                log.first = log.first or str(row["timestamp"])[:10]
+                copied = row.get("forkedFrom")
+                log.of = copied.get("sessionId") if isinstance(copied, dict) else \
+                    row.get("sessionId") if row.get("sessionId") != log.sid else None
+                log.helper = bool(row.get("isSidechain")) and bool(log.of)
+                return
+
+    def turns(self, sid):
+        log = self.logs().get(sid)
+        return [t for f in log.files if os.path.isfile(f) for t in arc.human_turns_claude(f)] if log else []
+
+    def _running(self):
+        """[(file, session id, whether that program is still there)] of sessions/<process>.json."""
+        out = []
+        for path in [os.path.join(self.root, "sessions", f) for f in listed(os.path.join(self.root, "sessions"))]:
+            try:
+                with open(path, encoding="utf-8") as fh:
+                    row = json.load(fh)
+                out.append((path, row.get("sessionId"), alive(int(row.get("pid") or 0))))
+            except (OSError, ValueError, TypeError, AttributeError):
+                continue
+        return out
+
+    def busy(self, sid):
+        return Program.busy(self, sid) or any(s == sid and there for _f, s, there in self._running())
+
+    def remove(self, ids):
+        typed, pastes, kept, n = self.typed(ids), set(), set(), 0
+
+        def old_line(row):  # before it named the session in every line
+            return not row.get("sessionId") and same_words(typed, row.get("display"), (row.get("timestamp") or 0) / 1000.0)
+        try:
+            with open(os.path.join(self.root, "history.jsonl"), "rb") as fh:
+                for line in fh:
+                    found = re.findall(rb'"contentHash"\s*:\s*"([A-Za-z0-9]+)"', line)
+                    if found:
+                        row = json.loads(line.decode("utf-8", "replace"))
+                        (pastes if row.get("sessionId") in ids or old_line(row) else kept).update(found)
+        except (OSError, ValueError, AttributeError):
+            pass  # a list that cannot be read has no line of theirs that could be taken out either
+        for name in pastes - kept:
+            paste = os.path.join(self.root, "paste-cache", name.decode() + ".txt")
+            n += os.path.isfile(paste) and remove_path(paste, self.root)
+        n += self.lists(self.root, ids, old_line)
+        n += self.all_in(self.root, ids, self.SKIP)
+        for path, sid, _there in self._running():
+            n += sid in ids and remove_path(path, self.root)
+        for project in [os.path.join(self.root, "projects", p) for p in listed(os.path.join(self.root, "projects"))]:
+            n += clean_json_file(os.path.join(project, "sessions-index.json"), self.root, ids)
+            for path in named_in(project, ids, self.logs()):
+                n += remove_path(path, self.root)
+        return n
+
+
+class Codex(Program):
+    """~/.codex: a log per conversation in sessions/<year>/<month>/<day>/rollout-<time>-<session>.jsonl, packed
+    (.zst) after a while, and the same in archived_sessions; lists of what was typed and of the names; databases for
+    the sidebar, the history and its own logs; and what its desktop app remembers per conversation."""
+    tool = "codex"
+    SKIP = ("plugins", "skills", "worktrees", "packages", "vendor_imports", "prompts", "rules", "memories", "attachments",
+            "sqlite", "log", "node_modules", ".git", ".tmp", "tmp")
+    NAME = re.compile(r"rollout-(\d{4}-\d\d-\d\d)T\d\d-\d\d-\d\d-(.+?)\.jsonl(\.zst)?$")
+
+    def __init__(self, ctx):
+        Program.__init__(self, ctx)
+        self.root = os.path.join(home_dir(), ".codex")
+        self.roots = [self.root]
+
+    def read(self):
+        folders = [os.path.join(self.root, f) for f in ("sessions", "archived_sessions")]
+        names = listed(self.root)
+        states = [os.path.join(self.root, n) for n in names if re.match(r"state_\d+\.sqlite$", n)]
+        if (states or "history.jsonl" in names) and not any(map(os.path.isdir, folders)):
+            raise Waiting("not-supported")
+        for path in states:
+            con = connect(path, "ro")
+            try:
+                if "id" not in columns(con, "threads"):
+                    raise Waiting("not-supported")
+            finally:
+                con.close()
+        paths = [f for folder in folders for f in files_under(folder) if f.endswith((".jsonl", ".jsonl.zst"))]
+        logs, lines = {}, first_lines(paths)
+        for path in sorted(paths):
+            try:
+                about_it = json.loads(lines.get(path) or "{}").get("payload") or {}
+            except (ValueError, AttributeError):
+                about_it = {}
+            name = self.NAME.search(os.path.basename(path))
+            own = str(about_it.get("id") or "")
+            sid = name.group(2) if name else own or path
+            log = logs.setdefault(sid, Log(sid))
+            log.files.append(path)
+            log.first = log.first or (name.group(1) if name else str(about_it.get("timestamp") or "")[:10])
+            source = about_it.get("source")
+            log.helper = isinstance(source, dict)
+            began = source.get("subagent") if log.helper else None
+            began = began.get("thread_spawn") if isinstance(began, dict) else None
+            log.of = about_it.get("forked_from_id") if not log.helper else \
+                (began.get("parent_thread_id") if isinstance(began, dict) else None) or about_it.get("parent_thread_id")
+            if own and own != sid:
+                log.of = own
+        self.paths = sorted(paths)
+        return logs
+
+    def turns(self, sid):
+        log = self.logs().get(sid)
+        return [t for f in log.files for t in arc.human_turns_codex(f, self.paths)] if log else []
+
+    def busy(self, sid):
+        # Its desktop app holds this file for as long as a conversation is open in it, and would write it anew.
+        return Program.busy(self, sid) or held(os.path.join(self.root, "thread-writer-locks", sid + ".lock"))
+
+    def app_state(self, ids):
+        """What the desktop app keeps per conversation: what was typed there last, unsent words, its place in lists."""
+        return sum(clean_json_file(os.path.join(self.root, name), self.root, ids) for name in listed(self.root)
+                   if ".codex-global-state.json" in name)
+
+    def remove(self, ids):
+        n, pastes, folder = 0, set(), os.path.join(self.root, "attachments")
+        there = set(listed(folder))
+        for sid in ids:
+            for path in self.logs()[sid].files if sid in self.logs() and there else ():
+                for line in arc.session_lines(path) if os.path.exists(path) else ():
+                    pastes.update(p.decode() for p in re.findall(rb"attachments[\\/]+([A-Za-z0-9-]{8,})[\\/]", line) if p.decode() in there)
+        if pastes:
+            n += sum(remove_path(os.path.join(folder, p), self.root) for p in pastes)
+            n += clean_json_file(os.path.join(folder, "pasted-text-attachments.json"), self.root, pastes, paths=True)
+        n += self.lists(self.root, ids) + self.app_state(ids)
+        for place in (self.root, os.path.join(self.root, "sqlite")):
+            for db in databases(place):
+                n += forget_in(db, self.root, ids, self.ctx, self.was_here)
+        logs = os.path.join(self.root, "log")
+        n += sum(blank_lines(os.path.join(logs, f), self.root, ids) for f in listed(logs) if os.path.isfile(os.path.join(logs, f)))
+        n += self.all_in(self.root, ids, self.SKIP, 5)
+        for sid in ids:
+            self.ctx.state["watch"][sid] = time.time() + WATCH_DAYS * 86400
+        self.ctx.save()
+        return n
+
+
+class Hermes(Program):
+    """Every home of Hermes on this computer, the notebook's own assistant among them: a database (state.db) per
+    profile with the conversations, their messages and two search indexes; whole copies of it from before an update;
+    saved session files; a log that names the session in each line; and what was typed in the terminal."""
+    tool = "hermes"
+    SKIP = ("hermes-agent", "profiles", "skills", "plugins", "memories", "node", "logs", "node_modules", ".git", "venv", "bin", "lsp")
+
+    def __init__(self, ctx):
+        Program.__init__(self, ctx)
+        self.homes, self.roots = arc.hermes_homes(ctx.godspeed), []
+        for home in self.homes:
+            places = [os.path.join(home, "profiles"), os.path.join(home, "profiles", ".deleted")]
+            for root in [home] + [os.path.join(place, name) for place in places for name in listed(place) if name != ".deleted"]:
+                if os.path.isdir(root) and not any(os.path.realpath(root) == os.path.realpath(r) for r in self.roots):
+                    self.roots.append(root)
+
+    def _each(self):
+        for root in self.roots:
+            db = os.path.join(root, "state.db")
+            if os.path.isfile(db):
+                con = connect(db, "ro")
+                try:
+                    if "id" not in columns(con, "sessions") or not {"session_id", "timestamp", "content"} <= set(columns(con, "messages")):
+                        raise Waiting("not-supported")
+                    yield db, con
+                finally:
+                    con.close()
+
+    def read(self):
+        logs = {}
+        for _db, con in self._each():
+            has = columns(con, "sessions")
+            pick = ", ".join("s." + c if c in has else "NULL" for c in ("started_at", "parent_session_id", "model_config", "ended_at"))
+            ends = "p.end_reason" if {"parent_session_id", "end_reason"} <= set(has) else "NULL"
+            join = "LEFT JOIN sessions p ON p.id = s.parent_session_id" if ends != "NULL" else ""
+            for sid, began, parent, config, ended, why in con.execute("SELECT s.id, %s, %s FROM sessions s %s" % (pick, ends, join)):
+                log = logs.setdefault(sid, Log(sid))
+                try:
+                    config = json.loads(config or "{}")
+                    config = config if isinstance(config, dict) else {}
+                except ValueError:
+                    config = {}
+                # A new session can also just follow the one before (the day began anew). That is another conversation.
+                log.helper = bool(config.get("_delegate_from"))
+                log.of = log.of or config.get("_delegate_from") or config.get("_branched_from") or (parent if why == "compression" else None)
+                first = con.execute("SELECT timestamp, content FROM messages WHERE session_id = ? ORDER BY timestamp, rowid LIMIT 1", (sid,)).fetchone()
+                last = con.execute("SELECT max(timestamp) FROM messages WHERE session_id = ?", (sid,)).fetchone()[0]
+                log.start = log.start or first
+                log.first = log.first or day(float((first or [began])[0] or 0))
+                log.changed = max([log.changed] + [float(t) for t in (began, ended, last) if t])
+        return logs
+
+    def _times(self):
+        """{(database, time): the sessions that have a message of then}. The collector gives no session with a turn."""
+        out = {}
+        for db, con in self._each():
+            for sid, ts in con.execute("SELECT session_id, timestamp FROM messages"):
+                out.setdefault((os.path.realpath(db), arc.at_of(ts)), set()).add(sid)
+        return out
+
+    def _words(self, sid):
+        return "\n".join(str(c) for _db, con in self._each() for c, in con.execute("SELECT content FROM messages WHERE session_id = ?", (sid,)))
+
+    def _all_turns(self):
+        def missed(_path, _name, why):
+            raise database_says(why) if isinstance(why, sqlite3.Error) else Waiting("failed")
+        return arc.human_turns_hermes_store(self.homes, missed)
+
+    def turns(self, sid):
+        if self._said is None:
+            turns = self._all_turns()
+            self._said, times, chain = {}, self._times(), []
+            for turn in turns:
+                chain.append(turn)
+                if turn["next"] is None:  # the last of one conversation: every session that has all of them has it
+                    db = chain[0].get("store") and os.path.realpath(chain[0]["store"])
+                    whose = set.intersection(*(times.get((db, t["at"]), set()) for t in chain))
+                    for s in whose:
+                        words = self._words(s) if len(whose) > 1 else ""
+                        if not words or all(t["raw"].split("\n")[0] in words for t in chain if t["raw"]):
+                            self._said.setdefault(s, []).extend(chain)
+                    chain = []
+        return self._said.get(sid, [])
+
+    def remove(self, ids):
+        typed, n = self.typed(ids), 0
+
+        def in_terminal(old):
+            kept = []
+            for entry in re.split(rb"(?m)^(?=# \d{4}-\d\d-\d\d )", old):
+                lines = entry.decode("utf-8", "replace").split("\n")
+                text = "\n".join(line[1:] for line in lines if line.startswith("+"))
+                try:
+                    at = datetime.strptime(lines[0][2:21], "%Y-%m-%d %H:%M:%S").timestamp()
+                except (ValueError, OverflowError, OSError):
+                    at = 0
+                if not same_words(typed, text, at):
+                    kept.append(entry)
+            return b"".join(kept)
+        for root in self.roots:
+            n += rewrite(os.path.join(root, ".hermes_history"), root, in_terminal) + self.lists(root, ids)
+            for db in databases(root):
+                n += forget_in(db, root, ids, self.ctx, self.was_here)
+            logs = os.path.join(root, "logs")
+            for path in named_in(logs, ids, self.logs()):
+                n += remove_path(path, root)
+            n += sum(blank_lines(os.path.join(logs, f), root, ids) for f in listed(logs)
+                     if ".log" in f and os.path.isfile(os.path.join(logs, f)))
+            n += self.all_in(root, ids, self.SKIP)
+        return n
+
+
+class OpenCode(Hermes):
+    """OpenCode's data folder: a database (opencode.db) with the conversations, their messages, the parts of those and
+    an event for each change; long results of tools in files of their own; a log; and, in its other folder, what was
+    typed last. Before it had a database it kept a file per message, and some of them can still be there."""
+    tool = "opencode"
+
+    def __init__(self, ctx):
+        Program.__init__(self, ctx)
+        self.db = arc.opencode_db()
+        self.root = os.path.dirname(self.db)
+        self.typed_last = os.path.join(os.environ.get("XDG_STATE_HOME") or os.path.join(home_dir(), ".local", "state"), "opencode")
+        self.roots = [self.root, self.typed_last]
+
+    def _each(self):
+        if os.path.isfile(self.db):
+            con = connect(self.db, "ro")
+            try:
+                for table, needed in (("session", {"id", "parent_id"}), ("message", {"id", "session_id", "time_created"}),
+                                      ("part", {"id", "message_id", "session_id", "data"})):
+                    if not needed <= set(columns(con, table)):
+                        raise Waiting("not-supported")
+                yield self.db, con
+            finally:
+                con.close()
+
+    def read(self):
+        logs = {}
+        for _db, con in self._each():
+            for sid, parent in con.execute("SELECT id, parent_id FROM session"):
+                log = logs[sid] = Log(sid, parent, bool(parent))
+                first = con.execute("SELECT id, time_created FROM message WHERE session_id = ? ORDER BY time_created, id LIMIT 1", (sid,)).fetchone()
+                last = con.execute("SELECT max(time_created) FROM message WHERE session_id = ?", (sid,)).fetchone()[0]
+                if first:
+                    said = [json.loads(d).get("text") for d, in con.execute("SELECT data FROM part WHERE message_id = ? ORDER BY time_created, id", first[:1])]
+                    log.start, log.first, log.changed = (first[1], str(said)), day(first[1] / 1000.0), last / 1000.0
+        return logs
+
+    def _times(self):
+        out = {}
+        for _db, con in self._each():
+            for sid, ms in con.execute("SELECT session_id, time_created FROM message"):
+                out.setdefault((None, arc.at_of(ms, 1000.0)), set()).add(sid)
+        return out
+
+    def _words(self, sid):
+        return "\n".join(str(json.loads(d).get("text")) for _db, con in self._each() for d, in con.execute("SELECT data FROM part WHERE session_id = ?", (sid,)))
+
+    def _all_turns(self):
+        def missed(_path, _name, why):
+            raise database_says(why) if isinstance(why, sqlite3.Error) else Waiting("failed")
+        return arc.human_turns_opencode(self.db, missed) if os.path.isfile(self.db) else []
+
+    def remove(self, ids):
+        typed, others, n = self.typed(ids), self.typed(s for s in self.logs() if s not in ids), 0
+        results = os.path.join(self.root, "tool-output")
+        there = set(listed(results))
+        for _db, con in self._each():
+            for data, in con.execute("SELECT data FROM part WHERE " + where("session_id", ids), sorted(ids)):
+                for name in there & set(re.findall(r"tool_[A-Za-z0-9]+", data)):
+                    n += os.path.exists(os.path.join(results, name)) and remove_path(os.path.join(results, name), self.root)
+        n += drop_lines(os.path.join(self.typed_last, "prompt-history.jsonl"), self.typed_last,
+                        lambda row: str(row.get("input") or "").strip() in typed and str(row.get("input")).strip() not in others)
+        for db in databases(self.root):
+            n += forget_in(db, self.root, ids, self.ctx, self.was_here)
+        logs, store = os.path.join(self.root, "log"), os.path.join(self.root, "storage")
+        n += sum(blank_lines(os.path.join(logs, f), self.root, ids) for f in listed(logs) if os.path.isfile(os.path.join(logs, f)))
+        for sid in ids:
+            for message in listed(os.path.join(store, "message", sid)):
+                parts = os.path.join(store, "part", os.path.splitext(message)[0])
+                n += os.path.isdir(parts) and remove_path(parts, self.root)
+        return n + self.all_in(self.root, ids, ("log", "tool-output", "snapshot", "bin", "worktree", "node_modules", ".git"), 3)
+
+
+PROGRAMS = (ClaudeCode, Codex, Hermes, OpenCode)
+
+
+def alive(pid):
+    """Whether a process is there. On Windows os.kill would end it, so Windows is asked."""
+    if pid <= 0:
+        return False
+    if os.name == "nt":
+        import ctypes
+        kernel = ctypes.windll.kernel32
+        kernel.OpenProcess.restype = ctypes.c_void_p
+        handle = kernel.OpenProcess(0x1000, False, pid)  # only to ask about it
+        if not handle:
+            return kernel.GetLastError() == 5  # it is there and belongs to somebody else
+        code = ctypes.c_ulong()
+        kernel.GetExitCodeProcess(ctypes.c_void_p(handle), ctypes.byref(code))
+        kernel.CloseHandle(ctypes.c_void_p(handle))
+        return code.value == 259
+    try:
+        os.kill(pid, 0)
+    except ProcessLookupError:
+        return False
+    except OSError:
+        pass
+    return True
+
+
+def held(path):
+    """Whether another program has locked this file."""
+    try:
+        with open(path, "r+b") as fh:
+            if os.name == "nt":
+                import msvcrt
+                msvcrt.locking(fh.fileno(), msvcrt.LK_NBLCK, 1)
+                fh.seek(0)
+                msvcrt.locking(fh.fileno(), msvcrt.LK_UNLCK, 1)
+            else:
+                import fcntl
+                fcntl.flock(fh.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+        return False
+    except FileNotFoundError:
+        return False
+    except OSError:
+        return True
+
+
+UNPACK = """
+const fs = require('fs'), zlib = require('zlib');
+for (const path of fs.readFileSync(0, 'utf8').split('\\n').filter(Boolean)) {
+  let line = '';
+  try {
+    const fd = fs.openSync(path, 'r'), size = fs.fstatSync(fd).size;
+    for (let take = 262144; ; take *= 8) {
+      const part = Buffer.alloc(Math.min(size, take));
+      fs.readSync(fd, part, 0, part.length, 0);
+      const text = zlib.zstdDecompressSync(part, { finishFlush: zlib.constants.ZSTD_e_flush }).toString('utf8');
+      if (text.includes('\\n') || take >= size) { line = text.split('\\n')[0]; break; }
+    }
+    fs.closeSync(fd);
+  } catch (_) {}
+  process.stdout.write(JSON.stringify([path, line]) + '\\n');
+}
+"""
+
+
+def first_lines(paths):
+    """{path: its first line} of Codex' logs. The packed ones are opened by Node.js, which the harvest comes with,
+    and only their beginning is unpacked: there can be thousands."""
+    out, packed = {}, [p for p in paths if p.endswith(".zst")]
+    for path in paths:
+        if not path.endswith(".zst"):
+            try:
+                with open(path, "rb") as fh:
+                    out[path] = fh.readline().decode("utf-8", "replace")
+            except OSError as e:
+                raise refused(e)
+    if packed:
+        try:
+            node = subprocess.run([os.environ.get("GODSPEED_NODE") or "node", "-e", UNPACK], input="\n".join(packed).encode("utf-8"),
+                                  stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+        except OSError:
+            raise Waiting("failed")
+        for line in node.stdout.decode("utf-8", "replace").splitlines():
+            path, first = json.loads(line)
+            out[path] = first
+        if not any(out.get(p) for p in packed):
+            raise Waiting("failed")  # this Node.js cannot open them, so nobody knows which are copies
+    return out
+
+
+# ------------------------------------------------------------------ the requests
+
+def read_json(path):
+    try:
+        with open(path, encoding="utf-8-sig") as fh:
+            return json.load(fh)
+    except (OSError, ValueError):
+        return None
+
+
+def write_json(path, value):
+    os.makedirs(os.path.dirname(in_test(path)), exist_ok=True)
+    with open(path + ".new", "w", encoding="utf-8", newline="\n") as fh:
+        fh.write(json.dumps(value, indent=2, sort_keys=True) + "\n")
+    os.replace(path + ".new", path)
+
+
+def texts(value):
+    return isinstance(value, list) and all(isinstance(x, str) and x for x in value)
+
+
+def read_requests(godspeed):
+    """{id: request} of prompts/forgotten. A damaged file is named and asks for nothing."""
+    folder, out = os.path.join(godspeed, "prompts", "forgotten"), {}
+    for name in listed(folder):
+        if not name.endswith(".json") or name.startswith("."):
+            continue
+        ask = read_json(os.path.join(folder, name))
+        ok = isinstance(ask, dict) and ask.get("id") == name[:-len(".json")] and PLAIN.match(ask["id"]) and \
+            type(ask.get("version")) is int and ask["version"] >= 1
+        if ok and ask["version"] == 1:
+            ask = dict(ask, **{f: ask.get(f) or [] for f in ("chats", "rows", "days", "tools", "machines")})
+            ask["times"] = ask.get("times") or {}
+            ok = all(texts(ask[f]) for f in ("chats", "rows", "days", "tools", "machines")) and isinstance(ask["times"], dict) and \
+                all(texts(t) for t in ask["times"].values())
+            ask["rows"] = set(ask["rows"]) if ok else ()
+        if ok:
+            out[ask["id"]] = ask
+        else:
+            sys.stderr.write("forget-program-copies: prompts/forgotten/%s cannot be understood, so nothing of it is removed here\n" % name)
+    return out
+
+
+class Work(object):
+    """One run: where things are, what this computer remembers between runs, and what the archive holds.
+
+    WHAT IT REMEMBERS (~/.godspeed/forget-program-copies.json, ids and database files, never words): `found`, the
+    sessions of each request, because a log that is removed can no longer say that a database still waits for it;
+    `looked`, where the logs were searched for rows already; `wipe`, databases rows were deleted in and that are
+    not wiped yet; `vacuum`, those to be written anew when nobody has them open; `watch`, sessions of Codex its
+    desktop app can write back into its settings until it is started again."""
+
+    def __init__(self, godspeed, machine):
+        self.godspeed, self.machine = godspeed, machine
+        self.path = os.path.join(home_dir(), ".godspeed", "forget-program-copies.json")
+        was = read_json(self.path)
+        self.state = {k: v if isinstance(v, dict) else {} for k, v in
+                      ((k, (was if isinstance(was, dict) else {}).get(k)) for k in ("found", "looked", "wipe", "vacuum", "watch"))}
+        self._rows, self.wiped = None, set()  # the last: databases that were wiped in this run
+
+    def save(self):
+        write_json(self.path, self.state)
+
+    def note(self, what, key, value):
+        if self.state[what].get(key) != value:
+            self.state[what][key] = value
+            self.save()
+
+    def done(self, what, key):
+        if self.state[what].pop(key, None) is not None:
+            self.save()
+
+    def rows(self):
+        """{(row id, time): its chat or None} of everything the archive still holds."""
+        if self._rows is None:
+            self._rows = {(r.get("id"), str(r.get("at") or "")[:19]): r.get("chat") for r in arc.all_rows(self.godspeed) if isinstance(r, dict)}
+        return self._rows
+
+    def asked(self, turn, ask):
+        """What a request says of a message: "asked", "other" (the archive holds it, and nobody asked to forget it),
+        "maybe" or None. An id from before 2.0.13 is made of the words alone, and every "yes" has the same. So it
+        counts with the time it was said (`times`), and without one it is a maybe."""
+        rows, asked, said = self.rows(), ask["rows"], None
+        for tool in ("hermes", "telegram") if turn["tool"] == "hermes" and "telegram" in ask["tools"] else (turn["tool"],):
+            turn = dict(turn, tool=tool)
+            (new, at), there = arc.row_key(turn, ()), arc.row_key(turn, rows)
+            old = {arc.short_id(tool, words) for words in (turn["raw"], turn["text"]) if words} & asked
+            times = [t for o in old for t in ask["times"].get(o, ())]
+            if new in asked or at in times or turn["at"][:19] in times or there in rows and rows[there] in ask["chats"]:
+                return "asked"
+            if there in rows and (times or there[0] not in old):
+                said = "other"
+            elif old and not times:
+                said = said or "maybe"
+        return said
+
+
+def family(logs, sid):
+    """Every log that is the same conversation: copies, what goes on in a second file, and helpers it began."""
+    starts, kin = {}, {}
+    for log in logs.values():
+        same = [log.of] if log.of else []
+        if log.start:
+            same.append(starts.setdefault(log.start, log.sid))
+        for other in same:
+            kin.setdefault(other, set()).add(log.sid)
+            kin.setdefault(log.sid, set()).add(other)
+    out, todo = set(), [sid]
+    while todo:
+        one = todo.pop()
+        if one not in out:
+            out.add(one)
+            todo += kin.get(one, ())
+    return out & (set(logs) | {sid})
+
+
+def forget(ask, program, ids, work):
+    """Does one request in one program. Returns the reasons why something of it is still there."""
+    whys = {"not-supported" for sid in ids if not PLAIN.match(sid) or sid == "memory"}  # Claude's folder for its notes
+    ids = {sid for sid in ids if PLAIN.match(sid) and sid != "memory"}
+    logs, mark = program.logs(), "%s %s" % (ask["id"], program.tool)
+    found = ids | set(work.state["found"].get(mark, ()))
+
+    def says(sid):
+        return [work.asked(t, ask) for t in program.turns(sid) if t["text"]]
+    tools = {program.tool, "telegram"} if program.tool == "hermes" else {program.tool}
+    if ask["rows"] and mark not in work.state["looked"] and (not ask["tools"] or tools & set(ask["tools"])):
+        unclear = False
+        known = set().union(*(family(logs, sid) for sid in found)) if found else set()
+        days = [d[:10] for d in ask["days"]] or ["0000", "9999"]
+        for sid, log in sorted(logs.items()):
+            last = day(max([log.changed] + [newest(f) for f in log.files]) + 86400)
+            if sid in known or log.helper or last < days[0] or log.first and day(epoch(log.first + "T00:00:00") - 86400) > days[-1]:
+                continue
+            try:
+                said = says(sid)
+            except arc.NotUnderstood:
+                said = ["maybe"]
+            if "asked" in said and "other" not in said:
+                found.add(sid)
+            elif "asked" in said or not ids and said and set(said) == {"maybe"}:
+                unclear = True  # only a part of it was asked for, or another chat with the same words is meant
+        if unclear:
+            whys.add("not-supported")
+        else:
+            work.state["looked"][mark] = True
+    if not found:
+        return whys
+    work.note("found", mark, sorted(found))
+    todo = set(found)
+    while todo:
+        logs = program.logs()
+        kin = family(logs, min(todo))
+        go = kin & found
+        for sid in sorted(kin - go, key=lambda s: logs[s].helper):
+            if not logs[sid].helper and "other" not in says(sid):
+                go.add(sid)
+        for _ in kin:
+            go |= {sid for sid in kin if sid in logs and logs[sid].helper and logs[sid].of in go}
+        todo -= go
+        for sid in kin - go:  # another conversation by now, and it can still begin with the words of this one
+            if not logs[sid].helper and (logs[sid].of in go or "asked" in says(sid)):
+                whys.add("not-supported")
+        try:
+            if any(program.busy(sid) for sid in go):
+                raise Waiting("in-use")
+            work.note("found", mark, sorted(set(work.state["found"][mark]) | go))
+            program.was_here = not go <= set(logs) and work.machine in ask["machines"]
+            if program.remove(go) and program.remove(go):
+                raise Waiting("in-use")  # it is still writing about it
+        except Waiting as e:
+            whys.add(e.why)
+        program.look_again()
+    return whys
+
+
+def transcript_has(ask, work):
+    """Godspeed's first bot kept a transcript of its own. No program reads it any more, and it is not touched."""
+    path = os.environ.get("GODSPEED_TELEGRAM_TRANSCRIPT") or arc.TELEGRAM_TRANSCRIPT
+    return bool(ask["rows"]) and "telegram" in ask["tools"] and os.path.isfile(path) and \
+        any(work.asked(t, ask) in ("asked", "maybe") for t in arc.human_turns_hermes(path))
+
+
+def carry_out(ask, programs, work):
+    """One request in all four programs: the reasons why something is still there."""
+    if ask["version"] != 1:
+        return {"not-supported"}
+    whys, chats = set(), {}
+    for chat in ask["chats"]:
+        tool, _, sid = chat.partition(":")
+        chats.setdefault(tool, set()).add(sid)
+    if set(chats) - {p.tool for p in PROGRAMS}:
+        whys.add("not-supported")
+    for program in programs:
+        ids = chats.get(program.tool, set())
+        if not ids and not ask["rows"]:
+            continue
+        try:
+            whys |= forget(ask, program, ids, work)
+        except OutsideTest:
+            raise
+        except Waiting as e:
+            whys.add(e.why)
+        except sqlite3.Error as e:
+            whys.add(database_says(e).why)
+        except OSError as e:
+            whys.add(refused(e).why)
+        except arc.NotUnderstood:
+            whys.add("not-supported")
+        except Exception as e:  # one program costs the others nothing
+            sys.stderr.write("forget-program-copies: %s: %s at line %s\n" % (program.tool, type(e).__name__, e.__traceback__.tb_lineno))
+            whys.add("failed")
+    if transcript_has(ask, work):
+        whys.add("not-supported")
+    return whys
+
+
+def later(work):
+    """What earlier runs left for a better moment."""
+    for path, root in list(work.state["vacuum"].items()):
+        try:
+            con = alone(path, root) if os.path.isfile(path) else None
+            if con:
+                con.close()
+            if not os.path.isfile(path) or con and wipe(path, root):
+                work.done("vacuum", path)
+        except (sqlite3.Error, OSError, Waiting):
+            continue
+    watched = {sid for sid, until in work.state["watch"].items() if until > time.time()}
+    if watched != set(work.state["watch"]):
+        work.state["watch"] = {sid: work.state["watch"][sid] for sid in watched}
+        work.save()
+    if watched:
+        try:
+            Codex(work).app_state(watched)
+        except Waiting:
+            pass
+
+
+def version(godspeed):
+    """The Godspeed this computer runs, or None when nothing here says it. The places are those of notebook-core.js."""
+    tries, state = [os.path.join(os.path.dirname(os.path.abspath(__file__)), "..")], os.path.join(godspeed, ".godspeed", "integrated-runtime")
+    try:
+        with open(os.path.join(state, "start.mjs"), encoding="utf-8") as fh:
+            tries += [os.path.join(state, "versions", v) for v in re.findall(r"versions[/\\]+([0-9a-f]{40})", fh.read())[:1]]
+    except (OSError, ValueError):
+        pass
+    for kit in tries + [os.environ.get("KB_KIT_DIR") or ""]:
+        package = read_json(os.path.join(kit, "notebook", "package.json")) if kit else None
+        if isinstance(package, dict) and package.get("version"):
+            return package["version"]
+    return None
+
+
+def lock():
+    """One run at a time. A lock of an hour ago is from a run that was cut off."""
+    path = in_test(os.path.join(home_dir(), ".godspeed", "forget-program-copies.lock"))
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    try:
+        if time.time() - os.path.getmtime(path) > 3600:
+            os.remove(path)
+    except OSError:
+        pass
+    try:
+        os.close(os.open(path, os.O_CREAT | os.O_EXCL | os.O_WRONLY))
+        return path
+    except OSError:
+        return None
+
+
+def main(argv):
+    global arc
+    given = dict(zip(argv[::2], argv[1::2]))
+    godspeed = given.get("--godspeed") or os.environ.get("GODSPEED_DIR")
+    if not godspeed or not os.path.isdir(godspeed):
+        sys.stderr.write("forget-program-copies: which mission control? Use --godspeed DIR\n")
+        return 2
+    machine = given.get("--machine") or os.environ.get("GODSPEED_MACHINE") or socket.gethostname()
+    machine = re.sub(r"[^a-z0-9]+", "-", machine.lower()).strip("-") or "unknown"
+    asks = read_requests(godspeed)
+    receipt = os.path.join(godspeed, "prompts", "forgotten", "done", machine + ".json")
+    was = read_json(receipt)
+    was = was if isinstance(was, dict) else {}
+    done = {i for i in was["done"] if isinstance(i, str)} if isinstance(was.get("done"), list) else set()
+    todo = [ask for i, ask in sorted(asks.items()) if i not in done]
+    work = Work(godspeed, machine)
+    if not todo and not work.state["vacuum"] and not work.state["watch"]:
+        return 0
+    arc = load_archive()
+    programs = [P(work) for P in PROGRAMS]
+    for place in [godspeed, work.path] + [root for p in programs for root in p.roots]:
+        in_test(place)
+    mine = lock()
+    if not mine:
+        print("another run is at it")
+        return 0
+    try:
+        later(work)
+        waiting = {}
+        for ask in todo:
+            whys = carry_out(ask, programs, work)
+            if whys:
+                waiting[ask["id"]] = next(w for w in WHYS if w in whys)
+            else:
+                done.add(ask["id"])
+        if not todo:
+            return 0
+        body = {"version": 1, "machine": machine, "at": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"), "godspeed": version(godspeed),
+                "done": sorted(done), "waiting": [{"id": i, "why": w} for i, w in sorted(waiting.items())]}
+        if dict(body, at=None) != dict(was, at=None):
+            write_json(receipt, body)
+        for key in ("found", "looked"):  # what belongs to finished requests is not needed any more
+            work.state[key] = {k: v for k, v in work.state[key].items() if k.split(" ")[0] in waiting}
+        work.save()
+        print("chats to be forgotten in the AI programs here: %d finished, %d waiting%s" % (
+            len(todo) - len(waiting), len(waiting), " (%s)" % ", ".join(sorted(set(waiting.values()))) if waiting else ""))
+        return 0
+    finally:
+        os.remove(mine)
+
+
+if __name__ == "__main__":
+    try:
+        sys.exit(main(sys.argv[1:]))
+    except OutsideTest as e:
+        sys.stderr.write("forget-program-copies: this is a test, and %s is outside its folder. Nothing was removed.\n" % e)
+        sys.exit(3)

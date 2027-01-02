@@ -483,6 +483,16 @@ function main() {
   const pulled = pullOrUndo();
   if (!pulled || pulled.status !== 0) say('pull failed (offline is fine): ' + String((pulled && pulled.stderr) || '').slice(0, 200));
 
+  /* The AI programs on this computer drop their own copies of the chats to be forgotten (2.0.14), before
+   * the collector reads what they have. Whatever goes wrong there, this run goes on. */
+  const forgetter = path.join(__dirname, 'forget-program-copies');
+  if (fs.existsSync(forgetter)) {
+    const f = run(py.cmd, py.pre.concat([forgetter, '--godspeed', GODSPEED, '--machine', MACHINE]), { env: withNode() });
+    const said = String((f && [f.stdout, f.stderr].join('\n')) || '').trim();
+    if (!f || f.status !== 0) warn('the AI programs\' own copies of forgotten chats: ' + (said || 'no output').slice(-400));
+    else if (said) say(said);
+  }
+
   const h = run(py.cmd, py.pre.concat([collector, '--godspeed', GODSPEED, 'archive']), { env: withNode() });
   if (!h || h.status !== 0) {
     const msg = 'the harvester failed: '
@@ -511,6 +521,8 @@ function main() {
    * a harvest that fires while you are mid-edit can never carry your unfinished work into a
    * commit you did not write. The receipt lives inside this path on purpose. */
   const rel = path.join('prompts', 'archive');
+  const forgotten = 'prompts/forgotten/done/' + MACHINE + '.json';   // how far this computer is with the chats to be forgotten
+  const ours = fs.existsSync(path.join(GODSPEED, forgotten)) ? [rel, forgotten] : [rel];
   /* A FRESH MISSION CONTROL HAS NOTHING TO COMMIT TO YET (2026-10-12). A new reader's folder is
    * a git folder with no first commit and, on a new computer, no git name: its backup is set up
    * later in the book, and that first commit is the backup's. Until then every hourly run here
@@ -522,13 +534,13 @@ function main() {
     say('archived here; this mission control has no backup yet, so it is saved with the backup\'s first commit');
     return 0;
   }
-  git(['add', '--', rel]);
-  const dirty = git(['status', '--porcelain', '--', rel]);
+  git(['add', '--'].concat(ours));
+  const dirty = git(['status', '--porcelain', '--'].concat(ours));
   if (!String((dirty && dirty.stdout) || '').trim()) { say('nothing new to commit'); return 0; }
   if (receiptOnlyAndSavedToday(rel, dirty.stdout)) { say('nothing new to commit (this machine\'s receipt is already saved today)'); return 0; }
 
   const machine = MACHINE;
-  const c = git(['commit', '-m', 'Archive the prompts typed on ' + machine, '--', rel], { env: commitEnv() });
+  const c = git(['commit', '-m', 'Archive the prompts typed on ' + machine, '--'].concat(ours), { env: commitEnv() });
   if (!c || c.status !== 0) { warn('commit failed: ' + String((c && (c.stderr || c.stdout)) || '').slice(0, 200)); return 1; }
   say('committed');
 

@@ -13,6 +13,7 @@ if (!process.env.GIT_CONFIG_GLOBAL && realHome && fs.existsSync(path.join(realHo
 const home = fs.mkdtempSync(path.join(os.tmpdir(), 'godspeed-test-home-'));
 process.env.HOME = home;
 process.env.USERPROFILE = home;
+process.env.GODSPEED_FORGET_ONLY_UNDER = os.tmpdir(); // forget-program-copies deletes files, in a test never outside the throwaway folders
 if (process.platform === 'win32') {
   for (const [name, sub] of [['LOCALAPPDATA', 'AppData/Local'], ['APPDATA', 'AppData/Roaming']]) {
     process.env[name] = path.join(home, sub);
